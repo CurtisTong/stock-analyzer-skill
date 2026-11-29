@@ -145,6 +145,7 @@
 | 文档 | 说明 |
 | :--- | :--- |
 | [data-source-license.md](data-source-license.md) | 数据源许可证声明 |
+| [free-data-tools-research.md](free-data-tools-research.md) | 更全面免费数据工具调研（数据源全景 + 抓取选型 + 落地方案） |
 
 ### 📦 历史归档
 
@@ -161,7 +162,7 @@
 | 跑个单股分析 | `/stock sh600519 quick` → [user-guide.md](user-guide.md) |
 | 看懂专家怎么打分 | [../experts/README.md](../experts/README.md) |
 | 改个 fetcher | [developer-guide.md](developer-guide.md) + [api-reference.md](api-reference.md) |
-| 加个新数据源 | [developer-guide.md §扩展数据源](developer-guide.md) |
+| 加个新数据源 | [developer-guide.md §扩展数据源](developer-guide.md) + [free-data-tools-research.md](free-data-tools-research.md) |
 | 写新策略 | [../scripts/strategies/registry.py](../scripts/strategies/registry.py) 注释 + [../methodology.md](../methodology.md) |
 | 改专家人设 | [../experts/registry.py](../experts/registry.py) + 对应 expert yaml |
 | 看最近改了什么 | [CHANGELOG.md](../CHANGELOG.md) |
