@@ -222,7 +222,7 @@ def _analyze(
         result["kline_count"] = len(kline)
 
         if include_technical:
-            result["technical"] = _analyze_technical(kline)
+            result["technical"] = _analyze_technical(kline, code=code)
             if result["technical"].get("_technical_error"):
                 # K 线临界（10-59 根）技术面整体失败：标注降级，评分走中性
                 result["data_warnings"].append("⚠ 技术面分析失败（K线数据不足），技术评分按中性处理")
@@ -257,7 +257,7 @@ def _valid_kline_bars(kline: list) -> list:
     return [b for b in kline if b.close > 0 and b.open > 0 and b.high > 0 and b.low > 0 and b.volume > 0]
 
 
-def _analyze_technical(kline: list) -> dict:
+def _analyze_technical(kline: list, code: str = "") -> dict:
     """技术分析（接收 KlineBar 对象列表）。
 
     M6: 外层 try/except 兜底。当 K 线刚好 ≥10 根（line 186 阈值）但内部分析
@@ -273,7 +273,7 @@ def _analyze_technical(kline: list) -> dict:
 
     result = {}
     try:
-        indicators = compute_indicators(kline)
+        indicators = compute_indicators(kline, code=code)
         # 与 compute_indicators 同口径过滤（见 _valid_kline_bars），
         # 确保 closes/highs/lows 数组对齐；形态识别也使用同一批 valid_kline
         valid_kline = _valid_kline_bars(kline)
@@ -295,6 +295,7 @@ def _analyze_technical(kline: list) -> dict:
         boll = bollinger(closes, highs=highs, lows=lows)
         result["boll_position"] = boll.get("position", 0.5)
         result["rsi"] = indicators.get("rsi", 50)
+        result["rsi_data"] = indicators.get("rsi_data")
         result["volume_signal"] = indicators.get("vol_price_signal", 0)
 
         patterns = detect_candle_patterns([b.to_dict() for b in valid_kline])
@@ -402,7 +403,7 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
         },
         "kdj": {"signal": tech.get("kdj", "")},
         "bollinger": {"position": tech.get("boll_position", 0.5)},
-        "rsi": {"rsi": tech.get("rsi", 50)},
+        "rsi": tech.get("rsi_data") or {"rsi": tech.get("rsi", 50)},
         "volume": {"volume_price_signal": tech.get("volume_signal", 0)},
         "patterns": tech.get("patterns", []),
         "bamboo": tech.get("bamboo") or {},

@@ -134,7 +134,7 @@ def compute_features(code: str, bars=None) -> dict:
 
         bars = get_kline(code, scale=240, datalen=240)
 
-    result = compute_indicators(bars)
+    result = compute_indicators(bars, code=code)
 
     # 补齐 compute_indicators 在数据不足时省略的字段，保持下游兼容
     result.setdefault("ma10", 0)
@@ -799,6 +799,7 @@ def build_result_row(ctx: ResultRowContext):
         "ret20": round(features.get("ret20", 0), 1),
         "trend": ("上升" if features.get("trend", 0) > 0 else "下降" if features.get("trend", 0) < 0 else "震荡"),
         "rsi": features.get("rsi", 50),
+        "rsi_zone": (features.get("rsi_data") or {}).get("zone"),
         "macd_signal": features.get("macd_signal", 0),
         "vol_price": ScreeningService._vol_price_signal_desc(features.get("vol_price_signal", 0)),
         "rejected": rejected,

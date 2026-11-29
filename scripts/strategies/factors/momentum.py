@@ -6,6 +6,7 @@ MACD 和 RSI 均为趋势确认指标，同向时降权以避免信息冗余。
 """
 
 from common import to_float, clamp
+from config.rsi import get_rsi_config
 
 # 市场环境对动量因子的衰减系数
 _MOMENTUM_DECAY_TABLE = {
@@ -74,13 +75,15 @@ def momentum_score(features: dict, quote: dict) -> float:
 
     # RSI 合理区间加分，过度区域扣分
     # 与 MACD 同向时降权（避免趋势类信息重复计算）
+    # 阈值来自 config/rsi.yaml（默认值与历史硬编码一致；保持"动量视角"语义）
+    zones = get_rsi_config()["zones"]
     rsi = features.get("rsi", 50)
     rsi_weight = 0.6 if (macd_signal > 0 and rsi > 50) or (macd_signal < 0 and rsi < 50) else 1.0
-    if 30 <= rsi <= 70:
+    if zones["oversold"] <= rsi <= zones["strong"]:
         score += round(5 * rsi_weight, 2)
-    elif rsi > 80:
+    elif rsi > zones["overbought"]:
         score -= round(6 * rsi_weight, 2)
-    elif rsi < 20:
+    elif rsi < zones["extreme_oversold"]:
         score -= round(4 * rsi_weight, 2)
 
     vol_price_signal = features.get("vol_price_signal", 0)

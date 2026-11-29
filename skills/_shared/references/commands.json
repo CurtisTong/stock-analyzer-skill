@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-29T13:01:18Z",
+    "generated_at": "2026-11-29T14:59:59Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 43,
+    "count": 44,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2481,6 +2481,79 @@
           "required": false,
           "action": "store_true",
           "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_event_study",
+      "path": "scripts/rsi_event_study.py",
+      "description": "RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--datalen",
+        "--hold",
+        "--warmup",
+        "--split-day",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "离线快照路径（34 标的 × dict rows）；省略则联网取数"
+        },
+        {
+          "flags": [
+            "--datalen"
+          ],
+          "required": false,
+          "default": 800,
+          "type": "int",
+          "help": "联网模式每只标的日线根数"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": "1,3,5,10,20",
+          "help": "持有期（逗号分隔）"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "预热根数（不产生事件）"
+        },
+        {
+          "flags": [
+            "--split-day"
+          ],
+          "required": false,
+          "help": "H1/H2 切分日（H1 < split <= H2）"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false,
+          "default": "",
+          "help": "报告输出路径（默认 reports/rsi-t1-study-<日期>.md）"
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "JSON 输出路径（默认同名前缀 .json）"
         }
       ]
     },

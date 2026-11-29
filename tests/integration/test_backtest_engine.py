@@ -703,6 +703,21 @@ class TestCalcRsi:
         rsi = backtest._calc_rsi(closes, 14)
         assert rsi < 1.0
 
+    def test_flat_returns_neutral_50(self):
+        """完全平坦 → 50（P0 修复：原实现返回 100 误判极度超买）。"""
+        import backtest
+
+        assert backtest._calc_rsi([10.0] * 30, 14) == 50.0
+
+    def test_consistent_with_technical_rsi(self):
+        """与 technical.rsi._rsi_wilder 同源（唯一实现，薄封装）。"""
+        import backtest
+
+        from technical.rsi import _rsi_wilder
+
+        closes = [10.0, 10.5, 10.2, 10.8, 11.0, 10.7, 11.2, 11.5, 11.1, 11.6, 11.9, 11.7, 12.0, 12.3, 12.1, 12.5]
+        assert backtest._calc_rsi(closes, 14) == _rsi_wilder(closes, 14)
+
     def test_mixed_range(self):
         """震荡行情 → RSI 在 20-80 之间。"""
         import backtest

@@ -436,7 +436,7 @@ def simulate_strategy(ctx: SimContext):
 
             # 评分同源化：与 screener 的 compute_all_factors 同一套因子
             # （原 quality ×0.85 系数仅回测存在；momentum 用自研分桶而非 momentum_score）
-            features = compute_indicators(bars[:i])
+            features = compute_indicators(bars[:i], rsi_extras=False)
 
             # 两阶段策略（turning_point）：Stage 1 硬条件过滤，与实盘 screener 同源。
             # 修复：原回测引擎未实现 two_stage，turning_point 回测只是 balanced 变权，
@@ -821,24 +821,16 @@ def _calc_return_with_stop_loss(
 
 
 def _calc_rsi(closes: list, period: int = 14) -> float:
-    """计算 RSI（Wilder 平滑），无前瞻。保留为公共工具（测试引用）。"""
-    if len(closes) < period + 1:
-        return 50.0
-    gains = []
-    losses = []
-    for i in range(1, len(closes)):
-        diff = closes[i] - closes[i - 1]
-        gains.append(max(diff, 0))
-        losses.append(max(-diff, 0))
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100 - 100 / (1 + rs)
+    """计算 RSI（Wilder 平滑），无前瞻。保留为公共工具（测试引用）。
+
+    P0（2026-11-29）：委托 technical.rsi._rsi_wilder 作为唯一实现，修复与原实现
+    的行为漂移——完全平坦序列原返回 100（误判极度超买），现返回 50（中性，
+    与 TA-Lib 的 0/0→50 语义一致）；数据不足仍返回 50。
+    """
+    from technical.rsi import _rsi_wilder
+
+    value = _rsi_wilder(closes, period)
+    return 50.0 if value is None else value
 
 
 def _calc_dividend_score(hist_quote: dict, fin: dict, industry: str) -> float:

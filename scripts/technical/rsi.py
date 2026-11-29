@@ -1,7 +1,18 @@
 """
 RSI 指标（Wilder 平滑方法）。
-无内部依赖。
+
+P0（2026-11-29）：阈值/周期迁入 config/rsi.yaml（config.rsi.get_rsi_config），
+默认值与历史硬编码完全一致。计算实现仍是唯一真源（backtest._calc_rsi 为薄封装）。
+
+P1（2026-11-29）：新增 rsi_series / rsi_events（状态→事件）、底/顶背离、
+趋势回调（RSI14<40 & MA5>MA20）、多周期上下文、波动分层、复权/涨跌停
+quality/distortion 标记；均为附加字段，不改变既有字段语义。
 """
+
+import math
+import statistics
+
+from config.rsi import get_rsi_config
 
 
 def _rsi_wilder(closes, period):
@@ -9,11 +20,14 @@ def _rsi_wilder(closes, period):
 
     数据不足 period + 1 根时返回 None。
 
-    v1.28.0：docstring 更正口径说明——本实现是 **Wilder 平滑**（分母用
-    平均跌幅 avg_loss），与通达信/同花顺的 SMA(MAX(C-LC,0),N,1) /
-    SMA(ABS(C-LC),N,1)（分母用**绝对涨跌**）不同。实测两者在 30/70 阈值上
-    约 0.44% 的样本判定相反（用户会看到与第三方软件不同的结论），
-    属已知口径差异，非缺陷。
+    口径说明（P0/2026-11-29 更正）：本实现是 **Wilder 平滑**（α=1/N，初始值用前 N 根
+    涨跌的简单平均）。它与通达信/同花顺的 SMA(MAX(C-LC,0),N,1) /
+    SMA(ABS(C-LC),N,1) 在数学上**恒等**——设 G/L 为平均涨/跌幅，因
+    SMA(|Δ|)=SMA(gain)+SMA(loss)=G+L，故 100·G/(G+L) 就是 Wilder RSI。
+    真实差异只有两处：初始化/预热（通达信自首根递归，Wilder 用前 N 根 SMA
+    作种子）与图表 2 位小数舍入；差异随预热几何衰减（120 根约 0.22% 判定相反，
+    ≥250 根约 0）。真正会大幅分叉的是 Cutler(SMA)/EMA(2/(N+1)) 口径
+    （约 15%–17% 判定相反，约 1/6）。
     """
     if len(closes) < period + 1:
         return None
@@ -39,47 +53,462 @@ def _rsi_wilder(closes, period):
     return 100 - 100 / (1 + rs)
 
 
-def rsi_features(closes, period=14):
-    """RSI 分析：主周期（默认 14）+ 6/12/24 三档参考。
+def rsi_series(closes, period=14):
+    """逐日 RSI 序列（Wilder），长度与 closes 一致；前 period 个为 None。
 
-    主键 rsi/signal/zone_desc 基于主周期 period 计算（与历史行为一致），
-    附加 rsi6/rsi12/rsi24 供报告层展示多周期；数据不足的周期返回 None。
+    一次 O(n) 计算，供事件/回测复用，避免逐日重算的 O(n²)。
     """
-    rsi = _rsi_wilder(closes, period)
+    n = len(closes)
+    series: list = [None] * n
+    if n < period + 1:
+        return series
+
+    gains = [0.0] * (n - 1)
+    losses = [0.0] * (n - 1)
+    for i in range(1, n):
+        chg = closes[i] - closes[i - 1]
+        gains[i - 1] = max(chg, 0.0)
+        losses[i - 1] = max(-chg, 0.0)
+
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    if avg_loss == 0:
+        series[period] = 100.0 if avg_gain > 0 else 50.0
+    else:
+        series[period] = 100 - 100 / (1 + avg_gain / avg_loss)
+
+    for i in range(period + 1, n):
+        avg_gain = (avg_gain * (period - 1) + gains[i - 1]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i - 1]) / period
+        if avg_loss == 0:
+            series[i] = 100.0 if avg_gain > 0 else 50.0
+        else:
+            series[i] = 100 - 100 / (1 + avg_gain / avg_loss)
+    return series
+
+
+def _get_bar_field(bar, key, default=None):
+    if isinstance(bar, dict):
+        return bar.get(key, default)
+    return getattr(bar, key, default)
+
+
+def is_st_name(name: str) -> bool:
+    """ST / *ST / 退市整理期判定（与 data/pool.py:is_st 同口径的轻量本地版）。"""
+    upper = (name or "").upper()
+    return "ST" in upper or "退市" in upper or upper.endswith("退")
+
+
+def _board_limit_ratio(code="", board="", is_st=False):
+    """板限阈值（与 classifier.py:102 / engine._limit_ratio 同源）。
+
+    ST 主板 ±5%、ST 创业板/科创板 ±20%、北交所 ±30%。
+    """
+    mapping = {"主板": 9.5, "创业板": 19.5, "科创板": 19.5, "北交所": 29.5}
+    c = (code or "").lower()
+    if is_st:
+        if c.startswith(("sz300", "sz301", "sh688", "sh689")):
+            return 19.5
+        if c.startswith("bj"):
+            return 29.5
+        return 4.5
+    if board in mapping:
+        return mapping[board]
+    c = (code or "").lower()
+    if c.startswith(("sz300", "sz301", "sh688")):
+        return 19.5
+    if c.startswith("bj") or c.startswith(("sz4", "sz8")) or "920" in c:
+        return 29.5
+    return 9.5
+
+
+def _quality(closes, bars, cfg):
+    """数据质量标记：复权口径/预热/有效根数。"""
+    warmup = int(cfg.get("warmup_warn_bars", 120))
+    quality = {
+        "bars": len(closes),
+        "adjust": "unknown",
+        "degraded": [],
+        "dropped_bars": 0,
+        "warmup": "ok",
+        "sufficient": True,
+    }
+    if len(closes) < warmup:
+        quality["warmup"] = "insufficient"
+        quality["degraded"].append("warmup_insufficient")
+    if bars:
+        adjust = _get_bar_field(bars[0], "adjust", "") or "unknown"
+        quality["adjust"] = adjust
+        if str(adjust).lower() in ("none", "raw"):
+            quality["degraded"].append("raw_adjust")
+    return quality
+
+
+def _distortion(closes, rsi, code="", board="", is_st=False):
+    """连续涨/跌停失真标记（板限按 code/board/ST 参数化）。"""
+    ratio = _board_limit_ratio(code, board, is_st)
+    up = down = 0
+    for i in range(len(closes) - 1, 0, -1):
+        prev = closes[i - 1]
+        if prev <= 0:
+            break
+        chg = (closes[i] - prev) / prev * 100
+        if chg >= ratio * 0.95:
+            if down:
+                break
+            up += 1
+        elif chg <= -ratio * 0.95:
+            if up:
+                break
+            down += 1
+        else:
+            break
+    persistent = max(up, down) >= 2
+    return {
+        "limit_up_streak": up,
+        "limit_down_streak": down,
+        "persistent": persistent,
+        "extreme": persistent and (rsi >= 99.5 or rsi <= 0.5),
+    }
+
+
+def _volatility_bucket(closes, cfg):
+    """20 日已实现年化波动率分层（低/中/高；数据不足返回 None）。"""
+    vol_cfg = cfg.get("volatility") or {}
+    window = int(vol_cfg.get("window", 20))
+    if len(closes) < window + 1:
+        return None
+    rets = [closes[i] / closes[i - 1] - 1 for i in range(len(closes) - window, len(closes)) if closes[i - 1] > 0]
+    if len(rets) < 2:
+        return None
+    vol = statistics.stdev(rets) * math.sqrt(252)
+    if vol < float(vol_cfg.get("low_max", 0.222)):
+        return "low"
+    if vol < float(vol_cfg.get("mid_max", 0.327)):
+        return "mid"
+    return "high"
+
+
+def _ma(closes, n):
+    if len(closes) < n:
+        return None
+    return sum(closes[-n:]) / n
+
+
+def _trend_pullback(closes, rsi, cfg):
+    """E1 候选：RSI14 < rsi_max 且 MA5 > MA20（均值回归的趋势内回调确认）。"""
+    tp = cfg.get("trend_pullback") or {}
+    if rsi is None or rsi >= float(tp.get("rsi_max", 40)):
+        return False
+    fast = _ma(closes, int(tp.get("ma_fast", 5)))
+    slow = _ma(closes, int(tp.get("ma_slow", 20)))
+    return fast is not None and slow is not None and fast > slow
+
+
+def _multi_period(period_values, cfg):
+    """多周期上下文（仅展示/辅助，不作信号；阈值来自 zones）。"""
+    zones = cfg["zones"]
+    if not period_values or any(v is None for v in period_values):
+        return "neutral"
+    if all(v < zones["oversold"] for v in period_values):
+        return "multi_oversold"
+    if all(v > zones["strong"] for v in period_values):
+        return "multi_overbought"
+    return "neutral"
+
+
+def _nearest_point(points, target, max_dist):
+    candidates = [p for p in points if abs(p - target) <= max_dist]
+    return min(candidates, key=lambda p: abs(p - target)) if candidates else None
+
+
+def _detect_divergence(closes, rsi_values, cfg):
+    """RSI 背离（尾随 lookback；swing window 右侧确认，非重绘）。"""
+    from technical.core import _find_swing_points
+
+    div_cfg = cfg.get("divergence") or {}
+    window = int(div_cfg.get("swing_window", 5))
+    lookback = min(int(div_cfg.get("lookback", 60)), len(closes))
+    if lookback < window * 2 + 2:
+        return None
+    c = closes[-lookback:]
+    r = rsi_values[-lookback:]
+    if any(v is None for v in r):
+        return None
+
+    price_highs, price_lows = _find_swing_points(c, window, confirm=True)
+    rsi_highs, rsi_lows = _find_swing_points(r, window, confirm=True)
+    min_gap = int(div_cfg.get("min_pivot_gap", 8))
+    max_dist = int(div_cfg.get("pair_max_dist", 5))
+    top_ctx = float(div_cfg.get("top_context_rsi", 60))
+    bottom_ctx = float(div_cfg.get("bottom_context_rsi", 40))
+
+    if len(price_highs) >= 2:
+        p0, p1 = sorted(price_highs[-2:])
+        if p1 - p0 >= min_gap and c[p1] > c[p0]:
+            q0 = _nearest_point(rsi_highs, p0, max_dist)
+            q1 = _nearest_point(rsi_highs, p1, max_dist)
+            if q0 is not None and q1 is not None and q0 != q1 and r[q1] < r[q0] and r[q1] > top_ctx:
+                return {
+                    "type": "顶背离(风险提示)",
+                    "strength": round(abs(r[q0] - r[q1]), 1),
+                    "lag": window,
+                    "price_pivots": [p0, p1],
+                    "rsi_pivots": [q0, q1],
+                }
+
+    if len(price_lows) >= 2:
+        p0, p1 = sorted(price_lows[-2:])
+        if p1 - p0 >= min_gap and c[p1] < c[p0]:
+            q0 = _nearest_point(rsi_lows, p0, max_dist)
+            q1 = _nearest_point(rsi_lows, p1, max_dist)
+            if q0 is not None and q1 is not None and q0 != q1 and r[q1] > r[q0] and r[q1] < bottom_ctx:
+                return {
+                    "type": "底背离(看涨)",
+                    "strength": round(abs(r[q1] - r[q0]), 1),
+                    "lag": window,
+                    "price_pivots": [p0, p1],
+                    "rsi_pivots": [q0, q1],
+                }
+    return None
+
+
+def _fixed_thresholds(cfg):
+    return (
+        float(cfg["events"]["oversold_enter"]),
+        float(cfg["events"]["overbought_enter"]),
+    )
+
+
+def rsi_adaptive_thresholds(closes, cfg=None):
+    """P2 opt-in：个股滚动分位阈值（默认返回固定 30/70）。"""
+    cfg = cfg or get_rsi_config()
+    adaptive = cfg.get("adaptive") or {}
+    if not adaptive.get("enabled"):
+        return _fixed_thresholds(cfg)
+    window = int(adaptive.get("window", 252))
+    if len(closes) < window + 1:
+        return _fixed_thresholds(cfg)
+    series = [v for v in rsi_series(closes, int(cfg["periods"]["main"])) if v is not None][-window:]
+    if len(series) < 60:
+        return _fixed_thresholds(cfg)
+    lower_q = float(adaptive.get("lower_q", 0.15))
+    upper_q = float(adaptive.get("upper_q", 0.85))
+    try:
+        cuts = statistics.quantiles(series, n=100)
+    except statistics.StatisticsError:
+        return _fixed_thresholds(cfg)
+    lower = cuts[min(max(int(lower_q * 100) - 1, 0), 98)]
+    upper = cuts[min(max(int(upper_q * 100) - 1, 0), 98)]
+    clamp = adaptive.get("clamp") or {}
+    lo, hi = clamp.get("lower", [15, 35]), clamp.get("upper", [65, 85])
+    lower = min(max(round(lower, 1), float(lo[0])), float(lo[1]))
+    upper = min(max(round(upper, 1), float(hi[0])), float(hi[1]))
+    return lower, upper
+
+
+def rsi_features(closes, period=None, *, bars=None, code="", board="", is_st=False, extras=True, config=None):
+    """RSI 分析：主周期（默认 config.periods.main=14）+ 多档参考（默认 6/12/24）。
+
+    主键 rsi/signal/zone_desc 基于主周期计算；附加 rsi{p} 供报告层展示多周期。
+    数据不足返回 None。阈值全部来自 config/rsi.yaml（默认值与历史一致）。
+
+    P1 附加字段：divergence/divergence_meta/trend_pullback/multi_period/
+    volatility_bucket/distortion/quality；均为只增字段。
+    """
+    cfg = config or get_rsi_config()
+    main_period = int(period if period is not None else cfg["periods"]["main"])
+
+    rsi = _rsi_wilder(closes, main_period)
     if rsi is None:
         return None
 
-    rsi6 = _rsi_wilder(closes, 6)
-    rsi12 = _rsi_wilder(closes, 12)
-    rsi24 = _rsi_wilder(closes, 24)
+    ref_values = {f"rsi{p}": _rsi_wilder(closes, p) for p in cfg["periods"]["refs"]}
+    series = rsi_series(closes, main_period)
+    oversold, overbought = (
+        rsi_adaptive_thresholds(closes, cfg) if cfg.get("adaptive", {}).get("enabled") else _fixed_thresholds(cfg)
+    )
 
     signal = 0
-    if rsi < 30:
+    if rsi < oversold:
         signal = 1
-    elif rsi > 70:
+    elif rsi > overbought:
         signal = -1
 
-    # 区间描述（与 KDJ/BOLL 的 signal_desc/position_desc 风格一致）
-    if rsi < 20:
+    # 区间描述（固定档位；与 KDJ/BOLL 的 signal_desc/position_desc 风格一致）
+    zones = cfg["zones"]
+    if rsi < zones["extreme_oversold"]:
         zone_desc = "极度超卖"
-    elif rsi < 30:
+    elif rsi < zones["oversold"]:
         zone_desc = "超卖区"
-    elif rsi < 40:
+    elif rsi < zones["weak"]:
         zone_desc = "偏弱"
-    elif rsi <= 60:
+    elif rsi <= zones["neutral_high"]:
         zone_desc = "中性"
-    elif rsi <= 70:
+    elif rsi <= zones["strong"]:
         zone_desc = "偏强"
-    elif rsi <= 80:
+    elif rsi <= zones["overbought"]:
         zone_desc = "超买区"
     else:
         zone_desc = "极度超买"
 
-    return {
-        "rsi": round(rsi, 1),
-        "rsi6": round(rsi6, 1) if rsi6 is not None else None,
-        "rsi12": round(rsi12, 1) if rsi12 is not None else None,
-        "rsi24": round(rsi24, 1) if rsi24 is not None else None,
-        "signal": signal,
-        "zone_desc": zone_desc,
-    }
+    divergence = _detect_divergence(closes, series, cfg) if extras and cfg.get("divergence") else None
+    result = {"rsi": round(rsi, 1)}
+    for key, value in ref_values.items():
+        result[key] = round(value, 1) if value is not None else None
+    result.update(
+        {
+            "signal": signal,
+            "zone_desc": zone_desc,
+            "zone": _zone_key(rsi, zones),
+            "divergence": divergence["type"] if divergence else None,
+            "divergence_meta": divergence,
+            "trend_pullback": _trend_pullback(closes, rsi, cfg),
+            "multi_period": _multi_period(list(ref_values.values()), cfg),
+            "volatility_bucket": _volatility_bucket(closes, cfg),
+            "distortion": _distortion(closes, rsi, code=code, board=board, is_st=is_st),
+            "quality": _quality(closes, bars, cfg),
+        }
+    )
+    return result
+
+
+def _zone_key(rsi, zones):
+    if rsi < zones["extreme_oversold"]:
+        return "extreme_oversold"
+    if rsi < zones["oversold"]:
+        return "oversold"
+    if rsi < zones["weak"]:
+        return "weak"
+    if rsi <= zones["neutral_high"]:
+        return "neutral"
+    if rsi <= zones["strong"]:
+        return "strong"
+    if rsi <= zones["overbought"]:
+        return "overbought"
+    return "extreme_overbought"
+
+
+def rsi_events(closes, *, config=None):
+    """边沿触发 RSI 事件（t 日收盘确认，只使用 ≤t 数据）。
+
+    事件类型：oversold_enter/oversold_exit/overbought_enter/overbought_exit/
+    trend_pullback_enter/divergence_bottom_confirmed/divergence_top_confirmed。
+    返回 [{"index", "type", "value", "prev", "confirmed_at", "lag", "strength"?}]。
+    """
+    cfg = config or get_rsi_config()
+    period = int(cfg["periods"]["main"])
+    series = rsi_series(closes, period)
+    events = []
+    oversold_enter = float(cfg["events"]["oversold_enter"])
+    oversold_exit = float(cfg["events"]["oversold_exit"])
+    overbought_enter = float(cfg["events"]["overbought_enter"])
+    overbought_exit = float(cfg["events"]["overbought_exit"])
+    tp_cfg = cfg.get("trend_pullback") or {}
+    ma_fast = int(tp_cfg.get("ma_fast", 5))
+    ma_slow = int(tp_cfg.get("ma_slow", 20))
+    rsi_max = float(tp_cfg.get("rsi_max", 40))
+
+    in_oversold = in_overbought = in_pullback = False
+    div_seen = set()
+    for t, value in enumerate(series):
+        if value is None:
+            continue
+        prev = series[t - 1] if t > 0 else None
+        if not in_oversold and value < oversold_enter:
+            in_oversold = True
+            events.append(
+                {
+                    "index": t,
+                    "type": "oversold_enter",
+                    "value": round(value, 1),
+                    "prev": round(prev, 1) if prev is not None else None,
+                    "confirmed_at": t,
+                    "lag": 0,
+                }
+            )
+        elif in_oversold and value > oversold_exit:
+            in_oversold = False
+            events.append(
+                {
+                    "index": t,
+                    "type": "oversold_exit",
+                    "value": round(value, 1),
+                    "prev": round(prev, 1) if prev is not None else None,
+                    "confirmed_at": t,
+                    "lag": 0,
+                }
+            )
+        if not in_overbought and value > overbought_enter:
+            in_overbought = True
+            events.append(
+                {
+                    "index": t,
+                    "type": "overbought_enter",
+                    "value": round(value, 1),
+                    "prev": round(prev, 1) if prev is not None else None,
+                    "confirmed_at": t,
+                    "lag": 0,
+                }
+            )
+        elif in_overbought and value < overbought_exit:
+            in_overbought = False
+            events.append(
+                {
+                    "index": t,
+                    "type": "overbought_exit",
+                    "value": round(value, 1),
+                    "prev": round(prev, 1) if prev is not None else None,
+                    "confirmed_at": t,
+                    "lag": 0,
+                }
+            )
+
+        pullback = False
+        if value < rsi_max and t + 1 >= ma_slow:
+            fast = sum(closes[t - ma_fast + 1 : t + 1]) / ma_fast
+            slow = sum(closes[t - ma_slow + 1 : t + 1]) / ma_slow
+            pullback = fast > slow
+        if pullback and not in_pullback:
+            events.append(
+                {
+                    "index": t,
+                    "type": "trend_pullback_enter",
+                    "value": round(value, 1),
+                    "prev": round(prev, 1) if prev is not None else None,
+                    "confirmed_at": t,
+                    "lag": 0,
+                }
+            )
+        in_pullback = pullback
+
+    # 背离：在每个确认日回溯判定（confirm=True 已排除最近 window 根，非未来函数）
+    if cfg.get("divergence"):
+        lookback = int((cfg.get("divergence") or {}).get("lookback", 60))
+        for t in range(period, len(closes)):
+            prefix = closes[: t + 1]
+            div = _detect_divergence(prefix, series[: t + 1], cfg)
+            if not div:
+                continue
+            offset = len(prefix) - min(lookback, len(prefix))
+            abs_p1 = offset + div["price_pivots"][1]
+            # 只在"枢轴 + 右侧确认窗口 == t"的当天发一次事件，避免确认后每日重复
+            if abs_p1 + div["lag"] != t:
+                continue
+            key = (div["type"], abs_p1)
+            if key in div_seen:
+                continue
+            div_seen.add(key)
+            events.append(
+                {
+                    "index": t,
+                    "type": "divergence_bottom_confirmed" if "底背离" in div["type"] else "divergence_top_confirmed",
+                    "value": round(series[t], 1) if series[t] is not None else None,
+                    "prev": None,
+                    "confirmed_at": t,
+                    "lag": div["lag"],
+                    "strength": div["strength"],
+                }
+            )
+    events.sort(key=lambda e: (e["index"], e["type"]))
+    return events

@@ -96,6 +96,11 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
     trend = 0
     rsi: float = 50
     macd_signal = 0
+    rsi_zone = None
+    rsi_divergence = None
+    rsi_trend_pullback = False
+    rsi_volatility_bucket = None
+    rsi_quality = None
     if isinstance(tech, dict) and not tech.get("error"):
         features = tech.get("features") or {}
         ma_sys = features.get("ma_system") or {}
@@ -110,6 +115,12 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
         if isinstance(rsi_data, dict):
             rsi_val = rsi_data.get("value", rsi_data.get("rsi", 50))
             rsi = rsi_val if isinstance(rsi_val, (int, float)) else 50
+            # P3：RSI 证据链（结构化字段透传给专家评分/辩论）
+            rsi_zone = rsi_data.get("zone")
+            rsi_divergence = rsi_data.get("divergence")
+            rsi_trend_pullback = bool(rsi_data.get("trend_pullback"))
+            rsi_volatility_bucket = rsi_data.get("volatility_bucket")
+            rsi_quality = rsi_data.get("quality")
         else:
             rsi = rsi_data if isinstance(rsi_data, (int, float)) else 50
         # MACD 信号：bar >0 → 1，bar <0 → -1
@@ -188,6 +199,11 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
             "trend": trend,
             "rsi": rsi,
             "macd_signal": macd_signal,
+            "rsi_zone": rsi_zone,
+            "rsi_divergence": rsi_divergence,
+            "rsi_trend_pullback": rsi_trend_pullback,
+            "rsi_volatility_bucket": rsi_volatility_bucket,
+            "rsi_quality": rsi_quality,
         },
         "market_features": {
             "limit_up_count": breadth.get("limit_up_count"),

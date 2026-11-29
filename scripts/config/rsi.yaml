@@ -1,0 +1,92 @@
+# RSI 全链路配置（唯一阈值源）
+#
+# 设计依据：docs/design/rsi-scheme-design.md（2026-11-29 评审通过，Q1–Q11 已拍板）
+# 约束：默认值必须与 v1.33.1 的硬编码行为完全一致；P0 只迁移阈值，不改变行为。
+# 加载：config.rsi.get_rsi_config()（缺失文件/键时回退代码内默认值）。
+rsi:
+  # 计算口径：仅 wilder；不提供 tongdaxin 开关（数学等价，见设计 §4.1）
+  method: wilder
+  warmup_warn_bars: 120
+
+  periods:
+    main: 14
+    refs: [6, 12, 24]
+
+  # 报告/评分/动量视角共用的档位（P0 起替代 5 处硬编码）
+  zones:
+    extreme_oversold: 20
+    oversold: 30
+    weak: 40
+    neutral_high: 60
+    strong: 70
+    overbought: 80
+
+  # 事件阈值（P1 使用；带迟滞避免 30 附近抖动）
+  events:
+    oversold_enter: 30
+    oversold_exit: 35
+    overbought_enter: 70
+    overbought_exit: 65
+
+  # 买卖信号候选阈值（仅文案/候选，不单独触发）
+  signal:
+    buy_candidate: 35
+    sell_candidate: 70
+
+  # P1：底背离作辅助信号；顶背离仅提示不卖出
+  divergence:
+    lookback: 60
+    swing_window: 5
+    pair_max_dist: 5
+    min_pivot_gap: 8
+    cooldown: 10
+    bottom_context_rsi: 40
+    top_context_rsi: 60
+    use_top_as_sell: false
+
+  # P1：趋势回调过滤（RSI14<40 & MA5>MA20）
+  trend_pullback:
+    rsi_max: 40
+    ma_fast: 5
+    ma_slow: 20
+
+  # P1：波动门控（低波股禁用超卖反转）
+  volatility:
+    window: 20
+    low_max: 0.222
+    mid_max: 0.327
+    disable_oversold_reversal_below: 0.222
+
+  # P1：多周期仅上下文展示，不作信号
+  multi_period:
+    use_as_signal: false
+
+  # E1：极端阈值双段不稳，禁止作信号
+  extreme:
+    allow_as_signal: false
+
+  # P2：评分门槛（默认关闭=保持 v1.33.1 行为；开启后按 E1 证据降权/加分）
+  scoring:
+    enabled: false
+    low_vol_zero: true            # 低波股超卖分归零（E1：−12.6pp）
+    strong_env_zero: true         # 强势/亢奋环境超卖不加分（E1：−22.5pp）
+    downtrend_penalty: 0.6        # MA 空头排列 ×0.6
+    divergence_bonus: 2.0         # 底背离确认加分
+    trend_pullback_bonus: 2.0     # 趋势回调确认加分
+    divergence_cap: 8.0           # 背离类合计加分上限（与 MACD 背离共享）
+
+  # P2：自适应阈值，默认关闭
+  adaptive:
+    enabled: false
+    method: quantile
+    window: 252
+    lower_q: 0.15
+    upper_q: 0.85
+    clamp:
+      lower: [15, 35]
+      upper: [65, 85]
+
+  # 数据质量（P1 使用）
+  quality:
+    treat_raw_adjust_as_degraded: true
+    min_bars: 15

@@ -5,6 +5,7 @@
 
 from common import clamp, to_float
 from config.loader import safe_get
+from config.rsi import get_rsi_config
 
 from .signals import _generate_signals
 
@@ -274,31 +275,70 @@ def _score_boll(boll: dict, type_w: dict) -> float:
     return clamp(boll_base * type_w["boll"], 0, 15)
 
 
-def _score_rsi(rsi_data: dict, type_w: dict, vol_signal: int = 0) -> float:
+def _score_rsi(
+    rsi_data: dict,
+    type_w: dict,
+    vol_signal: int = 0,
+    *,
+    market_state: str | None = None,
+    ma_alignment: str = "",
+) -> float:
     """RSI 评分（上限 15，clamp 截断）。
 
     Args:
         vol_signal: 量价信号（-1=放量下跌, 0=中性, 1=放量上涨），用于下跌趋势降权
+        market_state: 市场环境（强势/弱势/震荡/冰点/亢奋），P2 门槛用
+        ma_alignment: 均线排列（多头排列/空头排列/…），P2 门槛用
+
+    P0（2026-11-29）：分段阈值改读 config/rsi.yaml，默认值与历史一致。
+    P2（2026-11-29）：`rsi.scoring.enabled=true` 时启用 E1 门槛
+    （低波/强势市超卖归零、下跌趋势降权、背离/趋势回调加分）；默认关闭=旧行为。
     """
+    cfg = get_rsi_config()
+    zones = cfg["zones"]
     rsi = rsi_data.get("rsi", 50)
 
     # 下跌趋势降权：放量下跌时，超卖信号不可靠
     trend_penalty = 0.6 if vol_signal == -1 else 1.0
 
     rsi_base: float = 7
-    if rsi < 20:
+    if rsi < zones["extreme_oversold"]:
         rsi_base = 12 * trend_penalty  # 极度超卖（<20），反弹概率最高
-    elif 20 <= rsi < 30:
+    elif rsi < zones["oversold"]:
         rsi_base = 10 * trend_penalty  # 深度超卖，反弹概率较高
-    elif 30 <= rsi <= 40:
+    elif rsi <= zones["weak"]:
         rsi_base = 8 * trend_penalty  # 超卖区，反弹机会较好
-    elif 40 < rsi <= 60:
+    elif rsi <= zones["neutral_high"]:
         rsi_base = 7
-    elif 60 < rsi <= 70:
+    elif rsi <= zones["strong"]:
         rsi_base = 5
-    elif rsi > 70:
+    else:
         rsi_base = 3
-    return clamp(rsi_base * type_w["rsi"], 0, 15)
+
+    gates = cfg.get("scoring") or {}
+    if not gates.get("enabled"):
+        return clamp(rsi_base * type_w["rsi"], 0, 15)
+
+    # ── P2 门槛（E1 证据）──
+    in_oversold = rsi < zones["oversold"]
+    if gates.get("low_vol_zero", True) and rsi_data.get("volatility_bucket") == "low" and in_oversold:
+        rsi_base = 0  # 低波股超卖是阴跌陷阱（E1：−12.6pp）
+    if gates.get("strong_env_zero", True) and market_state in ("强势", "亢奋") and in_oversold:
+        rsi_base = 0  # 强势市抄底负超额（E1：−22.5pp）
+    if ma_alignment and "空头" in str(ma_alignment):
+        rsi_base *= float(gates.get("downtrend_penalty", 0.6))
+    if rsi < zones["extreme_oversold"] or rsi > zones["overbought"]:
+        rsi_base = 7  # 极端阈值双段不稳，归中性
+    if rsi > zones["strong"] and market_state not in ("强势", "亢奋"):
+        rsi_base = 0  # 超买不再给正向贡献
+
+    bonus = 0.0
+    if rsi_data.get("divergence") == "底背离(看涨)":
+        bonus += float(gates.get("divergence_bonus", 2.0))
+    if rsi_data.get("trend_pullback"):
+        bonus += float(gates.get("trend_pullback_bonus", 2.0))
+    bonus = min(bonus, float(gates.get("divergence_cap", 8.0)))
+    return clamp((rsi_base + bonus) * type_w["rsi"], 0, 15)
 
 
 def _score_volume(vol: dict, type_w: dict) -> float:
@@ -629,7 +669,13 @@ def composite_score(features, stock_type="普通股", market_state=None, market_
         "macd": _score_macd(macd, type_w, adj),
         "kdj": _score_kdj(kdj, type_w, adj, vol_signal),
         "boll": _score_boll(boll, type_w),
-        "rsi": _score_rsi(rsi_data, type_w, vol_signal),
+        "rsi": _score_rsi(
+            rsi_data,
+            type_w,
+            vol_signal,
+            market_state=market_state,
+            ma_alignment=ma.get("alignment", ""),
+        ),
         "volume": _score_volume(vol, type_w),
         "pattern": _score_patterns(patterns, type_w, adj),
         "chan": _score_chan(features.get("chan_theory") or {}, type_w, adj),

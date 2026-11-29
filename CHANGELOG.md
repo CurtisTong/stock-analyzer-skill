@@ -53,6 +53,29 @@
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 
+## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
+
+### Added
+
+- **RSI 事件与结构信号**（P1，`technical/rsi.py`）：新增 `rsi_series`（O(n)）、`rsi_events`（边沿触发、无前瞻）、底/顶背离（`_find_swing_points(confirm=True)`，确认延迟 5 根）、趋势回调（RSI14<40 & MA5>MA20）、20 日波动分层、复权/涨跌停 `quality/distortion` 标记、多周期上下文。`rsi_features(bars=..., code=...)` 只增字段。
+- **信号语义按 T+1 证据收紧**（`signals.py`）：底背离/趋势回调为独立正向项；超卖改"需确认"且低波股抑制；`>70` 移出卖出列表（仅"不追高"）；顶背离不作卖出；结构化字段新增 `rsi_oversold_confirmed/rsi_bottom_divergence/rsi_top_divergence/rsi_trend_pullback/rsi_volatility_bucket`。
+- **P2 评分门槛**（`scoring.py::_score_rsi`，默认关闭）：低波/强势市超卖归零、MA 空头 ×0.6、背离/趋势回调加分（合计封顶 8）、极端阈值归中性；`rsi.adaptive.enabled` 提供分位自适应阈值 opt-in。
+- **P3 监控闭环**：新增 `scripts/monitor/rsi_alerts.py`（事件→提醒文案→`NotificationManager.send`）；快照行新增 `rsi/rsi_zone`；`experts_cli.kline_features` 新增 `rsi_zone/rsi_divergence/rsi_trend_pullback/rsi_volatility_bucket/rsi_quality` 证据链。
+- **T+1 事件研究脚本**：新增 `scripts/rsi_event_study.py`（离线/联网、T+1 与 t 收盘对照、环境分层、BH-FDR、成本、JSON 明细），已加入 `commands.json` 与 `script-catalog.md`。
+
+### Changed
+
+- **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
+- **RSI 计算实现收敛**：`technical/rsi.py` 为唯一实现；`backtest/engine._calc_rsi` 改为薄封装（保留函数名/签名），**修复完全平坦序列返回 100 的行为漂移**（现返回 50）。
+- **口径 docstring 更正**：Wilder 与通达信/同花顺 SMA 公式数学恒等，真实差异来自初始化/预热与 2 位小数舍入；真正会大幅分叉的是 Cutler/EMA 口径（约 15%–17% 判定相反）。
+- **报告/摘要接线**：`technical.py` RSI 段新增背离/趋势回调/多周期/数据质量行；`stock_analysis` 摘要保留完整 `rsi_data`；screener 结果新增 `rsi_zone`。
+
+### Testing
+
+- 新增 `tests/unit/test_rsi_config.py`（12 项）与 `tests/unit/test_rsi_p1.py`（23 项）：默认值/一致性/事件无前瞻/背离/趋势回调/波动/失真/质量/P2 门槛/信号语义/报告/提醒/自适应阈值。
+- T+1 复跑：底背离 10 日 +11.7pp（q=0.087）、趋势回调 20 日 +17.0pp（q=0.042）；超卖/多周期/超买/顶背离均不升级为独立买卖信号（`reports/rsi-t1-study-2026-11-29.md`）。
+- 全量回归：**2900 unit + 332 integration + 271 contracts + 63 e2e passed**；`ruff`、`black --check`（新增/改动文件）、`lint_silent_excepts --strict`、`gen_script_catalog --check`、`sync_version --check` 通过。
+
 ## [Unreleased] - 2026-11-22（投资 / 用户 / 产品三专家视角文档深度优化）
 
 ### Fixed

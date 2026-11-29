@@ -98,7 +98,7 @@
     },
     "features": {
       "type": "object",
-      "description": "指标特征字典（technical/analyzer._compute_all 输出）。已知子键：ma_system（含 alignment 多头/空头排列）、macd、rsi、kdj、bollinger、volume、support_resistance（supports[]/resistances[] 为 {level,source,strength} 对象数组）、patterns[]、box、breakout、breakdown、wave、stop_loss_pct、limit_analysis、bamboo、ma_stop_buy；--chip 时附加 chip_distribution",
+      "description": "指标特征字典（technical/analyzer._compute_all 输出）。已知子键：ma_system（含 alignment 多头/空头排列）、macd、rsi（P1 附加 zone/divergence/divergence_meta/trend_pullback/multi_period/volatility_bucket/distortion/quality）、kdj、bollinger、volume、support_resistance（supports[]/resistances[] 为 {level,source,strength} 对象数组）、patterns[]、box、breakout、breakdown、wave、stop_loss_pct、limit_analysis、bamboo、ma_stop_buy；--chip 时附加 chip_distribution",
       "additionalProperties": true
     }
   }

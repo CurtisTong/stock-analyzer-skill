@@ -12,5 +12,12 @@
 
 from .manager import NotificationManager
 from .channels.base import NotificationChannel
+from .rsi_alerts import build_rsi_alerts, format_rsi_alert, send_rsi_alerts
 
-__all__ = ["NotificationManager", "NotificationChannel"]
+__all__ = [
+    "NotificationManager",
+    "NotificationChannel",
+    "build_rsi_alerts",
+    "format_rsi_alert",
+    "send_rsi_alerts",
+]

@@ -92,6 +92,8 @@ def save_snapshot(
                 "pe": r.get("pe"),
                 "pb": r.get("pb"),
                 "roe": r.get("roe"),
+                "rsi": r.get("rsi"),
+                "rsi_zone": r.get("rsi_zone"),
                 "rejected": r.get("rejected", []),
             }
         )

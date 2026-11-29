@@ -24,7 +24,7 @@ from technical.moving_average import ma_system
 from technical.macd import macd_full
 from technical.kdj import kdj_full
 from technical.boll import bollinger
-from technical.rsi import rsi_features
+from technical.rsi import is_st_name, rsi_features
 from technical.volume import volume_analysis
 from technical.candlestick import detect_candle_patterns
 from technical.trend import (
@@ -134,7 +134,13 @@ def _compute_all(inp: TechnicalInput):
     features["macd"] = macd_full(closes)
     features["kdj"] = kdj_full(closes, highs, lows, board=board)
     features["bollinger"] = bollinger(closes, highs=highs, lows=lows) or {}
-    features["rsi"] = rsi_features(closes)
+    features["rsi"] = rsi_features(
+        closes,
+        bars=records,
+        code=quote.get("code", ""),
+        board=board,
+        is_st=is_st_name(quote.get("name", "")),
+    )
     features["volume"] = volume_analysis(closes, volumes) or {}
     features["patterns"] = detect_candle_patterns(records)
     features["support_resistance"] = support_resistance(closes, highs, lows, features["ma_system"]) or {}

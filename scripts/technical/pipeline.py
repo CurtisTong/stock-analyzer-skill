@@ -14,12 +14,19 @@ from technical.rsi import rsi_features
 from technical.volume import volume_analysis
 
 
-def compute_indicators(kline_bars: list, indicators: list[str] | None = None) -> dict:
+def compute_indicators(
+    kline_bars: list,
+    indicators: list[str] | None = None,
+    code: str = "",
+    rsi_extras: bool = True,
+) -> dict:
     """统一的技术指标计算管道。
 
     Args:
         kline_bars: KlineBar 对象列表
         indicators: 要计算的指标列表，None 表示全部
+        code: 股票代码（可选，供 RSI 板限/复权质量标记使用）
+        rsi_extras: 是否计算 P1 RSI 扩展字段（背离检测较贵；回测逐日循环可关）
 
     Returns:
         指标 dict
@@ -68,9 +75,11 @@ def compute_indicators(kline_bars: list, indicators: list[str] | None = None) ->
         result["volume_ratio"] = recent_vol / base_vol if base_vol else 1
 
     if all_indicators or (indicators is not None and "rsi" in indicators):
-        rsi_data = rsi_features(closes) or {}
+        rsi_data = rsi_features(closes, bars=valid_bars, code=code, extras=rsi_extras) or {}
         result["rsi"] = round(rsi_data.get("rsi", 50), 1)
         result["rsi_signal"] = rsi_data.get("signal", 0)
+        # P1：完整 RSI 特征（背离/趋势回调/波动分层/质量标记），供信号与评分消费
+        result["rsi_data"] = rsi_data
 
     if all_indicators or (indicators is not None and "macd" in indicators):
         macd = macd_full(closes) or {}

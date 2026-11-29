@@ -80,7 +80,7 @@ def _render_boll_section(boll):
 
 
 def _render_rsi_section(rsi_data):
-    """渲染 RSI 段落。"""
+    """渲染 RSI 段落（P1：补背离/趋势回调/多周期上下文/数据质量）。"""
     lines = []
     lines.append("\n## RSI")
     zone = rsi_data.get("zone_desc", "")
@@ -90,6 +90,23 @@ def _render_rsi_section(rsi_data):
         v = rsi_data.get(f"rsi{p}")
         multi.append(f"{p}: {v if v is not None else '-'}")
     lines.append(f"  RSI-14: {rsi_val} ({zone})   |   {', '.join(multi)}")
+    if rsi_data.get("divergence"):
+        meta = rsi_data.get("divergence_meta") or {}
+        lines.append(f"  背离: **{rsi_data['divergence']}**（确认延迟 {meta.get('lag', '-')} 根，非重绘）")
+    if rsi_data.get("trend_pullback"):
+        lines.append("  趋势回调: 是（RSI14<40 且 MA5>MA20，需 T+1 入场确认）")
+    multi_desc = {
+        "multi_oversold": "多周期超卖（仅 1–5 日短线参考）",
+        "multi_overbought": "多周期超买（仅提示不追高，不作卖出）",
+    }.get(rsi_data.get("multi_period", ""))
+    if multi_desc:
+        lines.append(f"  多周期: {multi_desc}")
+    quality = rsi_data.get("quality") or {}
+    degraded = quality.get("degraded") or []
+    if degraded:
+        lines.append(f"  ⚠️ 数据质量: {', '.join(degraded)}（结论可信度下降）")
+    elif quality.get("warmup") == "insufficient":
+        lines.append("  ⚠️ RSI 预热不足（<120 根），与第三方平台可能不一致")
     return lines
 
 
