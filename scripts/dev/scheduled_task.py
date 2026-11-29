@@ -54,6 +54,7 @@ _REPO_ROOT = _SCRIPTS_DIR.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from common.exceptions.silent_fallback import log_silent_fallback  # noqa: E402
 from data.config import (  # noqa: E402
     holiday_table_years,
     is_holiday_table_covering,
@@ -200,7 +201,9 @@ def probe_data_date(codes: tuple[str, ...]) -> dict[str, str]:
     for code in codes:
         try:
             bars = get_kline(code, 240, 3, use_cache=False)
-        except Exception:  # 取不到就是「未就绪」，交给上层决定重试
+        except Exception as exc:
+            # 取不到就是「未就绪」，交给上层决定重试；但要留痕，否则重试原因无从排查
+            log_silent_fallback("dev.scheduled_task.probe_data_date", exc)
             result[code] = ""
             continue
         result[code] = (bars[-1].to_dict().get("day", "") if bars else "")

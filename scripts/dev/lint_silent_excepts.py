@@ -26,6 +26,9 @@ LOW_RISK_ALLOWLIST = {
     "scripts/backtest/cli.py": "visualization failure non-fatal",
     "scripts/macro_indicators.py": "cache freshness fallback",
     "scripts/common/exceptions/silent_fallback.py": "元模块自身",
+    # 已把失败信息 print 到 stderr（用户可见，见 fetch_names），并非静默吞错；
+    # lint 只识别 logging 调用，属规则误报。
+    "scripts/dev/verify_sector_names.py": "网络失败已 print 到 stderr",
 }
 
 
