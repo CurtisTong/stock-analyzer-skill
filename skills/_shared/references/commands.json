@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-29T14:59:59Z",
+    "generated_at": "2026-11-29T23:19:50Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 44,
+    "count": 45,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2554,6 +2554,46 @@
           "required": false,
           "default": "",
           "help": "JSON 输出路径（默认同名前缀 .json）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_p2_validation",
+      "path": "scripts/rsi_p2_validation.py",
+      "description": "RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--out-md",
+        "--out-json",
+        "--no-score"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "reports/rsi-empirical-2026-11-29-scripts/bars.json"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--no-score"
+          ],
+          "required": false,
+          "action": "store_true"
         }
       ]
     },

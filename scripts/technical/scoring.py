@@ -282,6 +282,7 @@ def _score_rsi(
     *,
     market_state: str | None = None,
     ma_alignment: str = "",
+    macd_bottom_divergence: bool = False,
 ) -> float:
     """RSI 评分（上限 15，clamp 截断）。
 
@@ -289,6 +290,7 @@ def _score_rsi(
         vol_signal: 量价信号（-1=放量下跌, 0=中性, 1=放量上涨），用于下跌趋势降权
         market_state: 市场环境（强势/弱势/震荡/冰点/亢奋），P2 门槛用
         ma_alignment: 均线排列（多头排列/空头排列/…），P2 门槛用
+        macd_bottom_divergence: MACD 是否已给底背离加分（避免与 RSI 背离重复计分）
 
     P0（2026-11-29）：分段阈值改读 config/rsi.yaml，默认值与历史一致。
     P2（2026-11-29）：`rsi.scoring.enabled=true` 时启用 E1 门槛
@@ -333,7 +335,8 @@ def _score_rsi(
         rsi_base = 0  # 超买不再给正向贡献
 
     bonus = 0.0
-    if rsi_data.get("divergence") == "底背离(看涨)":
+    # 与 MACD 背离合计封顶：MACD 已给底背离加分时，RSI 侧不再重复加（§7.3）
+    if rsi_data.get("divergence") == "底背离(看涨)" and not macd_bottom_divergence:
         bonus += float(gates.get("divergence_bonus", 2.0))
     if rsi_data.get("trend_pullback"):
         bonus += float(gates.get("trend_pullback_bonus", 2.0))
@@ -675,6 +678,7 @@ def composite_score(features, stock_type="普通股", market_state=None, market_
             vol_signal,
             market_state=market_state,
             ma_alignment=ma.get("alignment", ""),
+            macd_bottom_divergence=macd.get("divergence") == "底背离(看涨)",
         ),
         "volume": _score_volume(vol, type_w),
         "pattern": _score_patterns(patterns, type_w, adj),

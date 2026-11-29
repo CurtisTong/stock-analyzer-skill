@@ -74,7 +74,9 @@
 
 - 新增 `tests/unit/test_rsi_config.py`（12 项）与 `tests/unit/test_rsi_p1.py`（23 项）：默认值/一致性/事件无前瞻/背离/趋势回调/波动/失真/质量/P2 门槛/信号语义/报告/提醒/自适应阈值。
 - T+1 复跑：底背离 10 日 +11.7pp（q=0.087）、趋势回调 20 日 +17.0pp（q=0.042）；超卖/多周期/超买/顶背离均不升级为独立买卖信号（`reports/rsi-t1-study-2026-11-29.md`）。
-- 全量回归：**2900 unit + 332 integration + 271 contracts + 63 e2e passed**；`ruff`、`black --check`（新增/改动文件）、`lint_silent_excepts --strict`、`gen_script_catalog --check`、`sync_version --check` 通过。
+- P2 补充验证（`scripts/rsi_p2_validation.py`）：MACD 同向背离重叠 22.4%（<60%）；底背离高波组 10 日胜率仅 48%（低/中波 ~68%）；自适应阈值信号重叠 0–69%、不稳定（保持关闭）；评分门槛截面相关性 0.9957（>0.98）。
+- **MACD/RSI 背离合计封顶**：MACD 已给底背离加分时，RSI 侧不重复加分（`_score_rsi(macd_bottom_divergence=...)`）。
+- 全量回归：**2900 unit + 332 integration + 271 contracts + 63 e2e passed**；`ruff`、`black --check`（新增/RSI 相关文件；`backtest/engine.py` 既存格式差异除外）、`lint_silent_excepts --strict`、`gen_script_catalog --check`、`sync_version --check` 通过。
 
 ## [Unreleased] - 2026-11-22（投资 / 用户 / 产品三专家视角文档深度优化）
 

@@ -176,6 +176,8 @@ class TestRsiScoringGatesP2:
         assert _score_rsi({"rsi": 25}, type_w, market_state="强势") == 0
         # 底背离加分：中性 7 + 2
         assert _score_rsi({"rsi": 50, "divergence": "底背离(看涨)"}, type_w) == 9
+        # 与 MACD 同向背离时 RSI 侧不重复加分（合计封顶）
+        assert _score_rsi({"rsi": 50, "divergence": "底背离(看涨)"}, type_w, macd_bottom_divergence=True) == 7
         # 趋势回调加分
         assert _score_rsi({"rsi": 35, "trend_pullback": True}, type_w) == 10  # 8 + 2
         # 震荡市超买不再给正向分
