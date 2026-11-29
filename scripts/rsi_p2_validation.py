@@ -199,6 +199,73 @@ def adaptive_oos(bars, hold=10):
     return results
 
 
+def _rank(values):
+    idx = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(idx):
+        j = i
+        while j + 1 < len(idx) and values[idx[j + 1]] == values[idx[i]]:
+            j += 1
+        avg = (i + j) / 2 + 1
+        for k in range(i, j + 1):
+            ranks[idx[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def _spearman(xs, ys):
+    if len(xs) < 5:
+        return None
+    rx, ry = _rank(xs), _rank(ys)
+    mx, my = _mean(rx), _mean(ry)
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    den = math.sqrt(sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry))
+    return num / den if den else None
+
+
+def rsi_ic(bars, hold=10, step=5):
+    """RSI 截面 IC（Spearman）：高 RSI → 未来 T+1 N 日收益？H1/H2 分层。"""
+    codes = [c for c in bars if c != INDEX_CODE]
+    closes = {c: [r["close"] for r in bars[c]["rows"]] for c in codes}
+    opens = {c: [r["open"] for r in bars[c]["rows"]] for c in codes}
+    dates = {c: [r["day"] for r in bars[c]["rows"]] for c in codes}
+    rsis = {c: wilder_series(closes[c], 14) for c in codes}
+    idx_map = {c: {d: i for i, d in enumerate(dates[c])} for c in codes}
+    calendar = max((dates[c] for c in codes), key=len)
+    daily = []
+    for t in range(252, len(calendar) - hold - 1, step):
+        day = calendar[t]
+        xs, ys, halves = [], [], []
+        for c in codes:
+            i = idx_map[c].get(day)
+            if i is None or i < 252 or rsis[c][i] is None:
+                continue
+            if i + 1 + hold >= len(closes[c]) or opens[c][i + 1] <= 0:
+                continue
+            xs.append(rsis[c][i])
+            ys.append((closes[c][i + hold] / opens[c][i + 1] - 1) * 100)
+            halves.append("H1" if day < SPLIT_DAY else "H2")
+        ic = _spearman(xs, ys)
+        if ic is not None:
+            daily.append({"day": day, "ic": ic, "half": halves[0] if halves else "", "n": len(xs)})
+    if not daily:
+        return None
+    ics = [d["ic"] for d in daily]
+    out = {
+        "n_days": len(ics),
+        "mean_ic": _mean(ics),
+        "std_ic": statistics.stdev(ics) if len(ics) > 1 else 0.0,
+        "icir": _mean(ics) / statistics.stdev(ics) if len(ics) > 1 and statistics.stdev(ics) else None,
+        "positive_ratio": sum(1 for v in ics if v > 0) / len(ics),
+    }
+    for half in ("H1", "H2"):
+        vals = [d["ic"] for d in daily if d["half"] == half]
+        out[half] = _mean(vals) if vals else None
+        out[f"{half}_n"] = len(vals)
+    return out
+
+
 def score_correlation(codes, hold=10):
     """评分门槛开/关的截面相关性（需联网；不改变磁盘配置）。"""
     import subprocess
@@ -206,7 +273,8 @@ def score_correlation(codes, hold=10):
     import technical.scoring as scoring
 
     orig = scoring.get_rsi_config
-    cfg_off = orig()
+    cfg_off = json.loads(json.dumps(orig()))
+    cfg_off["scoring"]["enabled"] = False
     cfg_on = json.loads(json.dumps(cfg_off))
     cfg_on["scoring"]["enabled"] = True
     rows, off, on = [], [], []
@@ -295,7 +363,19 @@ def render_report(meta, overlap, vol, adaptive, score):
             f"| {r['name']} | {cell('ALL','fixed')} | {cell('ALL','adaptive')} | {r['overlap']:.0f}% | "
             f"{cell('H1','fixed')}/{cell('H1','adaptive')} | {cell('H2','fixed')}/{cell('H2','adaptive')} |"
         )
-    lines += ["", "## 4. 评分门槛开/关相关性（截面）", ""]
+    lines += ["", "## 4. RSI 截面 IC（Spearman，T+1 10 日）", ""]
+    ic = meta.get("ic")
+    if ic:
+        lines.append(
+            f"- 有效截面 {ic['n_days']} 个，平均 IC **{ic['mean_ic']:+.4f}**，ICIR {_fmt(ic['icir'])}，"
+            f"IC>0 占比 {ic['positive_ratio']:.0%}；H1 {_fmt(ic['H1'])} / H2 {_fmt(ic['H2'])}"
+        )
+        lines.append(
+            "- 解读：IC>0 偏向动量（高 RSI 后续更强），IC<0 偏向反转；当前值仅作校准参考，未接入 live overlay。"
+        )
+    else:
+        lines.append("- 样本不足")
+    lines += ["", "## 5. 评分门槛开/关相关性（截面）", ""]
     if score and score.get("n"):
         lines.append(f"- 样本 n={score['n']}，Pearson 相关系数 **{score['corr']:.4f}**（验收线 >0.98）")
         lines.append(
@@ -306,7 +386,7 @@ def render_report(meta, overlap, vol, adaptive, score):
         lines.append("- 未运行（--no-score 或联网/取数失败）")
     lines += [
         "",
-        "## 5. 局限",
+        "## 6. 局限",
         "",
         "- 评分相关性为当前截面代理，未覆盖 T+1 历史回测（评分门槛只影响个股技术分，不直接驱动策略回测）。",
         "- 自适应阈值为逐日 252 日分位，未做参数搜索；重叠率低说明它是另一套信号。",
@@ -334,13 +414,15 @@ def main(argv=None):
     overlap = macd_overlap(bars, events)
     vol = volatility_tercile(bars, events)
     adaptive = adaptive_oos(bars)
+    ic = rsi_ic(bars)
     score = None if args.no_score else score_correlation([code for code, _n, _i in POOL if code != INDEX_CODE][:10])
     meta = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "source": f"offline:{path.name}",
         "bars": len(bars),
+        "ic": ic,
     }
-    result = {"meta": meta, "overlap": overlap, "volatility": vol, "adaptive": adaptive, "score": score}
+    result = {"meta": meta, "overlap": overlap, "volatility": vol, "adaptive": adaptive, "ic": ic, "score": score}
     today = datetime.now().strftime("%Y-%m-%d")
     out_md = Path(args.out_md) if args.out_md else PROJECT_ROOT / "reports" / f"rsi-p2-validation-{today}.md"
     out_json = Path(args.out_json) if args.out_json else out_md.with_suffix(".json")

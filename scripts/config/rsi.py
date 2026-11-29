@@ -55,7 +55,7 @@ RSI_CONFIG_DEFAULTS: dict[str, Any] = {
     "multi_period": {"use_as_signal": False},
     "extreme": {"allow_as_signal": False},
     "scoring": {
-        "enabled": False,
+        "enabled": True,
         "low_vol_zero": True,
         "strong_env_zero": True,
         "downtrend_penalty": 0.6,

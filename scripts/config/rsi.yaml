@@ -65,9 +65,9 @@ rsi:
   extreme:
     allow_as_signal: false
 
-  # P2：评分门槛（默认关闭=保持 v1.33.1 行为；开启后按 E1 证据降权/加分）
+  # P2：评分门槛（2026-11-30 T+1 评分回测通过后默认开启；enabled:false 可回滚）
   scoring:
-    enabled: false
+    enabled: true
     low_vol_zero: true            # 低波股超卖分归零（E1：−12.6pp）
     strong_env_zero: true         # 强势/亢奋环境超卖不加分（E1：−22.5pp）
     downtrend_penalty: 0.6        # MA 空头排列 ×0.6

@@ -185,12 +185,17 @@ class TestRsiScoringGatesP2:
         # 极端阈值归中性
         assert _score_rsi({"rsi": 15}, type_w) == 7
 
-    def test_default_disabled_keeps_legacy(self, monkeypatch):
-        """默认关闭 = 旧行为（<20 → 12 分）。"""
+    def test_rollback_disabled_keeps_legacy(self, monkeypatch):
+        """回滚开关关闭 = 旧行为（<20 → 12 分）。"""
         cfg = get_rsi_config()
         cfg["scoring"] = {**cfg["scoring"], "enabled": False}
         monkeypatch.setattr("technical.scoring.get_rsi_config", lambda: cfg)
         assert _score_rsi({"rsi": 15}, {"rsi": 1.0}) == 12
+
+    def test_default_enabled_after_backtest(self):
+        """T+1 评分回测后默认启用：极端区归中性、低波超卖归零。"""
+        assert _score_rsi({"rsi": 15}, {"rsi": 1.0}) == 7
+        assert _score_rsi({"rsi": 25, "volatility_bucket": "low"}, {"rsi": 1.0}) == 0
 
 
 class TestRsiSignalsP1:

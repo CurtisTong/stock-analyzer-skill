@@ -96,8 +96,11 @@ class TestRsiSingleImplementation:
 class TestRsiConsumerThresholds:
     """五个消费方默认行为与历史硬编码一致。"""
 
-    def test_score_rsi_bands(self):
-        """_score_rsi 分段与历史一致（20/30/40/60/70 边界）。"""
+    def test_score_rsi_bands(self, monkeypatch):
+        """_score_rsi 回滚开关关闭时分段与历史一致（20/30/40/60/70 边界）。"""
+        cfg = get_rsi_config()
+        cfg["scoring"] = {**cfg["scoring"], "enabled": False}
+        monkeypatch.setattr("technical.scoring.get_rsi_config", lambda: cfg)
         type_w = {"rsi": 1.0}
         assert _score_rsi({"rsi": 19.9}, type_w) == 12
         assert _score_rsi({"rsi": 20.0}, type_w) == 10

@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-29T23:19:50Z",
+    "generated_at": "2026-11-29T23:27:05Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 45,
+    "count": 46,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2594,6 +2594,56 @@
           ],
           "required": false,
           "action": "store_true"
+        }
+      ]
+    },
+    {
+      "name": "rsi_score_backtest",
+      "path": "scripts/rsi_score_backtest.py",
+      "description": "评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--hold",
+        "--top",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "reports/rsi-empirical-2026-11-29-scripts/bars.json"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
         }
       ]
     },
