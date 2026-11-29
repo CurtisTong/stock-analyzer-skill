@@ -37,6 +37,26 @@ def _reload_config_loader():
 
 
 @pytest.fixture(autouse=True)
+def _reset_risk_group_state():
+    """每个测试前后清空风控面冷却/计数全局状态。
+
+    2026-11-29 引入 ``common.risk_group`` 后，403 或连续 NetworkError 会写入
+    模块级全局状态。该状态跨测试文件存活：若不清理，任何命中冷却路径的用例
+    都会让后续用例的东财系 fetcher 被静默跳过（表现为"取数返回 None"），
+    属于典型的跨用例串味。此处统一收口，避免各测试文件各写一份。
+    """
+    try:
+        from common import risk_group
+    except ImportError:
+        risk_group = None  # type: ignore[assignment]
+    if risk_group is not None:
+        risk_group.reset()
+    yield
+    if risk_group is not None:
+        risk_group.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_expert_registry():
     """每个测试前重置 EXPERT_REGISTRY，确保专家注册表隔离。
 

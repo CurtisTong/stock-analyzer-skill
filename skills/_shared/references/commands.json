@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-21T14:47:24Z",
+    "generated_at": "2026-11-29T13:01:18Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 42,
+    "count": 43,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -3142,6 +3142,50 @@
           "required": false,
           "action": "store_true",
           "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "source_scores",
+      "path": "scripts/source_scores.py",
+      "description": "数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序）",
+      "cli": true,
+      "flags": [
+        "--domain",
+        "--json",
+        "--details",
+        "--min-grade"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--domain"
+          ],
+          "required": false,
+          "help": "只看某个数据域（quote/kline/finance/...）"
+        },
+        {
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "输出 JSON"
+        },
+        {
+          "flags": [
+            "--details"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "附 C/D 级扣分理由"
+        },
+        {
+          "flags": [
+            "--min-grade"
+          ],
+          "required": false,
+          "help": "只显示该等级及以下"
         }
       ]
     },

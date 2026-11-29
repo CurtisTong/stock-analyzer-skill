@@ -322,6 +322,71 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
 - `fetch_with_breaker`：单源调用 + 熔断器管理（data 层多数接口走这条）
 - `fetch_with_fallback`：多源调用（`data/flow.py` 的 `get_northbound_flow` 等场景）
 
+### 请求限速与风控面冷却（2026-11-29）
+
+`scripts/config/data_source.yaml` 新增以下旋钮，与 CircuitBreaker / 429 退避正交，
+无需改代码即可调优：
+
+| 配置项 | 默认 | 作用 |
+| :--- | :--- | :--- |
+| `rate_limit.min_interval` | `0.0` | 同一 provider 两次请求的最小间隔（秒）。并发下按原子预留分配时隙，不会因多线程同时醒来而失效。 |
+| `rate_limit.provider_min_interval` | `{eastmoney: 0.05}` | 按 provider 覆盖全局间隔。批量抓取建议**最多 0.1**，理由见下方「节流与批量窗口」。 |
+| `rate_limit.risk_group_cooldown` | `30.0` | 同风控面被封后的冷却秒数。 |
+| `rate_limit.risk_group_network_failure_threshold` | `3` | 弱信号（`NetworkError`）连续失败多少次才冷却整面。 |
+| `risk_groups`（顶层） | 见 YAML | provider → 风控面组名映射；东财系各端点与 `efinance` 同组。 |
+
+实现位置：`scripts/common/rate_limiter.py`（限速）、`scripts/common/risk_group.py`
+（分组冷却）、`scripts/common/fetcher_base.py`（三条 failover 路径统一接入）。
+状态可在 `python3 scripts/monitor.py` 的「风控面冷却」段查看。
+
+**强弱信号语义**（避免一次网络抖动误伤整组健康源）：
+
+| 信号 | 行为 |
+| :--- | :--- |
+| `HTTPStatusError` 403 | **强信号**：立即冷却整组（明确的封禁响应）。 |
+| `NetworkError`（超时/DNS/连接重置） | **弱信号**：仅累计计数，连续达 `risk_group_network_failure_threshold` 次才冷却。 |
+| 任意成功请求 | 清零该组计数（证明风控面健康）。 |
+| 404 / 429 | **不触发**：404 是业务错误，429 由 RateLimiter 单独退避。 |
+
+跳过事件写入降级链 `event=risk_group_cooldown`，可在输出血缘中看到。
+
+**节流与批量窗口**：`min_interval` 是按 provider 的**硬吞吐上限**，与线程池大小无关。
+`prefetch_finance_all` 的总窗口是 480s（约 2550 只）：0.1s 约 255s（安全），
+0.3s 约需 765s（**会超时并把未完成项静默置空**）。调高节流时须同步评估
+`STOCK_SCREENER_DEADLINE` 与批量超时预算。
+
+### 数据源评分（2026-11-29）
+
+`scripts/common/source_scoring.py` 把"哪个数据源更可信"变成可复核的分数，
+供 `scripts/source_scores.py` 与 `scripts/monitor.py` 展示。**评分只读**，
+不改变 failover 顺序，也不回写 YAML——优先级仍由 `data_source.yaml` 决定，
+分值用于人工调参。
+
+五个维度（权重在 `source_scoring.weights` 配置，自动归一化）：
+
+| 维度 | 取值依据 | 默认权重 |
+| :--- | :--- | :--- |
+| reliability | `ok / (ok + 各类错误)`；429 额外扣分；样本不足给中性分 | 0.35 |
+| performance | 平均延迟：≤`latency_good_ms` 满分，≥`latency_bad_ms` 0 分，中间线性 | 0.20 |
+| availability | 启用状态（0）+ CircuitBreaker（open=10 / half_open=60）+ 风控面冷却（40） | 0.20 |
+| quality | 空结果率扣分 + 最小字段源（`minimal_providers`）扣分 | 0.15 |
+| compliance | 静态许可风险 `license_risk`：low=100 / medium=60 / high=30 / 未标注=50 | 0.10 |
+
+等级：A≥85、B≥70、C≥55、D<55。**`sampled=false`（本进程无采样）时评级显示
+`·`，等级分布与「需关注」只统计有采样的源**——避免冷启动被判差评。
+
+指标来源：`common.metrics.MetricsCollector`（此前已实现但无调用方），现由
+`fetcher_base` 的三条 failover 路径在每次请求后记录 outcome
+（`ok/empty/rate_limited/http_4xx/http_5xx/timeout/network/error`）与延迟。
+`empty`（没数据）不计入错误，只影响质量维度。
+
+```bash
+python3 scripts/source_scores.py              # 全部数据源评分表
+python3 scripts/source_scores.py --domain quote --details   # 单域 + C/D 扣分理由
+python3 scripts/source_scores.py --json       # 结构化输出
+python3 scripts/monitor.py                    # 健康检查内含评分摘要
+```
+
 ## 数据源架构
 
 ### 行情数据源（10 个 fetcher：5 直连 + 5 可选依赖；口径见 product-architecture.md §2.1）

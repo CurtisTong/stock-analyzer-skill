@@ -7,18 +7,53 @@ NOT_HANDLED 哨兵（标记不处理的代码）。
 import logging
 import re
 import threading
+import time
 from abc import ABC, abstractmethod
 
 from common.circuit_breaker import get_circuit_breaker
 
 logger = logging.getLogger(__name__)
-from common.exceptions import RateLimitError, HTTPStatusError
+from common.exceptions import NetworkError, RateLimitError, HTTPStatusError
 from common.exceptions.silent_fallback import log_silent_fallback
 
 # 股票代码安全白名单：允许字母、数字、下划线、点号、冒号、脱字符（美股指数如 us:^gspc）。
 # v1.24.0 修复：+ → *，允许空串——lhb/block_trade/limit_up 等域的空 code 语义是
 # "全市场查询"，此前被白名单静默拦截返回 None（空串不携带任何输入，无注入风险）。
 _SAFE_CODE_PATTERN = re.compile(r"^[a-zA-Z0-9_.:^]*$")
+
+# ---------- 数据源指标记录（供 common.source_scoring 打分） ----------
+
+
+def _metric_outcome(exc: BaseException) -> str:
+    """把异常映射为 metrics.outcome（用于区分故障类型与"没数据"）。"""
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    if isinstance(exc, HTTPStatusError):
+        return "http_5xx" if exc.status >= 500 else "http_4xx"
+    if isinstance(exc, NetworkError):
+        details = getattr(exc, "details", None)
+        reason = str(details.get("reason") or "") if isinstance(details, dict) else str(exc)
+        return "timeout" if "timeout" in reason.lower() else "network"
+    return "error"
+
+
+def _record_source_metric(fetcher: "BaseFetcher", started_at: float, outcome: str) -> None:
+    """记录一次请求结果到全局 MetricsCollector。
+
+    指标属于观测能力：任何异常都吞掉并记 debug，绝不能影响取数主流程。
+    """
+    if started_at <= 0:
+        return  # 尚未真正发起请求（如获取信号量阶段就失败），不计入该源延迟
+    try:
+        from common.metrics import get_collector
+
+        latency_ms = max(0.0, (time.monotonic() - started_at) * 1000.0)
+        get_collector().record_fetch(
+            fetcher.provider, outcome == "ok", latency_ms, outcome=outcome
+        )
+    except Exception as e:  # pragma: no cover - 观测失败不应影响业务
+        logger.debug("记录数据源指标失败: %s", e)
+
 
 # ---------- NOT_HANDLED 哨兵（可序列化） ----------
 
@@ -183,13 +218,44 @@ def fetch_with_breaker(fetcher: BaseFetcher, *args, **kwargs):
             fetcher.provider,
         )
         return None
+    # 风控面冷却：同组（如东财系各端点 + efinance）被封时整组短时跳过
+    from common.risk_group import is_cooling_down, mark_blocked, note_failure, note_success
+
+    if is_cooling_down(fetcher.provider):
+        logger.debug(
+            "fetch_with_breaker %s 风控面冷却中，跳过: provider=%s",
+            fetcher.__class__.__name__,
+            fetcher.provider,
+        )
+        return None
     limiter = get_rate_limiter()
     try:
         with limiter.slot(fetcher.provider):
-            result = fetcher.fetch(*args, **kwargs)
+            started = time.monotonic()
+            try:
+                result = fetcher.fetch(*args, **kwargs)
+            except Exception as exc:
+                _record_source_metric(fetcher, started, _metric_outcome(exc))
+                raise
+            if not isinstance(result, _NotHandled):
+                _record_source_metric(fetcher, started, "ok" if result is not None else "empty")
     except RateLimitError as e:
         # 429 限速不计入熔断失败（同 DataFetcher.fetch 逻辑）
         logger.debug("fetch_with_breaker %s 限速(429): %s", fetcher.__class__.__name__, e)
+        return None
+    except HTTPStatusError as e:
+        # 403 是明确的封禁响应（强信号），立即冷却整个风控面
+        if e.status == 403:
+            mark_blocked(fetcher.provider)
+        logger.debug("fetch_with_breaker %s HTTP 错误: %s", fetcher.__class__.__name__, e)
+        fetcher.on_failure()
+        return None
+    except NetworkError as e:
+        # 超时/DNS/连接重置是弱信号：仅累计，连续 N 次才冷却整组。
+        # 单次抖动就冷却会把健康的同组源一起跳过（财务域会退化到 akshare 挂起源）。
+        note_failure(fetcher.provider)
+        logger.debug("fetch_with_breaker %s 网络错误: %s", fetcher.__class__.__name__, e)
+        fetcher.on_failure()
         return None
     except Exception as e:
         log_silent_fallback("fetcher_base.fetch_with_breaker", e)
@@ -198,6 +264,7 @@ def fetch_with_breaker(fetcher: BaseFetcher, *args, **kwargs):
         return None
     if result is not None and not isinstance(result, _NotHandled):
         fetcher.on_success()
+        note_success(fetcher.provider)
     return result
 
 
@@ -228,6 +295,7 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
     from common.rate_limiter import get_rate_limiter, is_provider_disabled
 
     limiter = get_rate_limiter()
+    from common.risk_group import is_cooling_down, mark_blocked, note_failure, note_success
 
     sorted_fetchers = sorted(fetchers, key=lambda f: f.priority, reverse=True)
     for fetcher in sorted_fetchers:
@@ -240,11 +308,36 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
                 fetcher.provider,
             )
             continue
+        if is_cooling_down(fetcher.provider):
+            logger.debug(
+                "fetch_with_fallback %s 风控面冷却中，跳过: provider=%s",
+                fetcher.__class__.__name__,
+                fetcher.provider,
+            )
+            continue
         try:
             with limiter.slot(fetcher.provider):
-                result = fetcher.fetch(*args, **kwargs)
+                started = time.monotonic()
+                try:
+                    result = fetcher.fetch(*args, **kwargs)
+                except Exception as exc:
+                    _record_source_metric(fetcher, started, _metric_outcome(exc))
+                    raise
+                if not isinstance(result, _NotHandled):
+                    _record_source_metric(fetcher, started, "ok" if result is not None else "empty")
         except RateLimitError as e:
             logger.debug("fetch_with_fallback %s 限速(429): %s", fetcher.__class__.__name__, e)
+            continue
+        except HTTPStatusError as e:
+            if e.status == 403:
+                mark_blocked(fetcher.provider)
+            logger.debug("fetch_with_fallback %s HTTP 错误: %s", fetcher.__class__.__name__, e)
+            fetcher.on_failure()
+            continue
+        except NetworkError as e:
+            note_failure(fetcher.provider)
+            logger.debug("fetch_with_fallback %s 网络错误: %s", fetcher.__class__.__name__, e)
+            fetcher.on_failure()
             continue
         except Exception as e:
             log_silent_fallback("fetcher_base.fetch_with_fallback", e)
@@ -253,6 +346,7 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
             continue
         if result is not None and not isinstance(result, _NotHandled):
             fetcher.on_success()
+            note_success(fetcher.provider)
             return result
     return None
 
@@ -362,12 +456,19 @@ class DataFetcherManager:
 
         # 延迟导入避免循环依赖（fetcher_base → rate_limiter 不存在反向依赖）
         from common.rate_limiter import get_rate_limiter, is_provider_disabled
+        from common.risk_group import is_cooling_down, mark_blocked, note_failure, note_success
 
         limiter = get_rate_limiter()
         retried_429: set[str] = set()  # 每 provider 最多重试一次
 
         for fetcher in self.fetchers:
             if not fetcher.is_available():
+                continue
+            # 风控面冷却：东财系各端点共用 IP 风控，一个被封时同组一并跳过
+            if is_cooling_down(fetcher.provider):
+                self._record_fallback(
+                    fetcher.provider, fetcher.name, "risk_group_cooldown", "风控面冷却中"
+                )
                 continue
             # v1.16.0 与 RateLimiter 编排——若 provider 当前在
             # 429 退避窗口内，直接跳过（避免对退避中的源发起新请求，
@@ -379,17 +480,22 @@ class DataFetcherManager:
                     fetcher.provider,
                 )
                 continue
+            started = 0.0
             try:
                 # Semaphore 保护 + 退避 sleep
                 limiter.acquire(fetcher.provider)
                 try:
+                    started = time.monotonic()
                     result = fetcher.fetch(code, **kwargs)
                 finally:
                     limiter.release(fetcher.provider)
+                if not isinstance(result, _NotHandled):
+                    _record_source_metric(fetcher, started, "ok" if result is not None else "empty")
                 if isinstance(result, _NotHandled):
                     continue
                 if result is not None:
                     fetcher.on_success()
+                    note_success(fetcher.provider)
                     self._record_success(fetcher.provider, str(code))
                     self._archive_fallback_chain()
                     return result
@@ -398,6 +504,7 @@ class DataFetcherManager:
             except RateLimitError as e:
                 # 429 退避 + 重试主源一次，避免被切到数据更少的次源
                 # review 4.1-P2：所有 429/重试异常都要记录血缘与日志，不能静默 pass
+                _record_source_metric(fetcher, started, _metric_outcome(e))
                 self._set_last_error(e)
                 self._record_fallback(fetcher.provider, fetcher.name, "429", str(e))
                 if fetcher.provider not in retried_429:
@@ -411,18 +518,26 @@ class DataFetcherManager:
                     # 用同 fetcher 重试一次（Semaphore 在 acquire 时会按退避 sleep）
                     try:
                         limiter.acquire(fetcher.provider)
+                        started = 0.0
                         try:
+                            started = time.monotonic()
                             result = fetcher.fetch(code, **kwargs)
                         finally:
                             limiter.release(fetcher.provider)
+                        if not isinstance(result, _NotHandled):
+                            _record_source_metric(
+                                fetcher, started, "ok" if result is not None else "empty"
+                            )
                         if result is not None and not isinstance(result, _NotHandled):
                             fetcher.on_success()
+                            note_success(fetcher.provider)
                             self._record_success(fetcher.provider, str(code))
                             self._archive_fallback_chain()
                             return result
                     except RateLimitError as retry_err:
                         # 重试仍 429：不记熔断失败（429 由 RateLimiter 退避收敛），
                         # 但血缘与 last_error 必须反映真实原因
+                        _record_source_metric(fetcher, started, _metric_outcome(retry_err))
                         self._set_last_error(retry_err)
                         self._record_fallback(fetcher.provider, fetcher.name, "429_retry", str(retry_err))
                         logger.debug(
@@ -432,6 +547,10 @@ class DataFetcherManager:
                         )
                     except Exception as retry_err:
                         # 重试遇普通异常：计熔断失败 + 记 error 血缘，防止故障被吞
+                        # 网络故障是弱信号，累计达阈值才冷却整面（见 risk_group）
+                        _record_source_metric(fetcher, started, _metric_outcome(retry_err))
+                        if isinstance(retry_err, NetworkError):
+                            note_failure(fetcher.provider)
                         fetcher.on_failure()
                         self._set_last_error(retry_err)
                         self._record_fallback(fetcher.provider, fetcher.name, "error", str(retry_err))
@@ -444,10 +563,18 @@ class DataFetcherManager:
             except HTTPStatusError as e:
                 # P2-H2(common): 4xx 业务错误（如 404 数据不存在）不计入熔断，
                 # 直接换下一个源尝试，避免误熔断数据源
+                # 403 是 IP 级风控信号：冷却整个风控面，避免同组源逐个被烧
+                _record_source_metric(fetcher, started, _metric_outcome(e))
+                if e.status == 403:
+                    mark_blocked(fetcher.provider)
                 self._set_last_error(e)
                 self._record_fallback(fetcher.provider, fetcher.name, "http_error", str(e))
                 continue
             except Exception as e:
+                # 超时/DNS/连接重置是弱信号：累计达阈值才冷却整面，避免单次抖动误伤
+                _record_source_metric(fetcher, started, _metric_outcome(e))
+                if isinstance(e, NetworkError):
+                    note_failure(fetcher.provider)
                 fetcher.on_failure()
                 self._set_last_error(e)
                 self._record_fallback(fetcher.provider, fetcher.name, "error", str(e))

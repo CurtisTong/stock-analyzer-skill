@@ -250,6 +250,27 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 
 > 与 `/stock <code>` skill 的关系：`stock.py` 是 CLI 直跑入口，`/stock` skill 走的是 Claude Code 工具调用 + 多步推理。如需结构化 JSON 接入工作流用 `stock.py`；如需 LLM 推理 + 五层讲解用 `/stock`。
 
+### source_scores.py - 数据源评分（2026-11-29 新增）
+
+五维（可靠/性能/可用/质量/合规）给各数据源打分，只读、不改变 failover 顺序。
+
+```bash
+python3 scripts/source_scores.py                            # 评分表
+python3 scripts/source_scores.py --domain quote             # 只看某域
+python3 scripts/source_scores.py --json                     # JSON（summary + scores）
+python3 scripts/source_scores.py --details                  # 附 C/D 级扣分理由
+python3 scripts/source_scores.py --min-grade C              # 只看 C 及以下
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--domain` | 限某数据域（quote/kline/finance/flow/lhb/event/chip/...） |
+| `--json` | 输出 `{domain, summary, scores}` |
+| `--details` | 打印 C/D 级数据源的逐维扣分理由 |
+| `--min-grade` | 过滤等级（A/B/C/D，显示该级及以下） |
+
+> 无采样的源评级显示 `·`：可靠性/性能按中性 70 分计入，可用/质量/合规仍按真实状态计算。
+
 ## 数据源 API
 
 ### 腾讯实时行情字段映射

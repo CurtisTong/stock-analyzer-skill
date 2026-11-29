@@ -94,12 +94,73 @@ def format_sources_table(sources: dict) -> str:
     return "\n".join(lines)
 
 
+def check_risk_groups() -> dict:
+    """风控面冷却状态（403 封禁 / 连续网络失败触发的整组短时冷却）。"""
+    from common.risk_group import stats as risk_group_stats
+
+    return risk_group_stats()
+
+
+def format_risk_groups(risk: dict) -> str:
+    """格式化风控面状态为人类可读文本。"""
+    lines = []
+    cooling = risk.get("cooling") or {}
+    failures = risk.get("consecutive_failures") or {}
+    if not cooling and not failures:
+        lines.append("  所有风控面正常（无冷却、无连续失败）")
+        return "\n".join(lines)
+    lines.append(
+        f"  冷却窗口 {risk.get('cooldown')}s · 网络失败阈值 "
+        f"{risk.get('network_failure_threshold')} 次"
+    )
+    for group, remaining in sorted(cooling.items()):
+        lines.append(f"  ⏸ {group}: 冷却中，剩余 {remaining}s")
+    for group, count in sorted(failures.items()):
+        lines.append(f"  ⚠ {group}: 连续网络失败 {count} 次（未达阈值）")
+    return "\n".join(lines)
+
+
+def check_source_scores() -> dict:
+    """数据源五维评分（可靠/性能/可用/质量/合规）。"""
+    from common.source_scoring import score_all, summarize
+
+    scores = score_all()
+    return {"summary": summarize(scores), "scores": scores}
+
+
+def format_source_scores(report: dict) -> str:
+    """格式化评分摘要（完整表格见 scripts/source_scores.py）。"""
+    summary = report["summary"]
+    scores = report["scores"]
+    if not scores:
+        return "  （无可评分数据源）"
+    lines = [f"  共 {summary['count']} 个数据源 · 平均 {summary['average']} 分"]
+    if summary["sampled_count"]:
+        grades = summary["grades"]
+        lines.append(
+            f"  等级分布: A={grades['A']} B={grades['B']} C={grades['C']} D={grades['D']}"
+            f"（有采样 {summary['sampled_count']} 个）"
+        )
+        if summary["attention"]:
+            lines.append(f"  需关注: {', '.join(summary['attention'][:8])}")
+    else:
+        lines.append("  本进程尚无请求采样：可靠/性能按中性分，可用/质量/合规按真实状态")
+    lines.append("  最低 3 个:")
+    for item in sorted(scores, key=lambda x: x["total"])[:3]:
+        grade = item["grade"] if item.get("sampled") else "·"
+        lines.append(f"    [{grade}] {item['provider']}: {item['total']} 分")
+    lines.append("  完整评分: python3 scripts/source_scores.py --details")
+    return "\n".join(lines)
+
+
 def run_health_check(log_json: bool = False) -> None:
     """完整健康检查。"""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     cache_info = check_cache_status()
     sources_info = check_sources()
+    risk_info = check_risk_groups()
+    score_info = check_source_scores()
 
     # 统计
     total_fetchers = sum(len(v) for v in sources_info.values())
@@ -110,6 +171,8 @@ def run_health_check(log_json: bool = False) -> None:
         "timestamp": timestamp,
         "cache": cache_info,
         "sources": sources_info,
+        "risk_groups": risk_info,
+        "source_scores": score_info,
         "summary": {
             "total_fetchers": total_fetchers,
             "available": available_fetchers,
@@ -135,6 +198,12 @@ def run_health_check(log_json: bool = False) -> None:
 
         print(f"\n--- 数据源状态 ({available_fetchers}/{total_fetchers} 可用) ---")
         print(format_sources_table(sources_info))
+
+        print("--- 风控面冷却 ---")
+        print(format_risk_groups(risk_info))
+
+        print("--- 数据源评分 ---")
+        print(format_source_scores(score_info))
 
         print("--- 行业阈值配置 ---")
         thresholds_path = Path(__file__).resolve().parent / "data" / "industry_thresholds.json"

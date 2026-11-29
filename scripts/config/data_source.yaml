@@ -236,11 +236,78 @@ circuit_breaker:
 # WP5 (2026-07-21): 全局限流 + 429 退避
 # default_max_concurrent: 每个数据源同时进行的请求数上限
 # backoff_base/cap/window: 429 后 sleep 时长（指数退避，cap 封顶，window 重置窗口）
+# min_interval / provider_min_interval: 同一 provider 两次请求的最小间隔（秒）。
+#   默认 0 不限制；东财批量逐股抓取建议 0.1——**不要再高**：节流是按 provider 的
+#   硬吞吐上限，0.3 时 2550 只财务约需 765s，超过 prefetch_finance_all 的 480s
+#   总窗口会让未完成项被静默置空。
+#   并发下按「原子预留」分配时隙，不会因多线程同时醒来而失效。
+# risk_group_cooldown: 同风控面被封后的冷却秒数（见下方 risk_groups）。
+# risk_group_network_failure_threshold: NetworkError（超时/DNS/连接重置）是弱信号，
+#   连续失败达到该次数才冷却整面；403 是强信号，立即冷却，不受该阈值约束。
 rate_limit:
   default_max_concurrent: 8
   backoff_base: 1.0
   backoff_cap: 8.0
   backoff_window: 30.0
+  min_interval: 0.0
+  provider_min_interval:
+    eastmoney: 0.05
+  risk_group_cooldown: 30.0
+  risk_group_network_failure_threshold: 3
+
+# 风控面分组（2026-11-29 调研落地）
+# 东财 push2 / datacenter / reportapi / search / np-weblist 共用一套 IP 风控；
+# efinance 底层也是东财公开接口，同组处理。
+# 403 立即冷却；NetworkError 连续失败达阈值后冷却，避免把同组源逐个烧掉。
+# 未列出的 provider 自成一组，行为与分组前一致。
+risk_groups:
+  eastmoney: eastmoney
+  efinance: eastmoney
+  sina: sina
+  ths: ths
+  tencent: tencent
+  xueqiu: xueqiu
+  akshare: akshare
+  tushare: tushare
+  baostock: baostock
+  pytdx: pytdx
+  yfinance: yfinance
+
+# 数据源评分策略（2026-11-29 数据源打分模块）
+# 五维加权评分，只读展示（不改变 failover 顺序），由 scripts/source_scores.py
+# 与 scripts/monitor.py 输出；人工据此调整上面的 priority。
+# weights: 维度权重（自动归一化，不必正好等于 1）
+# latency_good_ms / latency_bad_ms: 平均延迟 ≤good 得满分的 100 分，≥bad 得 0 分，中间线性
+# min_samples: 可靠性维度的最少有效样本数，不足给中性分（避免冷启动被判差评）
+# minimal_penalty: 返回最小字段集（is_minimal）的数据源在质量维度的扣分
+# license_risk: 许可风险分级（low/medium/high，口径见 docs/data-source-license.md）
+source_scoring:
+  weights:
+    reliability: 0.35
+    performance: 0.20
+    availability: 0.20
+    quality: 0.15
+    compliance: 0.10
+  latency_good_ms: 800
+  latency_bad_ms: 5000
+  min_samples: 5
+  neutral_score: 70
+  minimal_penalty: 25
+  minimal_providers:
+    - ths
+  license_risk:
+    baostock: low
+    pytdx: low
+    yfinance: low
+    adata: low
+    akshare: medium
+    efinance: medium
+    tushare: medium
+    tencent: high
+    eastmoney: high
+    sina: high
+    ths: high
+    xueqiu: high
 
 # HTTP 配置
 http:
