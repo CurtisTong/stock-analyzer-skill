@@ -63,13 +63,17 @@ class TestPePeriodType:
         assert result["pe"] == pytest.approx(1.62)
 
     @pytest.mark.parametrize("period_type", ["cumulative", "", "unknown"])
-    def test_cumulative_or_unknown_pe_is_neutral_zero(self, period_type):
-        """累计期/口径未知时 compute_pe 返回 None → 中性 0（禁止自行除）。"""
+    def test_cumulative_or_unknown_pe_stays_none(self, period_type):
+        """累计期/口径未知时 compute_pe 返回 None → 保持 None（禁止 or 0.0 落成亏损语义）。
+
+        P1-5（2026-11-30 第二轮）：pe=0 会被 valuation_score 当成"亏损股"（实测 5 分）；
+        未知必须与真实亏损分开，由 valuation_score 返回中性分。
+        """
         from backtest.engine import _build_hist_quote
 
         bars = _bars([13.0])
         result = _build_hist_quote(bars, 0, {"eps": 2.0, "period_type": period_type}, "sh600989")
-        assert result["pe"] == 0
+        assert result["pe"] is None
 
 
 class TestQuoteCapTurnover:

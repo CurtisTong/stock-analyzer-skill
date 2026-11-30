@@ -25,9 +25,10 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
-from .engine import simulate_strategy, SimContext
+from . import engine
+from .engine import MIN_HISTORY, simulate_strategy, SimContext
 
 logger = logging.getLogger(__name__)
 
@@ -145,18 +146,63 @@ def _calc_max_drawdown(returns: list) -> float:
     return max_dd * 100
 
 
+def _pool_date_axis(codes: list, datalen: int) -> list[str]:
+    """构建池级交易日历（取历史最长的一只票的日期序列）。
+
+    P1-3（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
+    walk-forward 窗口改用**日期口径**后，需要先把"窗口天数偏移"翻译成真实
+    日期。get_kline 返回的 bars 右对齐各自的"最后一根"，历史长度不同的股票
+    同一 bar 下标对应不同日期（280 根 vs 200 根相差约 3 个月）——因此不能
+    再把窗口偏移直接当下标。用池内最长序列做日期轴可覆盖全部窗口偏移，其余
+    股票由引擎按自身日期映射 index（短历史票在早期窗口自然缺席，而不是把
+    同一 index 当同一日期）。
+
+    取数失败/无数据时返回 []，调用方回退到旧的绝对下标窗口（单票场景行为
+    不变，并在 errors 里留痕）。
+    """
+    from common import parallel_fetch_dict, normalize_quote_code
+
+    def _fetch(code):
+        # 直接从 data 层取数（不能经 engine.get_kline：mypy 下未显式导出，
+        # 且 engine 只是 re-export，走 data 语义更清晰）。
+        from data import get_kline
+
+        return get_kline(normalize_quote_code(code), scale=240, datalen=datalen)
+
+    try:
+        fetched = parallel_fetch_dict(codes, _fetch, label="walk_forward:axis")
+    except Exception as e:  # noqa: BLE001 - 取数失败只降级，不阻断 walk-forward
+        logger.warning("walk-forward 日期轴构建失败: %s", e)
+        return []
+    series = [bars for bars in fetched.values() if bars]
+    if not series:
+        return []
+    ref = max(series, key=len)
+    return [bar.day for bar in ref]
+
+
+def _period_date_range(result: dict) -> Optional[dict]:
+    """从引擎结果的 period_dates 提取实际评估日期区间（供窗口核对）。"""
+    dates = [p.get("start") for p in (result.get("period_dates") or []) if p.get("start")]
+    if not dates:
+        return None
+    return {"start": min(dates), "end": max(dates)}
+
+
 def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     """执行 walk-forward 回测。
 
     流程：
     1. 先算覆盖全部窗口的 max_total_days = (n_windows-1)*step + train_days + test_days；
        所有窗口的 IS/OOS 都传该值作 total_days（P0-1：bars 右对齐"今天"，
-       datalen 必须恒定，否则 eval 下标与真实日期错位、OOS 全部重叠）。
-    2. 对每个窗口 w (0..n_windows-1)：
-       - train 段 = [w * step, w * step + train_days]
-       - test 段 = [train_end, train_end + test_days]（eval_start/eval_end 仍逐窗推进）
-    3. 在 train 段运行 simulate_strategy（IS）
-    4. 在 test 段运行 simulate_strategy（OOS）
+       datalen 必须恒定，否则 eval 边界与真实日期错位、OOS 全部重叠）。
+    2. 构建池级日期轴，把窗口偏移翻译成真实日期（P1-3，2026-11-30 第二轮：
+       绝对 bar 下标在异构历史长度股票池下会错位）。对每个窗口 w：
+       - IS 评估段 = 日期轴 [MIN_HISTORY, w*step + train_days)
+       - OOS 评估段 = 日期轴 [w*step + train_days, w*step + train_days + test_days)
+       - 日期轴不可用时回退旧下标口径（eval_start/eval_end）。
+    3. 在 IS 段运行 simulate_strategy（引擎按每只票自身日期映射 index）
+    4. 在 OOS 段运行 simulate_strategy
     5. 汇总所有窗口的 OOS 收益
 
     Returns:
@@ -166,12 +212,19 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     step = config.step_days or config.test_days
 
     # P0-1 修复：get_kline 只返回最近 datalen 根（bars 永远右对齐"今天"），
-    # 引擎把 datalen 设为 MIN_HISTORY + total_days + 10，并把 eval_start/eval_end
-    # 当作 bars 下标。旧实现每个窗口同时递增 total_days 和下标，两者相消，
-    # 导致所有 OOS 窗口映射到同一段真实日期、IS 还覆盖自己的 OOS。
-    # 所有窗口统一传覆盖全部窗口所需的最大数据深度，datalen 恒定 → 下标与真实
-    # 日期的映射稳定；eval_start/eval_end 仍用本窗口的 train_end/test_end 偏移。
+    # 引擎把 datalen 设为 MIN_HISTORY + total_days + 10，并把 eval 边界当 bars
+    # 下标。旧实现每个窗口同时递增 total_days 和下标，两者相消，导致所有 OOS
+    # 窗口映射到同一段真实日期、IS 还覆盖自己的 OOS。
+    # 所有窗口统一传覆盖全部窗口所需的最大数据深度，datalen 恒定。
     max_total_days = (config.n_windows - 1) * step + config.train_days + config.test_days
+    datalen = MIN_HISTORY + max_total_days + 10
+
+    # P1-3（2026-11-30 第二轮）：窗口改用**日期口径**。
+    # 绝对 bar 下标在异构历史长度股票池下 OOS/IS 日期错位（280 根 vs 200 根
+    # 同一 index 相差约 3 个月）。先把窗口偏移翻译成池级日期轴上的真实日期，
+    # 再把日期传给引擎，由引擎按每只票自身 K 线日期映射 index。
+    axis = _pool_date_axis(config.codes, datalen)
+    date_mode = len(axis) > MIN_HISTORY
 
     for w in range(config.n_windows):
         train_start = w * step
@@ -179,7 +232,7 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
         test_start = train_end
         test_end = test_start + config.test_days
 
-        window_info = {
+        window_info: dict[str, Any] = {
             "window": w,
             "train_start": train_start,
             "train_end": train_end,
@@ -187,19 +240,58 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             "test_end": test_end,
         }
 
-        # IS（训练段）回测——评估 [0, train_end)，因子历史含窗口前数据
-        is_ctx = SimContext(
-            strategy_name=config.strategy_name,
-            codes=config.codes,
-            top_n=config.top_n,
-            holding_days=config.holding_days,
+        if date_mode:
+            # 可用日期轴必须覆盖本窗口末端；否则该窗口无法在日期口径下评估。
+            if test_end >= len(axis):
+                result.errors.append(
+                    f"window {w}: 可用历史不足（窗口需 {test_end + 1} 个交易日，" f"实际仅 {len(axis)} 个），该窗口跳过"
+                )
+                result.windows.append({**window_info, "status": "insufficient_data"})
+                continue
+            # IS 评估 [MIN_HISTORY, train_end)；OOS 评估 [train_end, test_end)。
+            # 边界日期对所有股票一致——每只票按自身日期映射 index，不再错位。
+            is_start_off = MIN_HISTORY
+            if train_end <= is_start_off:
+                result.errors.append(
+                    f"window {w}: IS 窗口为空（train_end={train_end} <= MIN_HISTORY={MIN_HISTORY}），该窗口跳过"
+                )
+                result.windows.append({**window_info, "status": "insufficient_data"})
+                continue
+            window_info.update(
+                {
+                    "is_start_date": axis[is_start_off],
+                    "is_end_date": axis[train_end],
+                    "oos_start_date": axis[train_end],
+                    "oos_end_date": axis[test_end],
+                    # 别名（与既有字段名对齐，便于报告/下游直接读日期段）
+                    "train_start_date": axis[train_start],
+                    "train_end_date": axis[train_end],
+                    "test_start_date": axis[train_end],
+                    "test_end_date": axis[test_end],
+                }
+            )
+
+        is_kwargs: dict[str, Any] = {
+            "strategy_name": config.strategy_name,
+            "codes": config.codes,
+            "top_n": config.top_n,
+            "holding_days": config.holding_days,
             # P0-1：数据深度对所有窗口恒定，不能用 train_end 表达历史区间。
-            total_days=max_total_days,
-            eval_start=0,
-            eval_end=train_end,
-            atr_stop_multiplier=config.atr_stop_multiplier,
-            trailing_stop_pct=config.trailing_stop_pct,
-        )
+            "total_days": max_total_days,
+            "atr_stop_multiplier": config.atr_stop_multiplier,
+            "trailing_stop_pct": config.trailing_stop_pct,
+        }
+        if date_mode:
+            is_ctx = SimContext(
+                **is_kwargs,
+                eval_start_date=window_info["is_start_date"],
+                eval_end_date=window_info["is_end_date"],
+            )
+        else:
+            # 日期轴不可用（单票/取数失败）：回退旧下标口径，行为不变。
+            is_ctx = SimContext(**is_kwargs, eval_start=0, eval_end=train_end)
+
+        # IS（训练段）回测——因子历史含窗口前数据
         is_result = simulate_strategy(is_ctx)
         if "error" in is_result:
             result.errors.append(f"window {w} IS: {is_result['error']}")
@@ -207,20 +299,16 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             continue
         is_returns = is_result.get("returns", [])
 
-        # OOS（测试段）回测——评估 [train_end, test_end)，因子历史含 train 段
+        # OOS（测试段）回测——因子历史含 train 段
         # （修复：原实现不传窗口边界，OOS 数据被 IS 见过，无样本外意义）
-        oos_ctx = SimContext(
-            strategy_name=config.strategy_name,
-            codes=config.codes,
-            top_n=config.top_n,
-            holding_days=config.holding_days,
-            # P0-1：同上，datalen 必须恒定；只有 eval 边界随窗口推进。
-            total_days=max_total_days,
-            eval_start=train_end,
-            eval_end=test_end,
-            atr_stop_multiplier=config.atr_stop_multiplier,
-            trailing_stop_pct=config.trailing_stop_pct,
-        )
+        if date_mode:
+            oos_ctx = SimContext(
+                **is_kwargs,
+                eval_start_date=window_info["oos_start_date"],
+                eval_end_date=window_info["oos_end_date"],
+            )
+        else:
+            oos_ctx = SimContext(**is_kwargs, eval_start=train_end, eval_end=test_end)
         oos_result = simulate_strategy(oos_ctx)
         if "error" in oos_result:
             result.errors.append(f"window {w} OOS: {oos_result['error']}")
@@ -248,9 +336,12 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                 **window_info,
                 "status": "ok",
                 "is_returns": is_returns,
+                # P1-3：实际评估日期区间（与声明的 IS/OOS 日期段核对，防越界/重叠）
+                "is_date_range": _period_date_range(is_result),
                 "is_sharpe": round(_calc_sharpe(is_returns, holding_days=config.holding_days), 2),
                 "is_total_return_pct": round(win_is_total, 2),
                 "oos_returns": oos_returns,
+                "oos_date_range": _period_date_range(oos_result),
                 "oos_avg_return_pct": round(sum(oos_returns) / len(oos_returns) if oos_returns else 0, 2),
                 "oos_win_rate_pct": round(
                     (sum(1 for r in oos_returns if r > 0) / len(oos_returns) * 100 if oos_returns else 0),

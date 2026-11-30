@@ -1,10 +1,44 @@
 """
 估值因子评分：PE、PB、PEG、PS（市销率）。
 PS 对亏损但有收入的公司是唯一可用的估值指标。
+
+P1-5（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
+**"PE 未知"与"真实亏损"必须分开**。旧实现里 ``pe <= 0`` 同时承载两种语义：
+- 真实亏损（eps < 0）→ 走亏损股分支（PS / 亏损收窄加分）是正确的；
+- PE 未知（累计期不可直接算 PE、口径未知、财务未披露）→ 也被当成亏损股，
+  实测累计期 ``valuation_score=5``，而年报口径约 38 分，单因子差 33 分，
+  balanced 策略估值权重 0.19 → 综合分被系统性压低。
+现在：PE 缺失/不可算（``None`` 或非正且无法证明亏损）→ 返回中性分
+``VALUATION_NEUTRAL_SCORE``（50 分，与回测"缺失因子按中性 50 计"、
+screener 归一化层的中性口径一致）；只有 ``fin["eps"] < 0`` 的真实亏损
+才进入亏损股分支。
 """
 
 from common import to_float, clamp
 from strategies.thresholds import get_industry_threshold
+
+# PE 未知（累计期/口径未知/财务未披露）时的估值中性分。
+# 取值 50 与全仓"缺失因子按中性 50 计"的口径一致（engine._factor_value /
+# screener 归一化层），避免"未知"被当成"疑似亏损"压到 5 分。
+VALUATION_NEUTRAL_SCORE = 50.0
+
+
+def _is_real_loss(fin: dict) -> bool:
+    """是否为**真实亏损**（已披露的 EPS < 0）。
+
+    注意：不能只看 ``pe <= 0``——PE 为 0 更常见的来源是"未知/不可算"
+    （累计期、口径未知、字段缺失），把它当亏损是 P1-5 的根因。
+    只有 fin 里明确给出负 EPS 时才认定为亏损股。
+    """
+    if not isinstance(fin, dict):
+        return False
+    eps_raw = fin.get("eps")
+    if eps_raw is None:
+        return False
+    try:
+        return float(eps_raw) < 0
+    except (TypeError, ValueError):
+        return False
 
 
 def valuation_score(quote: dict, fin: dict, industry: str = "默认") -> float:
@@ -12,8 +46,16 @@ def valuation_score(quote: dict, fin: dict, industry: str = "默认") -> float:
 
     兼容两种 fin 格式：FinanceRecord.to_dict()（标准化键 revenue_yoy/net_profit_yoy）
     或 fetcher 原始东财键（TOTALOPERATEREVETZ/PARENTNETPROFITTZ，双格式回退）。
+
+    PE 语义（P1-5，2026-11-30 第二轮）：
+    - ``quote["pe"]`` 为 ``None``（回测累计期/口径未知/财务未披露）→ **中性 50 分**
+      （``VALUATION_NEUTRAL_SCORE``），不进入亏损股分支、也不做 PB/PEG 加分；
+    - ``quote["pe"]`` 非正但 ``fin["eps"] >= 0``/缺失（数据异常）→ 同样按未知处理；
+    - 仅 ``fin["eps"] < 0``（真实亏损）→ 走亏损股分支（PS + 亏损收窄加分）。
     """
-    pe = to_float(quote.get("pe"))
+    raw_pe = quote.get("pe") if isinstance(quote, dict) else None
+    pe_unknown = raw_pe is None
+    pe = to_float(raw_pe)
     pb = to_float(quote.get("pb"))
     # 缺数据 → to_float 返回 0.0，max 不会再 TypeError
     # P2-H6: 3 年 CAGR 优先，无则用单期净利同比（兼容原始东财键回退）
@@ -38,8 +80,8 @@ def valuation_score(quote: dict, fin: dict, industry: str = "默认") -> float:
     pe_cap = pe_expensive * 2
 
     score = 0
-    # PE 评分（行业差异化）
-    if pe <= 0:
+    # 真实亏损（eps < 0）才走亏损股分支；PE 未知/异常 → 中性分（P1-5）
+    if _is_real_loss(fin):
         # 亏损股评分：不重复计算 PB（PB 在下方通用段评分）
         # 亏损收窄加分（净利润同比为正 = 亏损在收窄）
         if growth > 0:
@@ -57,6 +99,11 @@ def valuation_score(quote: dict, fin: dict, industry: str = "默认") -> float:
         # 大市值亏损惩罚：大公司亏损通常意味着基本面恶化
         if total_cap > 100 and revenue_yoy <= 0:
             score -= 8
+    elif pe_unknown or pe <= 0:
+        # PE 未知/不可算（累计期、口径未知、财务未披露、数据异常）→ 中性分。
+        # 明确不进入亏损股分支，也不叠加 PB/PEG：估值主指标缺失时给"未知"
+        # 一个中性值，而不是用其它维度拼出一个看似精确的分数。
+        return VALUATION_NEUTRAL_SCORE
     elif pe > pe_cap:
         # PE 超过极端阈值，PE 评分为 0
         # 高 PE 成长股补充：用 PS（市销率）评分

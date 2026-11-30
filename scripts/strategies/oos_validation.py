@@ -26,6 +26,12 @@ P1 收紧（docs/code-review-2026-11-27.md §4.4）：
 2. 池结果 TTL：每个池写入 validated_at，evaluate_multi_pool 默认按
    OOS_POOL_MAX_AGE_DAYS=90 天判过期，过期池视为未达标（旧实现里
    数月前的旧口径结果永久参与联合判定，顶层 validated_at 无人读取）。
+3. 写侧 TTL（docs/code-review-2026-11-30.md §6.2 P1-6，2026-11-30 第二轮）：
+   `multi_stock_backtest --update-validation` 写侧此前不传 pool_timestamps，
+   旧池仍可写出 oos_verified，与读侧重算口径冲突。现在写侧按池采集
+   validated_at 并透传 evaluate_multi_pool；旧格式缺失池级时间戳时，
+   save_oos_result 在覆盖顶层前把旧顶层 validated_at 迁移到各池明细，
+   保证读写两侧 TTL 口径一致。
 """
 
 import json
@@ -107,6 +113,21 @@ def save_oos_result(
     stamp = datetime.now().isoformat(timespec="seconds")
     existing = overrides.get(strategy_name, {})
     pools = existing.get("pools", {}) if isinstance(existing, dict) else {}
+    if not isinstance(pools, dict):
+        pools = {}
+
+    # P1-6（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
+    # 旧格式迁移——旧 JSON 的池明细可能没有 `validated_at`，只有顶层时间戳。
+    # 写侧在覆盖顶层之前，先把**旧的**顶层 validated_at 固化到缺失的池上：
+    # 这是该池结果最后可考的时间证据，供写侧 TTL 判定与读侧重算使用。
+    # 若不迁移：① 写侧只能拿"刚写入的顶层时间"兜底 → 旧池被伪装成新鲜；
+    # ② 读侧在下次写入后同样被顶层新时间带偏 → 读写两侧口径分叉。
+    prev_top_ts = existing.get("validated_at") if isinstance(existing, dict) else None
+    if prev_top_ts:
+        for _pool_type, _detail in pools.items():
+            if isinstance(_detail, dict) and not _detail.get("validated_at"):
+                _detail["validated_at"] = prev_top_ts
+
     pools[pool_type] = {
         "win_rate_pct": round(win_rate_pct, 2),
         "n_stocks": n_stocks,

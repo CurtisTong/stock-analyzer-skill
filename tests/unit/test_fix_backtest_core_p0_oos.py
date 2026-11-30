@@ -156,8 +156,14 @@ class TestWalkForwardOosCalendar:
         # test_end 必须显著小于 datalen，保证下标不越界
         assert expected_datalen > expected_total_days + 10
 
-    def test_eval_start_end_still_window_relative(self, monkeypatch):
-        """修复不得把 eval_start/eval_end 也固定：它们仍随窗口推进。"""
+    def test_eval_window_dates_still_window_relative(self, monkeypatch):
+        """窗口边界仍随窗口推进：P1-3（2026-11-30 第二轮）起改用日期口径。
+
+        旧断言是 eval_start/eval_end 绝对下标 [120/150/180, 150/180/210]；
+        异构历史长度股票池下绝对下标会错位，现在边界改为 ISO 日期：
+        - OOS 起止日期逐窗推进且互不重叠（OOS 起点 = 前一窗 OOS 终点）；
+        - 日期口径下不再使用绝对下标（eval_start=0 / eval_end=None）。
+        """
         from backtest.walk_forward import run_walk_forward, WalkForwardConfig
 
         _install_offline_mocks(monkeypatch)
@@ -174,10 +180,25 @@ class TestWalkForwardOosCalendar:
             n_windows=3,
         )
         run_walk_forward(cfg)
-        oos_ends = [seen[2 * w + 1][0].eval_end for w in range(cfg.n_windows)]
-        assert oos_ends == [150, 180, 210]
-        oos_starts = [seen[2 * w + 1][0].eval_start for w in range(cfg.n_windows)]
-        assert oos_starts == [120, 150, 180]
+        oos_ctxs = [seen[2 * w + 1][0] for w in range(cfg.n_windows)]
+        is_ctxs = [seen[2 * w][0] for w in range(cfg.n_windows)]
+
+        oos_starts = [ctx.eval_start_date for ctx in oos_ctxs]
+        oos_ends = [ctx.eval_end_date for ctx in oos_ctxs]
+        assert all(oos_starts) and all(oos_ends), "日期口径必须传 eval_start_date/eval_end_date"
+        assert oos_starts == sorted(oos_starts)
+        assert len(set(oos_starts)) == cfg.n_windows
+        for w in range(cfg.n_windows - 1):
+            assert oos_ends[w] <= oos_starts[w + 1], f"窗口 {w} OOS 与窗口 {w+1} 重叠"
+        # 日期口径下不得再用绝对 bar 下标
+        for ctx in oos_ctxs + is_ctxs:
+            assert ctx.eval_start == 0 and ctx.eval_end is None
+
+        # IS 起点固定（MIN_HISTORY 处的日期），IS 终点随窗口推进
+        is_starts = {ctx.eval_start_date for ctx in is_ctxs}
+        is_ends = [ctx.eval_end_date for ctx in is_ctxs]
+        assert len(is_starts) == 1, f"IS 起点应恒定：{is_starts}"
+        assert is_ends == sorted(is_ends) and len(set(is_ends)) == cfg.n_windows
 
 
 if __name__ == "__main__":

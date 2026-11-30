@@ -744,13 +744,17 @@ class TestBuildHistQuote:
         assert result["pb"] == pytest.approx(1.625)  # 13.0 / 8.0
         assert result["total_cap"] == 500
 
-    def test_pe_zero_when_no_eps(self):
-        """eps = 0 → pe = 0。"""
+    def test_pe_none_when_no_eps(self):
+        """eps = 0/缺失 → pe = None（缺失语义）。
+
+        2026-11-30 第二轮审查 P1-5：修复前落 0，而 valuation_score 的 pe<=0
+        是"亏损股"分支，导致累计期估值因子恒=5；现在保持 None，由估值因子按中性处理。
+        """
         import backtest
 
         bars = _make_kline_bars([10.0, 11.0])
         result = backtest._build_hist_quote(bars, 0, {}, "sh600989")
-        assert result["pe"] == 0
+        assert result["pe"] is None
         assert result["pb"] == 0
 
     def test_amount_volume_from_bar(self):

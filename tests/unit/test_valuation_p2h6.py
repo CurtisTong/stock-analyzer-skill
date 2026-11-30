@@ -25,7 +25,8 @@ class TestRevenueSemantics:
     def test_standardized_fin_scored_higher_than_legacy_abs(self):
         """营收增速字段缺失时不再误用绝对营收值加分。"""
         # 亏损 + 无营收增速：旧代码若误用 TOTALOPERATEREVETZ（绝对值元）当增速会加分
-        fin = {"net_profit_yoy": -10.0}  # 亏损收窄但 revenue_yoy 缺失
+        # P1-5：亏损股分支只对"真实亏损"（eps<0）生效——这里显式给负 EPS。
+        fin = {"net_profit_yoy": -10.0, "eps": -0.5}  # 亏损收窄但 revenue_yoy 缺失
         quote = {"pe": 0, "pb": 2, "total_cap": 500}
         s1 = valuation_score(quote, dict(fin, revenue_yoy=0.0), "默认")
         s2 = valuation_score(quote, dict(fin, revenue_yoy=15.0), "默认")

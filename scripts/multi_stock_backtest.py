@@ -559,6 +559,10 @@ def _update_validation(
     - 随后**始终**调用 evaluate_multi_pool 做多池联合判定（v1.23.1 起默认）：
       JSON 中已记录的全部池都达标才升级 oos_verified，任一池未达标保持
       in_sample——防止"选一个对自己有利的池"刷出验证
+    - 联合判定同时按**池级 validated_at** 做 90 天 TTL（P1-6，2026-11-30
+      第二轮）：写侧此前不传时间戳，旧池可被写成 oos_verified；现在按池采集
+      并透传，时间戳缺失/过期一律 in_sample 并注明——与读侧
+      `registry._recompute_status_from_pools` 同一口径。
 
     require_all_pools 参数仅保留 CLI 向后兼容（已无行为差异：多池联合判定
     为默认路径，无需显式开启）。
@@ -641,7 +645,23 @@ def _update_validation(
         pool_fingerprints = {
             pt: str(p.get("universe_fingerprint") or "") for pt, p in pools.items() if isinstance(p, dict)
         }
-        status, note = evaluate_multi_pool(pool_results, pool_fingerprints)
+        # P1-6（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
+        # 写侧此前不传 pool_timestamps，90 天池 TTL 只在读侧生效——122 天前的
+        # 旧池仍能被写侧判成 oos_verified 落盘，与读侧重算口径冲突。
+        # 现在按池采集 validated_at 并透传；缺失时传空串 → evaluate_multi_pool
+        # 按"过期"判 in_sample 并注明，与读侧 `_recompute_status_from_pools`
+        # 的 TTL 口径一致。注意：**不用本次刚写入的顶层 validated_at 兜底**
+        # （那会把旧池伪装成新鲜）；旧格式的顶层时间戳已由 save_oos_result
+        # 在覆盖前迁移到各池明细上。
+        pool_timestamps: dict[str, object] = {}
+        for pt, p in pools.items():
+            if not isinstance(p, dict):
+                continue
+            pool_timestamps[pt] = p.get("validated_at") or ""
+        missing_ts = [pt for pt, ts in pool_timestamps.items() if not ts]
+        if missing_ts:
+            print(f"   ⏰ 池时间戳缺失: {', '.join(missing_ts)}（按过期处理，保持 in_sample）")
+        status, note = evaluate_multi_pool(pool_results, pool_fingerprints, pool_timestamps)
         # 指纹审计行（v1.31）：各池的真实宇宙指纹，供"双池是否同一宇宙"核对
         fp_parts = []
         for pt, p in pools.items():
