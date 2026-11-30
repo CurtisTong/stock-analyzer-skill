@@ -15,7 +15,11 @@ kebab-case；disable-model-invocation / user-invocable 只接受严格布尔值�
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -41,6 +45,44 @@ SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LEGACY_INVOCATION_KEYS = ("disableModelInvocation", "modelInvocable", "userInvocable")
 TRUE_STRINGS = {"true", "yes", "on", "1"}
 FALSE_STRINGS = {"false", "no", "off", "0"}
+
+# npm 分发包必须包含的文档化运行时入口（skills/stock/SKILL.md 的 debate 量化基线 / 批量取数）
+NPM_REQUIRED_DEV_ENTRYPOINTS = {
+    "scripts/dev/experts_cli.py",
+    "scripts/dev/multi_fetch.py",
+}
+
+
+def _npm_pack_file_list() -> set[str]:
+    """真实执行 `npm pack --dry-run --json`，返回 tarball 内的文件路径集合。
+
+    P1-4 回归核心：旧测试只断言 package.json.files 文本含 `.dsh/`，而 npm 不打包
+    符号链接目录、`.npmignore`/`files` 也可能把 scripts/dev 整目录排除——文本断言
+    绿但真实产物缺文件。这里以 npm 的真实打包清单为准。
+    """
+    npm = shutil.which("npm")
+    if npm is None:
+        raise unittest.SkipTest("未找到 npm，无法校验真实 tarball 清单")
+    with tempfile.TemporaryDirectory(prefix="npm-pack-cache-") as cache:
+        env = os.environ.copy()
+        # 隔离 npm 缓存：本机/CI 的 ~/.npm 可能属主或权限不匹配（P1-4 复现即用临时 cache）
+        env["npm_config_cache"] = cache
+        proc = subprocess.run(
+            [npm, "pack", "--dry-run", "--json"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    if proc.returncode != 0:
+        raise AssertionError(f"npm pack --dry-run 失败（rc={proc.returncode}）:\n{proc.stderr}")
+    payload = json.loads(proc.stdout)
+    if isinstance(payload, dict):  # 兼容旧版 npm 的对象形态
+        payload = list(payload.values())
+    if not payload:
+        raise AssertionError("npm pack --dry-run --json 未返回包信息")
+    return {item["path"] for item in payload[0]["files"]}
 
 
 def _parse_frontmatter(path: Path) -> dict:
@@ -128,10 +170,85 @@ class TestDshPackaging(unittest.TestCase):
         self.assertIn("[3/7]", script)
         self.assertIn("[4/7]", script)
 
-    def test_npm_package_includes_dsh_skills(self):
+    def test_npm_tarball_contains_documented_runtime_entrypoints(self):
+        """P1-4：以 npm 真实 tarball 清单为准，而非 package.json 文本。"""
         pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
-        self.assertIn(".dsh/", pkg["files"], "npm 发布包必须携带 DSH 技能入口")
         self.assertIn("deepseek-harness", pkg["keywords"])
+        self.assertEqual(
+            pkg["scripts"].get("postinstall"),
+            "node install-plugin.js",
+            "npm 安装后必须执行 install-plugin.js 才能生成 .dsh/skills",
+        )
+        self.assertNotIn(
+            ".dsh/",
+            pkg["files"],
+            "npm 不打包符号链接目录；.dsh/skills 由 install-plugin.js 在 postinstall 生成",
+        )
+
+        files = _npm_pack_file_list()
+        dev_files = {path for path in files if path.startswith("scripts/dev/")}
+        self.assertEqual(
+            dev_files,
+            NPM_REQUIRED_DEV_ENTRYPOINTS,
+            "tarball 必须恰好携带 SKILL.md 文档化的两个 dev 入口（其余 dev 脚本排除）",
+        )
+        for name in SKILLS:
+            self.assertIn(f"skills/{name}/SKILL.md", files, f"tarball 缺 skill 源: {name}")
+        self.assertIn("install-plugin.js", files, "postinstall 生成逻辑必须随包分发")
+        # 符号链接不会进 tarball；若未来改为真实目录分发，需同步改本断言与 install-plugin.js
+        self.assertFalse(
+            {path for path in files if path.startswith(".dsh/")},
+            ".dsh/skills 不应依赖 npm 打包符号链接",
+        )
+
+    def test_install_plugin_generates_dsh_skill_entries(self):
+        """在隔离 fixture 中执行 install-plugin.js 的真实生成逻辑（非文本断言）。"""
+        node = shutil.which("node")
+        if node is None:
+            raise unittest.SkipTest("未找到 node，无法校验 install-plugin.js 生成逻辑")
+
+        script = ROOT / "install-plugin.js"
+        with tempfile.TemporaryDirectory(prefix="dsh-pack-fixture-") as tmp:
+            pkg_dir = Path(tmp) / "pkg"
+            for name in ("stock", "market"):
+                skill_dir = pkg_dir / "skills" / name
+                skill_dir.mkdir(parents=True)
+                (skill_dir / "SKILL.md").write_text(f"---\nname: {name}\ndescription: fixture\n---\n", encoding="utf-8")
+            (pkg_dir / "skills" / "_shared").mkdir()  # 非 skill 目录必须跳过
+            dsh_dir = pkg_dir / ".dsh" / "skills"
+            dsh_dir.mkdir(parents=True)
+            (dsh_dir / "stale").symlink_to("../../skills/stale")  # 悬空残留必须清理
+
+            node_code = f"""
+const fs = require("fs");
+const path = require("path");
+const {{ ensureDshSkills }} = require({json.dumps(str(script))});
+const first = ensureDshSkills({json.dumps(str(pkg_dir))});
+const second = ensureDshSkills({json.dumps(str(pkg_dir))});
+const dsh = {json.dumps(str(dsh_dir))};
+const links = fs
+  .readdirSync(dsh)
+  .sort()
+  .map((name) => [name, fs.readlinkSync(path.join(dsh, name))]);
+console.log(JSON.stringify({{ first, second, links }}));
+"""
+            proc = subprocess.run(
+                [node, "-e", node_code],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, f"install-plugin.js 执行失败:\n{proc.stderr}")
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+
+        self.assertEqual(payload["first"], ["market", "stock"], "应只为含 SKILL.md 的目录建入口")
+        self.assertEqual(payload["second"], ["market", "stock"], "生成逻辑必须幂等")
+        self.assertEqual(
+            payload["links"],
+            [["market", "../../skills/market"], ["stock", "../../skills/stock"]],
+            "DSH 入口必须是指向 skills/ 的仓库内相对链接，且清理残留项",
+        )
 
     def test_dsh_skills_are_tracked_not_gitignored(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")

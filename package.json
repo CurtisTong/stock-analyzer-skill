@@ -29,9 +29,11 @@
   "homepage": "https://github.com/CurtisTong/stock-analyzer-skill",
   "files": [
     ".claude-plugin/",
-    ".dsh/",
     "skills/",
     "scripts/",
+    "!scripts/dev/",
+    "scripts/dev/experts_cli.py",
+    "scripts/dev/multi_fetch.py",
     "data/",
     "experts/",
     "install-plugin.js",
@@ -50,7 +52,6 @@
     "!scripts/data/all_stocks.json",
     "!scripts/data/sector_stocks.json",
     "!scripts/data/snapshots/",
-    "!scripts/data/.cache/",
-    "!scripts/dev/"
+    "!scripts/data/.cache/"
   ]
 }

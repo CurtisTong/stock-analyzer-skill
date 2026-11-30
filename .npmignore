@@ -12,6 +12,9 @@ scripts/data/strategy_performance.json
 scripts/data/snapshots/
 
 # ===== 开发/发布工具（不属于 skill 运行时）=====
+# 例外：scripts/dev/experts_cli.py（debate 量化基线）与 scripts/dev/multi_fetch.py
+# （批量取数）是 skills/stock/SKILL.md 文档化的运行时入口，由 package.json files
+# 显式白名单纳入；整目录排除对其余 dev 脚本仍然生效（P1-4）。
 scripts/dev/
 .github/
 
