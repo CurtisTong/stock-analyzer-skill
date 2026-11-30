@@ -3,12 +3,12 @@
 > 🟢 **一句话**：docs/ 目录下分两层 —— **核心指南**（活跃维护）+ **archive/**（历史归档），按"你是谁 / 你想干啥"两条线分类。
 > 🟡 **只想看一份**？
 > 🆕 新用户 → [quick-start.md](quick-start.md) · 📈 投资者 → [product-architecture.md](product-architecture.md) · 🛠️ 开发者 → [developer-guide.md](developer-guide.md) · 🤝 贡献者 → [CONTRIBUTING.md](../CONTRIBUTING.md)
-> ⚫ **文档数（2026-11-22 实测）**：docs/ 共 81 份 Markdown —— 活跃 45 份（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` 21 份）+ 历史归档 36 份（designs 11 / reviews 20 / reports 2 / releases 3，只读）
+> ⚫ **文档数（2026-11-30 实测）**：docs/ 共 **87 份** Markdown —— 活跃 **51 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
 > 适用文档：stock-analyzer-skill v1.33.1
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
-> 上次核对：2026-11-22（产品专家视角：链接可达性脚本检查 133 条链接全部可达 + 版本注记 + 维护责任）
+> 上次核对：2026-11-30（新增 2026-11-30 深度审查/多角色功能审查两份活跃报告；计数按 git 实测重算；本索引 133 条相对链接 2026-11-30 复核仍全部可达，**但仓库内暂无该链接检查脚本，无 CI 回归门禁**）
 
 ---
 
@@ -139,6 +139,9 @@
 | [user_expert.md](user_expert.md) | 审查 | 季度 |
 | [visual_expert.md](visual_expert.md) | 审查 | 季度 |
 | [code-review-2026-11-21.md](code-review-2026-11-21.md) | 活跃审查报告 | 每轮 |
+| [code-review-2026-11-27.md](code-review-2026-11-27.md) | 活跃审查报告（12 模块深审：5 P0 + 30 P1，已修复） | 每轮 |
+| [code-review-2026-11-30.md](code-review-2026-11-30.md) | 活跃审查报告（深度审查与定位核验：4 P0 + 24 P1） | 每轮 |
+| [functional-review-2026-11-30.md](functional-review-2026-11-30.md) | 活跃审查报告（7 角色功能审查：新用户/投资者/量化/LLM/开发者/合规/视觉） | 每轮 |
 
 ### 🛡 合规
 
@@ -182,7 +185,7 @@
 | 投资方法论 | 投资专家 | 产品专家 | 季度 |
 | 开发者文档（developer-guide.md） | 产品专家 + 二次开发者 | 视觉专家 | 月度 |
 | API 参考 / 调度设计 | 产品专家 + 二次开发者 | — | 月度 / 季度 |
-| 活跃审查报告（code-review-*） | 审查者 | 产品专家 | 每轮 |
+| 活跃审查报告（code-review-* / functional-review-*） | 审查者 | 产品专家 | 每轮 |
 | 历史归档（archive/） | — | — | 只读，git mv 不重写 |
 | 规划文档 | 产品专家 | 投资专家 | 季度 |
 | CHANGELOG | 贡献者 | — | 每次发版 |

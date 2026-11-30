@@ -1,0 +1,394 @@
+# 深度审查与项目定位核验报告（2026-11-30）
+
+> **对象**：stock-analyzer-skill v1.33.1（A 股投研 Agent-native skill 包，12 skill / 47 顶层 CLI / 563 py 文件 / 12.1 万行）。
+> **审查基线**：git `f58b1e1`（2026-11-30 定稿时 HEAD）。会话开始时的基线为 `a1bb749`，审查期间并行开发提交了 `7d3140b`（akshare 改名兼容）/ `df95bbd`（RSI 失真与背离收口）/ `f58b1e1`（筹码测试与冒烟环境探测）——期间发生过 rebase，同一批改动的哈希曾为 `07a9c84`/`6243467`/`a10f87c`，**引用哈希会随并行 rebase 漂移，以提交信息为准**。静态审查在 `a1bb749` 完成，**全部 P0 与关键 P1 已在 `f58b1e1` 快照上复核**，被并行提交修复的项已单列说明。
+> **基线测试**：`pytest tests/ -q` → **3857 passed / 16 skipped / 247s**（`f58b1e1` 干净快照；`--collect-only` 3869 项）。
+> **方式**：9 个独立工作流（数据层 / 技术分析层 / 策略·回测·业务·专家层 3 个静态审查 + 新用户 / 持仓投资者 / 量化工程师 / LLM 编排者 / 开发者-风控合规 / 用户-视觉专家 6 个角色实测），lead 独立复核全部 P0 与 12 个关键 P1；每条结论带 `file:line` 与可复现证据。子报告清单见 §12。
+
+---
+
+## 1. 一句话结论
+
+**工程底座继续变硬（门禁全绿、3857 项测试、Web 安全与注入面优于同类个人工具），但"失败必须显性"这条主线在用户主路径上仍有四处假绿**：`/stock` 综合评分因缺 `sys.path` 静默丢失市场环境层、`/stock debate` 在子进程全失败后仍用空数据给 6/8 专家打分、缠论笔序列本身非法却标记 `valid:true`、显式 `adjust="qfq"` 的 K 线请求会静默返回不复权数据。**"分析能跑通"与"分析结论可采信"之间，仍差一次系统性显性化改造。**
+
+---
+
+## 2. 结论摘要
+
+| 项目 | 结论 |
+| :-- | :-- |
+| 总体评价 | 工程骨架与数学内核质量高于同类仓库；缺陷集中在**契约层与接线层**（降级不可见、口径不闭环、入口不一致），而非算法层 |
+| 严重度分布 | **P0 × 4**、**P1 × 24**、P2/P3 共 50+（去重后；分域明细见 §12.1 子报告） |
+| 与上轮（2026-11-27）对比 | 上轮 **P0 × 5 全部真实修复**（本机复核）；本轮 4 个 P0 中 3 个是**上轮未覆盖的主路径入口**，1 个是上轮 P0-2 第二半（复权口径）未收口的延续；无回退 |
+| 最需优先处理 | ① `/stock` 评分静默失真；② `/stock debate` 空数据评分；③ 缠论笔序列非法；④ 复权口径契约失守；⑤ CLI 失败契约仍 5 种口径 |
+| 定位核验 | `docs/positioning.md` 的**战略结论成立**（不做选股赚钱工具、门槛非零、反定位合规），但**事实数字有 3 处未收敛**（37/39 fetcher、3384/3869 测试、"199 个测试文件"不存在），成功指标"文档自相矛盾数 0"覆盖不足 |
+| 一句话 | **绿灯不再等于可信：先把 4 个 P0 的"假绿"改成"红灯或黄灯"，再谈体验与新功能。** |
+
+### 2.1 四个 P0（均已独立复现，见 §5）
+
+| # | 问题 | 影响面 |
+| :-- | :-- | :-- |
+| P0-1 | 文档命令 `python3 scripts/stock.py` 下 `experts` 包不可导入，市场环境判定恒回退"震荡"，评分静默偏移且 `data_quality=ok` | `/stock` 旗舰 skill 的评分与档位、`/research`、`/portfolio` 的仓位推导 |
+| P0-2 | `/stock debate` 的 `experts_cli.py` 子进程硬编码 `python3`；失败后 6/8 专家仍在空数据上打分、exit 0、stderr 为空 | 8 人圆桌（招牌功能）的结论可信度 |
+| P0-3 | 缠论 `chan_bi` 生成同向连续、首尾不相接的笔，`valid:true` 进入评分与买卖信号 | 缠论中枢/背驰/一买二卖/线段全链、`/stock-technical` |
+| P0-4 | 显式 `adjust="qfq"` 请求可静默返回 `adjust="none"`（sina 不复权）；43 个 `get_kline` 调用点仅 4 个传口径 | 技术指标、回测、筛选、RSI 的复权口径 |
+
+---
+
+## 3. 审查范围与方法
+
+### 3.1 范围
+
+| 面 | 规模 |
+| :-- | --: |
+| Python（`scripts/` + `experts/` + `tests/`） | 563 文件 / 121,438 行 |
+| 顶层 CLI | 47 个 |
+| Skill | 12 个（`skills/*/SKILL.md`） |
+| 专家人设 | 16 份（8 active / 8 legacy） |
+| 测试 | 247 个测试文件 / 3,869 项（a10f87c） |
+| 文档 | `docs/` 85 份（活跃 49 + 归档 36）+ 根目录 12 份 |
+
+### 3.2 方法
+
+1. **静态深审**（3 工作流）：逐文件读码 + 定向单测 + 手算对齐（技术指标 6 组数值逐位核对）+ 局部复现。
+2. **角色实测**（6 工作流）：以 6 类真实用户/消费者身份，只按文档操作，记录旅程与可用性。
+3. **工程/合规专项**：CI 门禁逐条实跑、文档口径对账、许可/隐私/Web 安全走查、可维护性量化。
+4. **Lead 复核**：P0 全部、P1 中 12 项由 lead 在独立快照上重跑或读码确认；与子报告结论不一致处已修正（例：`akshare` 改名问题在 a10f87c 已被并行提交修复，**不计入本轮缺陷**；`monitor --sources` 假绿在 a1bb749/a10f87c 均复现，保留）。
+
+### 3.3 证据分级
+
+- **实测**：有复现命令与原始输出（本轮 P0/P1 主体）；
+- **代码级确认**：读码路径唯一可判定；
+- **推断**：环境限制下的合理推断，报告内显式标注。
+
+### 3.4 基线与环境边界（读结论前必读）
+
+1. **并行开发**：审查期间另一个开发会话在同一工作区提交了 3 个 commit（§0）。工作区在审查结束时为 clean；本报告不把并行改动算作产品缺陷，但会把"审查期间被并行提交修掉"的项标注清楚。
+2. **东财 push2 本机不可达**：`push2his.eastmoney.com` 在本机 TCP 不通（`curl` http=000），东财源的失败**不计产品缺陷**；但因此本机复现时 K 线更容易落到不复权兜底源，这恰好暴露了 P0-4。
+3. **腾讯 K 线 host 501**：`web.ifzq.gtimg.cn` 返回 WAF 501 页，而同参数换 `ifzq.gtimg.cn` / `proxy.finance.qq.com` 即 200 且返回 `qfqday` → **属产品侧硬编码 host 失效，不是本机断网**。
+4. **未覆盖**：全市场 screener（`--full-market` 可能 30 分钟）、完整 `--run-network` 矩阵、真实 UI 截图/对比度仪器测量、真实停牌标的（用合成 price=0 验证）。
+
+---
+
+## 4. 分模块评分与定位
+
+| 模块 | 规模（行） | 评分 | 本轮定位 |
+| :-- | --: | :-- | :-- |
+| `common`（基础设施） | 6,141 / 24 文件 | **B** | 熔断/限流/缓存/原子写/静默降级框架质量高；缺陷在下游接线（429 非 manager 路径不入退避、`is_available` 不探活） |
+| `fetchers`（数据源） | 4,913 / 52 | **C+** | 39 个具体 fetcher / 11 域；**P0-4 所在**；腾讯 K 线 host 已失效、字段缺失当 0（amount/PE/市值） |
+| `data`（数据层） | 3,903 / 15 | **C+** | `fetch_time`/TTL 语义修复真实；**复权口径契约仍失守**；指数代码归一化错误、多标的血缘错配 |
+| `technical` + `chan` | 5,359 + 910 | **B−（70/100）** | **数学内核 A 级**（RSI/MACD/KDJ/BOLL/ATR/量比与手算逐位一致、无前视偏差）；**P0-3 所在**；接线 C 级 |
+| `strategies` | 8,938 / 53 | **B** | 注册表/因子/OOS 读侧收紧质量高；回测 PE 未知当亏损、OOS 写侧 TTL 未接管 |
+| `backtest` | 2,981 / 6 | **B** | 净收益/成本口径修复真实且指标自洽；PE 口径与成本双轨（0.03pp 级微差）为遗留 |
+| `business` | 3,759 / 10 | **B−** | 五层分析编排可用；**P0-1 的静默降级发生在此**（`stock_analysis` 吞掉 experts 导入失败） |
+| `portfolio` + `monitor` | 6,158 + 912 | **C** | Web 安全硬化好；**主路径误报集中**（假回撤/假破位/集中度噪音/自选无行情/停牌显示健康）；`monitor` 假绿 |
+| `experts` | 7,293 / 30 | **B** | 投票/弃权/校准/证据链成熟；**P0-2 所在**（CLI 子进程环境） |
+| 顶层 CLI | 47 脚本 / 38 个 `-j` | **C−（60/100）** | `emit_error` 只覆盖 12/47；38 个 `-j` 脚本中 **≥12 个**仍违反"失败 rc≠0 + JSON+error"或"成功 stdout 纯 JSON"（见 P1-1/21/22）；`screener/announcements/events/chip/chip_dist/industry_beta` 无数据仍 rc0 |
+| `skills`（12 个） | 12 SKILL.md | **B（80/100）** | 57 条文档命令/flag/frontmatter 逐条可对上；DSH 集成 7/7 契约测试通过；但 2 处输出形状写错（`backtest --all -j` 对象写成裸数组等）、3 个脚本无真 `--help`、中文名/quick-template 等 6 处漂移 |
+| `tests` + CI | 247 文件 / 3,869 项 | **A（CI 95）/ B+（测试）** | checks job 16/16 全绿（含上轮从未执行的两档覆盖率：全仓 59.46%≥48、核心目录 71.29%≥57）；3,857 项本地复现；覆盖率缺趋势基线、4 个测试依赖仓库外目录、`test_fix_cli_contract` 覆盖缺口大 |
+| 文档/定位 | docs 85 + 根目录 12 份 md | **B−（75/100）** | 战略口径收敛、INDEX 133 条相对链接实测全可达；但测试数/文档数/测试文件数 3 组数字漂移、README 的 "2800+ passed" 与 `scripts/demo.sh` 不可重放 |
+| 安装链路（npm/install.sh/.dsh） | — | **C+（68/100）** | git/install.sh/DSH 链接链路健全且 CI 有门禁（95:16/16 门禁含安装冒烟 0.3s）；**npm tarball 缺 `.dsh/skills` 与 `scripts/dev/`**（`.dsh/skills` 是相对软链 + `.npmignore` 排除 `scripts/dev/`）→ npm 用户的 `/stock debate` 不可用，契约测试只查 `package.json.files` 文本（假绿） |
+| 可维护性 | — | **7.5/10** | 死代码 686 行、6 个函数 >300 行、覆盖率无趋势基线、CHANGELOG 单行 7,393 字符 |
+| 风控/合规/安全 | — | **7.0/10** | Web 鉴权/CSRF/注入面好；token 进日志、许可漏 CBOE、JSON 无免责、外发无隐私说明 |
+
+---
+
+## 5. 四个 P0 详述（含复现证据）
+
+### P0-1 文档命令下 `/stock` 评分静默失真（`experts` 包不可导入）
+
+**位置**：`scripts/stock.py:19`（只把 `scripts/` 加入 `sys.path`，未注入项目根；`screener.py:16`、`backtest.py:10-12`、`market_anchor.py:30-33` 都注入了项目根，**仅 stock 入口缺这一步**）→ `scripts/technical/scoring.py:818` 的 `from experts.market_detector import detect_market_state` 抛 `ModuleNotFoundError` → `scripts/business/stock_analysis.py:544-557` 用 `log_silent_fallback` 吞掉 → 市场环境回落 `"震荡"`。
+
+**证据**（a10f87c 快照，同参数仅差 `PYTHONPATH`）：
+
+```bash
+cd /tmp/sa-head2
+.venv/bin/python scripts/stock.py sh600519 -j
+# score=37.2  grade=中性(偏空)   data_quality.status=ok
+# stderr: 静默降级 @ stock_analysis._calculate_composite_score | exc=ModuleNotFoundError: No module named 'experts'
+
+PYTHONPATH=. .venv/bin/python scripts/stock.py sh600519 -j
+# score=41.4  grade=中性
+```
+
+`--brief` 首屏同样会打印该内部日志行，并给出 `综合评分 37.2（中性(偏空)）｜谨慎回避`。另一独立工作流（audit-strat）在 a1bb749 上用 `34.6 vs 38.9` 复现了同一现象，**说明这不是采样偶然，而是入口缺省路径的稳定行为**。
+
+**影响**：`/stock` 是最核心 skill。市场环境层缺失意味着强势/弱势市中评分系统性偏移、档位可翻转（"偏空"→"中性"），而 `data_quality`/`data_warnings` 均不披露，LLM 与用户都无法察觉。
+
+**建议**：`stock.py` 补 `sys.path.insert(0, str(Path(__file__).resolve().parent.parent))`（与 screener/backtest 同款）；`scoring` 的 experts 延迟导入失败必须回传 `market_state_degraded=True` 并写入 `data_quality`；增加一个**子进程级 e2e 测试**（`subprocess.run([sys.executable, "scripts/stock.py", ...])`，不设 `PYTHONPATH`），当前 pytest 因 rootdir 在 path 中而永远测不到。
+
+### P0-2 `/stock debate` 在空数据上仍给专家打分
+
+**位置**：`scripts/dev/experts_cli.py:75/84/94/137` 硬编码子进程解释器 `"python3"`（本机干净 shell 的 `python3` = `/usr/bin/python3` 3.9.6，项目要求 ≥3.11）；子进程崩溃后 `fetch_json` 返回错误 dict，`stock_data` 的 quote/finance/kline 特征全为 null，但**专家打分链路继续运行**。
+
+**证据**（a10f87c 快照）：
+
+```bash
+cd /tmp/sa-head2 && .venv/bin/python scripts/dev/experts_cli.py sh600519 -j
+# exit=0，stderr 为空
+# stock_data.quote = {pe:null, price:null, name:null, ...}
+# raw_meta.quote.error = "Traceback ... from common import ... TypeError: unsupported operand ..."
+# expert_results: emotion_tech score=14.8 强烈看空；lynch score=50 中性；composite_score=43.9；abstained=2
+```
+
+把 PATH 中的 `python3` 指向 3.15 后同一命令返回真实 quote（`price=1466.2, pe=22.31`）——即**打分结果完全由"子进程解释器是否可用"决定**，而失败信息只藏在 `raw_meta` 的 traceback 里。
+
+**影响**：`/stock debate` 是招牌功能。空数据下 6/8 专家照常给出分数，违反 `skills/stock/SKILL.md` 的"信号不可得必须弃权"约定；`/research`、`/portfolio` 复用同一专家链。
+
+**建议**：子进程一律用 `sys.executable`（或 `os.environ["PYTHON"]` 显式配置）；`fetch_json` 失败即整链降级——`stock_data` 任一核心域为 null 时全部专家弃权并在输出注明原因；`abstained` 计数与 `raw_meta` 错误必须进 `data_quality`。
+
+### P0-3 缠论笔序列非法，且以 `valid:true` 进入评分与信号
+
+**位置**：`scripts/chan/bi.py:33-54`：`chan_bi` 用相邻分型滑窗，遇到"间距 < 2"时 `i += 1` 跳过该对，下一轮从**该对的第二个分型**继续配对 → 上一笔终点与下一笔起点错位、方向可能连续相同，且没有任何"笔必须交替且首尾相接"的性质校验；`scripts/chan/__init__.py:91` 只以 `len(bi_list) >= 3` 判 `valid`。
+
+**证据**（a1bb749 快照，sh600519 250 根日 K，内部 API 实跑）：
+
+```
+非法序列：41 笔，同向相邻 14/40，首尾不相接 21/40
+前 6 笔：[('down',6,9),('down',10,12),('up',12,15),('down',21,24),('up',24,26),('up',27,29)]
+标准链式重建：34 笔，严格交替连续
+下游：41 笔 → 中枢 9 个、线段 2 个、"缠论二卖"信号；34 笔 → 中枢/线段结果不同
+```
+
+**影响**：中枢（连续 3 笔重叠）、背驰（entry/exit 笔 MACD 面积）、一买二卖（`down_bis[-2]/[-1]`）、线段全部建立在非法序列上；这些结果经 `_score_chan`（`scoring.py:436-471`）加分、经 `signals.py:168-190` 变成买卖信号，`/stock-technical` 与 `/stock` 直接展示。`/stock-technical/SKILL.md` 仅称"非标准简化实现"，未披露"笔不交替/不连续"这一**内部不合法**问题。
+
+**建议**：重写为链式构建（维护 anchor：同型更极端则延伸，异型且间隔 ≥2 才收盘）；补"笔必须交替且首尾相接"的性质测试（现有 `test_chan_theory.py:221` 只断言前 2 笔方向）；修复前把 SKILL 措辞升级为"缠论买卖点当前不可作为交易依据"。
+
+### P0-4 复权口径契约失守：显式 `qfq` 请求静默返回不复权数据
+
+**位置**：`scripts/data/__init__.py:301-367`（`requested_adjust` 只影响缓存键与"是否写缓存"，**不影响返回值**：`actual_adjust != requested_adjust` 时仅 `logger.debug` 后照常 `return bars`）；`:656-670`（`_infer_kline_adjust`：只有 sina/pytdx→`none`、eastmoney/tencent→`qfq`，其余源返回空串）；`scripts/fetchers/kline/tencent_kline.py:13`（硬编码 `https://web.ifzq.gtimg.cn/...`，该 host 现返回 501）。
+
+**证据**（a1bb749 快照，东财当时不可达）：
+
+```bash
+cd /tmp/sa-head && PYTHONPATH=scripts .venv/bin/python -c "
+from data import get_kline; b=get_kline('sh600519',scale=240,datalen=5,adjust='qfq')
+print({x.adjust for x in b}, {x.source for x in b})"
+# {'none'} {'sina'}      ← 请求 qfq、拿到不复权，无异常、无 degraded 标记
+
+curl -s -o /dev/null -w '%{http_code}\n' 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600519,day,,,5,qfq'  # 501（WAF）
+curl -s 'https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600519,day,,,5,qfq'                                          # 200 且返回 qfqday
+```
+
+**现状（f58b1e1 复核）**：东财恢复后 `get_kline(adjust="qfq")` 可返回 `source=eastmoney, adjust=qfq`；但 (a) 腾讯 K 线 host 仍是死的（每次调用先失败再转移，白付延迟）；(b) **契约缺陷与代码路径未变**——只要 qfq 源集体不可用（东财限流在项目自己的文档里是常态），显式 qfq 请求仍会静默拿到不复权数据。全仓 `get_kline(` 调用 43 处，仅 4 处传 `adjust`（全部是新的 RSI 脚本），`technical/backtest/screener/business` 的 39 处**完全不校验口径**；只有 `technical/rsi.py:145-148` 检测 `raw_adjust` 并标降级。
+
+**影响**：MA/MACD/BOLL/缠论/回测在除权日前后口径失真；`technical.py` 的 `data_quality` 甚至用实时行情伪造 K 线域（见 P1-17），同一输出里 `status=ok` 与 `degraded=[raw_adjust]` 并存。
+
+**建议**：(1) `get_kline` 在"请求口径 ≠ 实际口径"时返回 `None` 或抛 `DataQualityError`，由调用方显式接管；(2) 给 akshare/baostock/efinance/tushare 的 records 显式写 `adjust`；(3) 缓存命中语义改为"口径必须相等"（当前空串被当任意口径兼容）；(4) 生产消费点统一传口径并在信封透出；(5) 腾讯 K 线改 `ifzq.gtimg.cn` 或加 host 兜底列表。
+
+---
+
+## 6. P1 清单（24 项，按主题分组）
+
+### 6.1 契约层（6）
+
+| # | 问题 | 位置 | 证据/影响 |
+| :-- | :-- | :-- | :-- |
+| P1-1 | `-j` 失败契约仍有 **5 种口径**：JSON+exit1（quote/kline/finance/backtest）、空 stdout+exit1（`technical.py:105/110/115`、`sector.py`、`snapshots.py`、`hot_rank.py`）、文本进 stdout（`lhb.py:107`）、JSON 错误但 exit0（`chan.py:44-64`、`classifier.py`）、空数组+exit0（`screener.py:132`） | 各 CLI | `technical.py sh999999 -j` → exit=1、stdout 0 字节；LLM/脚本无法用统一规则重试。`cli_base.emit_error` 仅 12/47 脚本采用；audit-eng 逐脚本扫描：38 个 `-j` 脚本中 **≥12 个**至少违反一条契约 |
+| P1-2 | `monitor.py --sources` **假绿**：`check_sources()` 只读 `enabled + 熔断器状态`（新进程恒 CLOSED），不做任何探活；且显示的是未应用 YAML 的工厂实例，优先级与运行时不符 | `scripts/monitor.py:53-80`、`common/fetcher_base.py:171-179` | 实测腾讯 K 线恒 501、akshare 恒 AttributeError 时仍显示"21/21 可用"；而 `skills/_shared/references/guardrails.md:143/159` 明确指示 LLM "调用 monitor.py --sources 查看健康度/探活"→ 故障排查路径被误导 |
+| P1-3 | 指数代码归一化丢前缀：`quote.py sh000001 -j` → `{"code":"sz000001","name":"上证指数"}`；`sz399001` → `399001` | `scripts/data/__init__.py:541-560`、`common/utils.py:52-84` | 与平安银行同键风险；`/market` JSON 里的错误身份会被 LLM 直接引用（role-holder F16 同源） |
+| P1-4 | 多标的行情血缘错配：`quote.py sh600519,sh999999 --json-envelope` 把失败标的的降级链贴到成功行，`row_counts.missing_rows=0` | `scripts/quote.py:81-89`、`common/data_quality.py:418-449` | 批量查询/监控的"这批行情可信吗"判断失真 |
+| P1-21 | **聚合型 CLI 无数据仍 rc0**：`screener -j --codes sh999999`→`[]`+rc0；`announcements/events/chip/chip_dist`→空结构+rc0；`industry_beta -j sh999999`→`{"beta":null,...}`+rc0（`emit_error` 判空分支因返回 truthy dict 不可达）；`backtest --all/--walk-forward/--optimize` 全失败仍 rc0（optimize 还输出 `best_sharpe=-999` 且被判 degraded 而非 failed） | `screener.py:132-134/666-715`、`announcements.py:220-226`、`events.py:136-142`、`chip.py:170-178`、`chip_dist.py:237-249`、`industry_beta.py:263-317/343-350`、`backtest/cli.py:575/608/667` | lead 实测 `screener.py -j --codes sh999999` → exit=0/stdout=`[]`；`industry_beta.py -j sh999999` → exit=0/`beta:null`。调度/LLM 会把"完全没跑成"当"跑完了没结果" |
+| P1-22 | **`-j` 成功 stdout 仍被污染**：`factor_ic -j`（2 行中文进度）、`multi_stock_backtest -j`（6 行 emoji+markdown 正文，甚至无 JSON）、`backtest -j --benchmark sh000300`（首行 `   基准: sh000300`） | `scripts/factor_ic.py`、`scripts/multi_stock_backtest.py`、`scripts/backtest/cli.py` | lead 实测 `factor_ic.py -j --codes sh600519` 前两行为中文提示；`json.loads(stdout)` 必炸 |
+
+### 6.2 数据正确性与验证机制（5）
+
+| # | 问题 | 位置 | 证据/影响 |
+| :-- | :-- | :-- | :-- |
+| P1-5 | 回测 PE 未知被置 0 → `valuation_score` 走**亏损股分支**（上轮 P1-13 未真修） | `backtest/engine.py:66-67`、`strategies/factors/valuation.py:42-59` | 实测 sh600519 累计期 `pe=0 → valuation_score=5`，同期年报口径 `pe=14.91 → 38`，**单因子差 33 分**；balanced 估值权重 0.19 → 综合分系统性压低 |
+| P1-6 | OOS 90 天池 TTL **只在读侧**生效：`multi_stock_backtest --update-validation` 写侧不传池时间戳 | `scripts/multi_stock_backtest.py`（写侧）、`strategies/oos_validation.py` | 122 天旧池仍可写出 `oos_verified`，与读侧重算口径冲突（上轮 §9.3 已列为遗留） |
+| P1-7 | 429 抑制链断裂：非 manager 路径 `fetch_with_breaker/fetch_with_fallback` 不调 `mark_429`；3 个 fetcher 用 `except Exception: return None` 吞掉 `RateLimitError` | `common/fetcher_base.py:188-350`、`quote/xueqiu_quote.py:95`、`flow/sina_flow.py:31`、`event/performance_forecast.py:117` | 实测连续 3 次 `RateLimitError` 后 `backoff_state=None`；被限流源在 screener 并发下持续重试，可能把临时限流升级为封禁 |
+| P1-8 | "缺失当 0"复发：`KlineBar.amount=0`（sina/akshare 无 amount）→ Amihud 返回 0、regime 20 日均额=0、`hot_rank` 排序失效；sina 行情 PE/PB/市值/换手率空串被当 0 且不标 `is_minimal` | `data/types.py:59`、`fetchers/kline/sina_kline.py`、`common/parsers.py:190-196` | 实测 `kline.py -j` 30 根全 `amount=0.0`；`_calc_amihud([...],[0]*5)=0.0`（=流动性最好） |
+| P1-9 | 行情 TTL 在"读取时刻"切换 + 10% 抖动：14:50 缓存的盘中价在 15:00 收盘后仍可当收盘价（status=ok）；stale 判级只落在抖动带；`require_date` 生产调用方为 0（半根 bar 未收口） | `data/__init__.py:169`、`data/config.py:254-259`、`common/cache.py:117-119` | 收盘后 `/market`、`/stock` 可能把 14:50 价渲染成"收盘价"，`data_time` 显示 14:50 但 status=ok |
+
+### 6.3 业务/组合主路径（6）
+
+| # | 问题 | 位置 | 证据/影响 |
+| :-- | :-- | :-- | :-- |
+| P1-10 | "成本 -5%"被显示成"技术破位"：`health_report` 用 `price < cost*0.95` 判 `breakdown=True`，但对用户只说"破位"；而同仓 `technical.py` 的 `features.breakdown=false` 才是 `skills/portfolio/SKILL.md:260` 声明的**权威信号**；且与同屏"止损参考线 -8%"矛盾 | `portfolio/health_report.py:371-381`、`skills/portfolio/SKILL.md:257-260` | 实测宁德时代 -6.9% 显示"1 只标的破位"，technical 判不破位（支撑 210 < 现价 214）→ 散户会按"技术破位"卖出 |
+| P1-11 | 缺 `total_assets` 时出现**假回撤**：报告侧权益曲线 = [累计清仓利润, +浮亏]，一笔 +1960 清仓 + 当前浮亏 -5115 → 回撤 260.97% ≥15% → "建议暂停加仓"；同屏又标注"回撤口径降级"；写侧 `sync_breakers` 不含浮亏 → 报告与持久化状态仍分叉 | `portfolio/guardrails.py:35-75/221-310/405-440`、`portfolio/health_report.py:533-552` | 用户看到"保护触发"但实际未熔断（或反之）；口径自相矛盾直接改变操作 |
+| P1-12 | 集中度阈值不随持仓数自适应：N≤3 时前 3 大恒 100%>50%，N≤5 时前 5 大恒 100%>70% → 目标用户（3–10 只）每天必被"需要处理"刷屏 | `portfolio/health_report.py:check_concentration` | 5 只组合实测 6 条"需要处理"，其中 5 条是结构性噪音；README 承诺"需要处理（≤3）"不成立 |
+| P1-13 | 自选股永不拉行情：`_fetch_live_quotes_or_none` 的 codes 只取 positions | `portfolio/manager.py` | 实测自选表长江电力/五粮液恒 `0.0 元 / 距买点 -100% / "可能停牌"`；手工补行情后恢复正常 |
+| P1-14 | 停牌/无报价持仓显示 `🟢 健康 / +0.00% / N/A`，无 `is_suspended` 字段 | `portfolio/health_report.py` position_rows | 注入 price=0 的平安银行行即复现；停牌股被当健康股 |
+| P1-15 | `events.py` 假绿：取数失败 → exit 0 + `summary:"近 30 日无重大事件"`，无 error/data_quality | `scripts/data/event.py:114` | `events.py sh999999 -j` 实测；`/research` 强制事件章节会把"取数失败"写成"无重大事件" |
+
+### 6.4 技术面/策略（3）
+
+| # | 问题 | 位置 | 证据/影响 |
+| :-- | :-- | :-- | :-- |
+| P1-16 | classifier 连板阈值二次打折：`limit_ratio=9.5` 再乘 `0.95` → 主板阈值 9.03%，与 astock/rsi 已统一的 9.8% 冲突 | `scripts/classifier.py:98-112` | 实测 +9.1% 普通阳线被判"近期有连板"→ 小盘股归"题材股"→ `type_w` 整套权重切换、评分档位漂移 |
+| P1-17 | `technical.py` 的 JSON `data_quality` 用实时行情价伪造 K 线域（上轮 §4.7 P2 未修）：status=ok/conclusions_allowed=true，而同次运行 RSI 已判 `adjust=none / degraded=[raw_adjust]` | `scripts/technical.py:213-226` | 降级信息在 JSON 层蒸发；`/stock` 与 LLM 消费方看到的是"数据质量 ok" |
+| P1-18 | PEG 恒 0 / "估值偏高"卖出分支不可达：`analyzer.py:250` 读 Quote 不存在的 `net_profit_yoy` | `technical/analyzer.py:250`、`technical/signals.py:221` | 实测 PEG=0；JSON 白名单又丢弃 `valuation/valuation_score`，无法审计 |
+
+### 6.5 入口/文档/合规（4）
+
+| # | 问题 | 位置 | 证据/影响 |
+| :-- | :-- | :-- | :-- |
+| P1-19 | 默认 `python3`（macOS 3.9.6）首条命令直接 `TypeError`，README「30 秒上手」无 Python 3.11+ 前置、`install.sh` 只查 PyYAML 不校验版本 | `README.md:161-183`、`docs/quick-start.md:9`、`install.sh:124-140`、`common/exceptions/__init__.py:24` | 实测 `/usr/bin/python3 scripts/quote.py sh600989` → `TypeError: unsupported operand type(s) for \|`；新用户会以为包坏了 |
+| P1-20 | 风险提示缺位 + CLI/文档漂移：`stock.py --brief` 全文无"不构成投资建议"（`render_brief` 未走 `format_footer`）；所有 JSON 输出无 disclaimer 字段；`reports/quick-template.md` 根路径 404（真实在 `skills/stock/reports/`）；`stock.py 贵州茅台` 不支持但文案称支持中文名；`portfolio-web` 文档 curl 缺必填 `action`；`commands.json` 把 calibration 子命令拍平 | 见 role-agent / role-ux / role-maint 子报告 | 合规面：文本层覆盖好但机器可读层与 brief 面缺位；2/12 SKILL（portfolio-web、portfolio-natural）无免责。文档漂移会让 LLM 按文档执行即失败 |
+| P1-23 | **npm 分发包与 skill 文档冲突**：`npm pack --dry-run` 实测 420 条 notice 中**无 `.dsh/skills`、无 `scripts/dev/`**（`.dsh/skills` 为相对软链，npm 不打软链；`.npmignore:15` 排除 `scripts/dev/`）；而 `skills/stock/SKILL.md:95/222/225/231` 依赖 `scripts/dev/experts_cli.py --debate` 与 `multi_fetch.py` → **npm 安装用户的 `/stock debate` 不可用**。契约测试 `test_dsh_skill_support.py` 只断言 `package.json.files` 文本含 `.dsh/`，未检查 tarball → 假绿 | `package.json:32-54`、`.npmignore:15`、`skills/stock/SKILL.md` | lead 实测 tarball 列表 grep 无 `dsh`/`scripts/dev`；npm 是 README 列出的正式安装方式之一 |
+| P1-24 | **README 宣传的 demo 不可重放 + 数字过期**：`bash scripts/demo.sh` 第 3 步 `stock.py sh600519 quick` → argparse rc=2（`set -e` 中止），第 8 步引用的 `scripts/market.py` 不存在；README:649 写"2800+ passed"（实际 3,857） | `scripts/demo.sh`、`README.md:197/649` | 新用户按 README 自证会失败；数字与测试现状差 1,000+ |
+
+> **P2/P3 摘要**（完整见子报告）：`data-supply` 时区口径不统一（`is_trading_day` 用本机时钟，冻结 UTC 主机可判错交易日）；`fetch_time` 在 `FinanceMeta` 层仍是读取时刻；死代码 `business/long_term.py` 510 行 + `strategies/factors/valuation_ext.py` 176 行；6 个函数 >300 行（最长 546 行）；覆盖率门禁 48/57 无基线制品（门禁本身真实阻断）；4 个测试模块依赖仓库外目录（默认 skip）；CHANGELOG 单行 7,393 字符；`install.sh` 受限 HOME 下全局同步失败 exit 1；Web token 进 stderr 日志与 stdout URL、缺 CSP 等 4 个安全头；数据许可矩阵漏 CBOE、无 robots/频控/UA 声明；持仓通知与校准 gist 属外发通道但无隐私说明。
+
+---
+
+## 7. 上轮（2026-11-27）P0×5 / P1×30 修复验证
+
+| 上轮编号 | 内容 | 本轮结论 | 证据 |
+| :-- | :-- | :-- | :-- |
+| P0-1 | CI `checks` job 恒红、门禁从未执行 | **已修复（16/16 真绿）** | `f58b1e1` 干净快照逐条实跑 checks job 全部 16 条命令：版本/skill 版本/skill 数量/CHANGELOG/`check_allowed_tools --ci`/catalog 两条/静默吞错/`sync_ci_precommit`/black（563 文件 unchanged）/ruff/三层 mypy（246+23+30 文件）全部 rc=0；**上轮从未执行的两档覆盖率首次真实可达**：全仓 59.46%≥48（3141 passed/179.8s）、核心 10 目录 71.29%≥57（135.5s）。残留：16 条仍串行（单点红会吞后续）、mypy 未 pin |
+| P0-2 | 腾讯行情总市值/流通市值字段互换 | **已修复** | 实测 4 只标的：中国移动 `total_cap 22431 亿 / circ 933 亿`、中国石油 `22566/19965`、平安银行 `2375/2375`、工业富联 `9023/9023`；总市值与"价格×总股本"一致，方向正确 |
+| P0-3 | 回撤熔断权益曲线缺 t0 初始权益 | **已修复（代码+回归测试）** | `portfolio/guardrails.py:181-218 build_equity_curve` 首元素恒为 `initial_capital`；`tests/unit/test_fix_portfolio_risk_p2026.py` 10 项通过。**但"缺 total_assets"退化路径仍会产生假回撤（P1-11）** |
+| P0-4 | 回测日收益序列不扣成本、风险指标为毛口径 | **已修复** | `backtest/engine.py:656-690` 按几何方式摊入往返成本，`Π(1+net)=Π(1+gross)×(1−cost)`；回归 7 项通过；实测 5 笔样本 total_return 6.49% vs 日序列复利 6.4564%（差 0.034pp，来自线性/几何双轨） |
+| P0-5 | CLI 机器契约双向失效 | **部分修复（约 60–70%）** | 面一（失败 JSON+非 0）：quote/kline/finance/block_trade/cb/limit_up/ipo_calendar/backtest 默认分支已修（实测）；**industry_beta 判空分支不可达、screener/announcements/events/chip/chip_dist/backtest 聚合分支仍 rc0**（P1-21）。面二（成功 stdout 纯 JSON）：backtest 默认分支已修；**`--benchmark`/`factor_ic`/`multi_stock_backtest` 仍污染**（P1-22）。回归测试 9 用例通过，但覆盖缺口恰好绕开上述路径 |
+| P1-2/5/6/7/8/10/12/24 等数据层 | — | **已修复**（抽查） | 缓存口径键、空降级链血缘、YAML 8 域生效、THS 最小源、东财 `"-"`、baostock 节流、增减持四分支、market_breadth 逐字段判空均实测成立 |
+| P1-13/14 | 回测 PE period_type / 市值换手 | **未真正收口** | 见 P1-5；市值回推 + 换手近似仍在 |
+| P1-16 | OOS 池指纹 | **读侧已修、写侧未修** | 见 P1-6 |
+| P1-25 | partial_reduce 误判清仓 / 回撤侧 | **主链路已修** | 但 P1-11 的退化路径仍是新发现 |
+| P1-28/29/30/31 + §9.3 遗留 | CI/Release/版本 | **已修复** | Release skipped 分支可建 Release、`sync_version --check` 判 missing 等均在代码中确认 |
+
+**统计**：上轮 5 个 P0 **全部真实修复、无回退**；30 个 P1 抽查 12 项，9 项真实收口、3 项未完全收口（PE 口径、OOS 写侧、CLI 契约第二半）。整体修复质量仍高于同类项目，但"修主路径、漏旁路"的模式在本轮继续复现（P0-1 就是 screener/backtest 修了、stock 没修）。
+
+---
+
+## 8. 项目定位核验（`docs/positioning.md` 对账）
+
+> 定位文档是"对外唯一事实源"。本节逐条核对**它的主张是否被仓库事实支持**。结论：**战略判断成立，事实数字与成功指标需收口。**
+
+| # | 定位主张 | 仓库事实（a10f87c） | 判定 |
+| :-- | :-- | :-- | :-- |
+| 1 | 一句话：装进 Claude Code，每天 10 分钟做完 A 股持仓体检与复盘 | 主路径可跑：health 默认 18 行（≤40 承诺 ✅）、冷启动 24s、阅读 2–3 分钟；但结论可信度被假警报污染（P1-10/11/12/14） | ⚠️ 形式成立、效果打折 |
+| 2 | 品类：Agent-native 投资研究 harness，不卖"更准的推荐" | 12 skill + JSON 契约 + 数据源/时间戳透传；但 LLM 编排存在 P0-1/P0-2 断点，`/stock` 分数会因环境静默变化 | ⚠️ 方向成立、可信度未闭环 |
+| 3 | ICP：门槛不是零（终端 + Python 3.11 + install.sh） | 门槛描述正确；但 README「30 秒上手」未写 Python 前置、install.sh 不校验版本，默认 macOS 直接崩（P1-19） | ⚠️ 口径对、落地未强制 |
+| 4 | 楔子：`/portfolio health` 主入口 + `/market quick` 次入口 | 两者都真实存在且可跑；但 health 误报集中、quick 的"最弱板块"默认取值错误（P1-12/10 + role-holder F12） | ⚠️ 入口对、结论需修 |
+| 5 | 护城河①：37 个 fetcher × 11 数据域 | 实测 39 个具体类（`product-architecture.md §2.1` 已注"实测 39/对外 37"），但 positioning 短句仍是 37 | ❌ 未收敛（P2，已文档化但未统一） |
+| 6 | 护城河②：五层分析 + 专家投票的可复核输出 | 专家票带维度分/依据；但 debate 空数据打分（P0-2）、health 页脚硬编码"tencent"数据源、K 线口径不展示 | ⚠️ 部分成立 |
+| 7 | 护城河③：3300+ 测试（`pytest --collect-only` 实测 3384 项） | 实测 collect **3869** 项（a10f87c）/ 3857 passed；"3300+"成立，括号内数字过期 | ⚠️ 数字过期 |
+| 8 | 护城河④：核心命令零重依赖（stdlib + PyYAML） | 顶层第三方 import 仅 `config/loader.py:20 import yaml`；可选依赖缺失时降级不崩（8 个核心 CLI import 级验证通过） | ✅ 成立 |
+| 9 | 依据表：6 策略全部未通过 OOS（数字 -6.67/-18.32、-6.38/-16.06） | `data/strategy_oos_validation.json` 与四个数字逐位一致；其余 4 策略回落 `in_sample` | ✅ 成立 |
+| 10 | 依据表："199 个测试文件（`tests/test_*.py`）" | 实测 `tests/test_*.py` **仅 1 个**；`tests/` 下 `test_*.py` 232 个、全部 `.py` 245 个 | ❌ 表述与 glob 均错（P2） |
+| 10b | README:649 "2800+ passed" | 实测 3,857 passed（f58b1e1） | ❌ 数字滞后 1,000+（P2） |
+| 10c | README:197 宣称 `scripts/demo.sh` "完整可重放" | 第 3 步 `stock.py sh600519 quick` → argparse rc=2（`set -e` 中止）；第 8 步 `scripts/market.py` 不存在 | ❌ 不可重放（P2） |
+| 10d | README:726 fetcher 转移顺序"腾讯→东财→新浪→雪球→同花顺→AkShare→efinance" | 实测 `get_quote_fetchers()`：tencent→eastmoney→sina→xueqiu→ths→efinance→akshare→tushare→pytdx→yfinance（efinance 在 akshare 前） | ❌ 顺序文案错误（P3） |
+| 11 | 成功指标：文档自相矛盾数 0（`test_positioning_consistency.py`） | 测试只覆盖禁用词、章节存在性、README 首屏与专家数 8；**不核对数字口径**（37/39、3384/3869、199 文件、INDEX 计数），所以指标绿而文档仍有矛盾 | ⚠️ 指标覆盖不足 |
+| 12 | 成功指标：health 默认 ≤40 行单屏 | 实测 18 行；`tests/unit/test_portfolio_health.py:999` 断言 ≤40 通过 | ✅ 成立 |
+| 13 | 成功指标：零安装到首个有意义输出 ≤5 分钟（`check_install_smoke.py` CI） | 冒烟脚本实测 0.3s / 24 条软链（隔离 HOME）；但"可运行"依赖 Python 3.11+，默认 macOS python3 失败（P1-19） | ⚠️ 脚本成立、前置未强制 |
+| 14 | 反定位：不荐股、不承诺收益、不做实时行情终端 | 未发现目标价/收益承诺/买卖点指令；risk_disclaimer 覆盖文本层 20 处；但 `--brief` 与 JSON 无免责（P1-20） | ✅ 战略合规、机器面待补 |
+
+**定位核验结论**：
+
+1. **战略层成立**：不把选股/收益当卖点、明确门槛、反定位克制，与证据（OOS 全未通过、数据为公开免费源）一致，且比多数同类项目诚实。
+2. **事实层需收口**：3 处硬数字错误（37/39、3384/3869、199 测试文件），2 处成功指标覆盖不足（文档矛盾数、零安装）。
+3. **建议**（不改战略，只改事实与验证方式）：
+   - 把 fetcher 口径统一为"39 个实测/37 个核心链（口径见架构文档）"并同步 positioning/README/CLAUDE.md/visual_expert；
+   - 测试数字与"测试文件数"改为**由脚本生成**（`pytest --collect-only` + 文件计数），并挂 `--check` 门禁，禁止手写；
+   - `test_positioning_consistency.py` 增加"数字口径"断言（fetcher 数 / collect 数 / 文档计数与 INDEX 一致）；
+   - 把"零安装到首输出"的验证补上"Python 版本前置"用例（当前用 venv 解释器跑，掩盖了 P1-19）。
+
+---
+
+## 9. 横切根因（四个主题）
+
+1. **降级不可见（本轮最大主题）**：`log_silent_fallback` 把关键异常降成日志（experts 包、429、K 线口径），但降级信息没有进入 `data_quality`/`data_warnings` 的统一出口 → 用户与 LLM 看到"ok"。4 个 P0 中 3 个属此类。**建议把"降级必须出现在信封"做成契约测试**，而不是靠逐个调用点自觉。
+2. **入口不一致**：同样的 import/参数解析，在 screener/backtest/market_anchor 做了 `sys.path` 注入，stock 没做；`experts_cli` 用 `"python3"` 而不是 `sys.executable`；CLI 失败出口 12/47 统一、其余 35 个各写各的。**根因是"约定没有单点实现"**。
+3. **口径不闭环**：复权口径"请求≠实际"仍返回、PE period_type、连板阈值 9.03% vs 9.8%、成本-5% vs 技术破位、OOS TTL 读写两侧——都是"两边各改一半"。
+4. **文档/数字无单源**：fetcher 数、测试数、文档数均手写，随版本漂移（本轮确认 3 组：测试数、测试文件数、文档数）。INDEX 的"链接可达性脚本检查 133 条"——链接本身实测 133/133 可达（audit-eng 解析验证），**但仓库内不存在该检查脚本**，声明不可复现/无回归门禁。**建议所有对外数字由 `scripts/dev/` 生成并 `--check`。**
+
+---
+
+## 10. 修复路线图
+
+### 阶段 A：恢复可信度（1–3 天，4 个 P0）
+
+1. `stock.py` 补项目根 `sys.path` + `scoring` 降级必须进 `data_quality` + **子进程 e2e 测试**（P0-1）。
+2. `experts_cli` 全部改 `sys.executable`；`stock_data` 核心域为空 → 专家全部弃权并显性报错（P0-2）。
+3. `chan_bi` 改链式构建 + 交替/首尾相接性质测试；修复前 SKILL 降级措辞（P0-3）。
+4. `get_kline` 口径不符显式失败 + 消费点传口径 + 腾讯 K 线 host 兜底（P0-4）。
+
+### 阶段 B：统一契约（1 周）
+
+5. CLI JSON 契约 v1（成功/失败/降级三态）落到 `cli_base`，47 脚本 + 契约测试逐脚本断言（P1-1）。
+6. `monitor.py` 改为真实探活（或明确改名"配置状态"并修正 guardrails 文案）（P1-2）。
+7. 降级信封统一：`data_quality.degraded_domains/fields/sources` 覆盖 experts/429/复权/事件（P0-1/P1-7/P1-15/P1-17）；聚合型 CLI 的"无数据"统一 `emit_error` + 非 0（P1-21/22）。
+8. npm 分发：把 `.dsh/skills` 由软链改为 npm `files` 可打包形式（或安装期生成），`scripts/dev/` 收进包或把 `/stock debate` 依赖降到运行时可缺省；契约测试改为解包检查 tarball（P1-23）。
+8. 组合主路径：破位语义拆分、缺 total_assets 禁用回撤熔断、集中度按持仓数自适应、自选并入行情、停牌状态（P1-10/11/12/13/14）。
+
+### 阶段 C：口径与体验（2 周）
+
+9. 回测 PE 未知中性化、OOS 写侧 TTL、指数代码、多标的血缘、amount/PE 缺失语义（P1-3/4/5/6/8/9）。
+10. `/market quick` 最弱板块（`--bottom` 或 SKILL 指定 `--top 100`）、regime_state 死链清理（role-holder F10/F12）。
+11. 默认 Python 版本与 node 前置的显式校验（install.sh + README 首屏）（P1-19）。
+12. 合规面：JSON disclaimer、brief 免责、token 掩码、安全响应头、许可补 CBOE/抓取声明（P1-20）。
+13. 修复 `scripts/demo.sh` 与 README 的测试数/安装声明，使其可重放（P1-24）。
+
+### 阶段 D：工程卫生（季度）
+
+13. 定位数字单源化 + `test_positioning_consistency` 扩展；文档计数/链接检查脚本入库。
+14. 覆盖率基线制品、死代码清理、>300 行函数拆分、CHANGELOG 行宽门禁、仓库外测试资产迁移。
+
+---
+
+## 11. 本次审查的局限
+
+1. **基线漂移**：审查期间并行开发提交 3 个 commit。静态审查基于 a1bb749，P0/关键 P1 已在 a10f87c 复核；但若并行开发继续提交，个别行号可能已变化。
+2. **环境限制**：东财 push2 本机不可达，K 线复权类结论在"东财恢复后"需按条件解读（P0-4 已按此措辞）；未跑全市场 screener、完整 network 矩阵。
+3. **采样**：技术指标手算核对 6 组、组合主路径 1 个 5 只组合、角色实测单机单日；极端市场（跌停/停牌/退市）部分用合成数据。
+4. **未覆盖**：真实 UI 视觉仪器测量（对比度按规范值判断）、`/research` 全链路、跨市场（港美股）、`--optimize` 大样本。
+5. **并行改动**：工作区审查期间出现的 19 项未提交改动已明确排除；`a1bb749` 上的 akshare 改名缺陷已由 `07a9c84` 修复，本报告不计为缺陷。
+
+---
+
+## 12. 附录
+
+### 12.1 子报告清单（`reports/`，gitignored，评审过程产物）
+
+| 工作流 | 文件 | 覆盖 |
+| :-- | :-- | :-- |
+| 数据层深审 | `reports/audit-data.md` | fetchers/data/common/monitor |
+| 技术分析层深审 | `reports/audit-tech.md` | technical/chan/classifier/rsi |
+| 策略·回测·业务·专家深审 | `reports/audit-strat.md` | strategies/backtest/business/experts |
+| 工程契约/CI/文档定位 | `reports/audit-eng.md` | 47 CLI/12 SKILL/CI/install/定位对账 |
+| 新用户/学习者 | `reports/role-newbie2.md` | 安装→首跑→错误路径 |
+| 持仓投资者 | `reports/role-holder.md` | health/quick/异常路径/数字抽查 |
+| 量化工程师 | `reports/role-quant2.md` | JSON 契约矩阵/API/回测自洽 |
+| LLM/Agent 编排者 | `reports/role-agent.md` | 12 SKILL 契约/跨 skill 链路 |
+| 开发者+风控合规 | `reports/role-maint.md` | 可维护性/许可/隐私/Web 安全 |
+| 用户+视觉专家 | `reports/role-ux.md` | user_expert 12 项/visual_expert 14 项 |
+
+### 12.2 并行提交（审查期间产生，已纳入基线）
+
+| commit | 内容 | 对本报告的影响 |
+| :-- | :-- | :-- |
+| `7d3140b`（曾为 `07a9c84`） | akshare 接口改名兼容层 | 修复了 a1bb749 上"akshare K 线恒 AttributeError"，不计入缺陷 |
+| `df95bbd`（曾为 `6243467`） | RSI 失真抑制与背离证据链 | 部分 RSI 边界问题修复；P0-3/P0-4 不受影响 |
+| `f58b1e1`（曾为 `a10f87c`） | 筹码网络测试与冒烟脚本环境探测 | smoke 的 node 依赖问题已改为显式告警（role-newbie2 的 P1 降级为观察项） |
+
+> 注：并行开发会话在审查期间执行过 rebase，同一批改动的哈希发生过变化；本报告以**提交信息**而非哈希作为对应依据。
+
+### 12.3 关键复现命令
+
+```bash
+# P0-1 /stock 评分静默失真
+cd /tmp/sa-head2 && .venv/bin/python scripts/stock.py sh600519 -j          # 37.2/中性(偏空)
+cd /tmp/sa-head2 && PYTHONPATH=. .venv/bin/python scripts/stock.py sh600519 -j  # 41.4/中性
+
+# P0-2 debate 空数据打分
+cd /tmp/sa-head2 && .venv/bin/python scripts/dev/experts_cli.py sh600519 -j | python3 -m json.tool | head
+
+# P0-3 缠论笔序列
+cd /tmp/sa-head2 && .venv/bin/python -c "
+from chan import chan_bi; from chan.include import chan_merge_inclusions; ..."   # 见 reports/audit-tech.md §P1-1
+
+# P0-4 复权口径
+cd /tmp/sa-head2 && PYTHONPATH=scripts .venv/bin/python -c "
+from data import get_kline; b=get_kline('sh600519',scale=240,datalen=5,adjust='qfq'); print({x.adjust for x in b})"
+
+# 门禁与测试
+cd /tmp/sa-head2 && .venv/bin/python -m pytest tests/ -q            # 3857 passed / 16 skipped
+python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_catalog.py --check
+```
+
+---
+
+> **风险提示**：本报告描述工程与产品事实；文中所有"评分/筛选/回测"数字均为仓库内统计量，不构成任何投资建议。
