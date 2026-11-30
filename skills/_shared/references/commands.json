@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-11-30T04:53:08Z",
+    "generated_at": "2026-11-30T13:32:15Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 47,
     "version": "2",
@@ -2499,7 +2499,8 @@
         "--days",
         "--board",
         "--st",
-        "--send"
+        "--send",
+        "--include-warmup"
       ],
       "params": [
         {
@@ -2550,6 +2551,14 @@
           "required": false,
           "action": "store_true",
           "help": "经 NotificationManager 推送"
+        },
+        {
+          "flags": [
+            "--include-warmup"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "包含预热期（前 warmup_warn_bars 根）事件（默认过滤，减少数据降级噪音）"
         }
       ]
     },

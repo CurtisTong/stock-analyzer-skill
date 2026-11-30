@@ -32,6 +32,7 @@ from data import get_kline  # noqa: E402
 from monitor import NotificationManager  # noqa: E402
 from monitor.rsi_alerts import build_rsi_alerts, format_rsi_alert, send_rsi_alerts  # noqa: E402
 from technical.rsi import rsi_events  # noqa: E402
+from config.rsi import get_rsi_config  # noqa: E402
 
 
 def _closes_of(records) -> list:
@@ -42,6 +43,21 @@ def _closes_of(records) -> list:
         if close is not None and close > 0:
             closes.append(float(close))
     return closes
+
+
+def _warmup_bars() -> int:
+    """RSI 预热根数（低于该根数的事件默认不推，避免"数据降级"噪音）。"""
+    try:
+        return int(get_rsi_config().get("warmup_warn_bars", 120))
+    except (TypeError, ValueError):
+        return 120
+
+
+def filter_warmup_events(events: list, warmup: int) -> list:
+    """过滤掉确认日仍在预热期（index < warmup）的事件。"""
+    if warmup <= 0:
+        return list(events)
+    return [ev for ev in events if int(ev.get("confirmed_at", ev.get("index", 0)) or 0) >= warmup]
 
 
 def _infer_board(code: str) -> str:
@@ -59,8 +75,13 @@ def _infer_board(code: str) -> str:
     return "主板"
 
 
-def scan_one(code: str, days: int = 250, *, board: str = "", is_st: bool = False) -> dict:
-    """扫描单只标的的 RSI 边沿事件（返回 closes 供 --send 复用，输出前再剔除）。"""
+def scan_one(code: str, days: int = 250, *, board: str = "", is_st: bool = False, include_warmup: bool = False) -> dict:
+    """扫描单只标的的 RSI 边沿事件（返回 closes 供 --send 复用，输出前再剔除）。
+
+    include_warmup=False（默认）会过滤确认日 < warmup_warn_bars 的事件：
+    这些事件发生在统计预热期，质量字段必然为 warmup_insufficient，提醒价值低且
+    会造成"数据降级"噪音；需要查看历史事件时显式传 True。
+    """
     code = normalize_quote_code(code)
     records = get_kline(code, scale=240, datalen=days, adjust="qfq")
     closes = _closes_of(records)
@@ -70,8 +91,20 @@ def scan_one(code: str, days: int = 250, *, board: str = "", is_st: bool = False
     # 事件与技术报告同源：带上 code/board/is_st/bars 后，每个事件含失真/质量标记，
     # 连续涨跌停或 RSI 极端会在提醒文案里显式警示，而不是照发"超卖可买"。
     events = rsi_events(closes, code=code, board=board, is_st=is_st, bars=records)
+    warmup = _warmup_bars()
+    raw_n = len(events)
+    if not include_warmup:
+        events = filter_warmup_events(events, warmup)
     alerts = build_rsi_alerts(code, closes, events=events, board=board, is_st=is_st, bars=records)
-    return {"code": code, "bars": len(closes), "events": events, "alerts": alerts, "closes": closes}
+    return {
+        "code": code,
+        "bars": len(closes),
+        "warmup": warmup,
+        "filtered_warmup": raw_n - len(events),
+        "events": events,
+        "alerts": alerts,
+        "closes": closes,
+    }
 
 
 def main(argv=None) -> int:
@@ -87,13 +120,18 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--st", action="store_true", help="标记为 ST 标的（代码无法识别，需手动指定）")
     parser.add_argument("--send", action="store_true", help="经 NotificationManager 推送")
+    parser.add_argument(
+        "--include-warmup",
+        action="store_true",
+        help="包含预热期（前 warmup_warn_bars 根）事件（默认过滤，减少数据降级噪音）",
+    )
     args = parser.parse_args(argv)
 
     results, errors = [], []
     manager = NotificationManager() if args.send else None
     for raw_code in args.codes:
         try:
-            item = scan_one(raw_code, args.days, board=args.board, is_st=args.st)
+            item = scan_one(raw_code, args.days, board=args.board, is_st=args.st, include_warmup=args.include_warmup)
             if manager is not None:
                 item["sent"] = send_rsi_alerts(
                     manager, item["code"], item["closes"], name=item["code"], events=item["events"]
