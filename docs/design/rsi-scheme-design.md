@@ -342,7 +342,7 @@ rsi:
 | `overbought_exit` | `rsi[t] < 65` 且 `rsi[t-1] >= 65` | 超买解除 | 同上 |
 | `divergence_bottom_confirmed` | 底背离确认日（lag=swing_window） | **P1 核心辅助信号**（小权重） | 每个枢轴对一次 |
 | `trend_pullback_enter` | `rsi14 < 40` 且 `MA5 > MA20` 新成立 | **E1 候选的趋势回调过滤**（待 T+1 复跑） | 状态新成立一次 |
-| `extreme_distortion` | 连续同向涨跌停 ≥2 或 RSI 触 100/0 | **抑制**反转信号，标"情绪极端" | 状态型，持续期均标记 |
+| `extreme_distortion` | 连续同向涨跌停 ≥2（`distortion.persistent`）或 RSI 触 100/0（`distortion.extreme`） | **`persistent` 与 `extreme` 均抑制**反转信号（`signals.py` 用 `persistent or extreme`；修复前 `extreme` 是死字段），标"情绪极端" | 状态型，持续期均标记 |
 
 > 阈值关系：**<30 = 状态超卖（事件）**；**30–35 = 弱超卖候选区**（`signals.py` 的 buy_candidate=35，仅文案/候选，不单独触发）；**>70 = 超买**；**65–70 = 超买解除迟滞区**。
 
@@ -371,9 +371,9 @@ rsi:
 
 设计取舍（结合 E1/E3）：
 
-- **只把底背离当信号**：t 收盘口径 3/5/10/20 日 +13.5/+10.0/+13.3/+9.1pp；**T+1 复跑 10 日 +11.7pp（n=75，H1/H2 +7.4/+14.6，q=0.087）**，过 §8.5 阈值但偏弱（H1 贴近下沿），维持「辅助加分」而非主买点；20 日 T+1 仅 +7.5pp（q=0.25）不延伸。顶背离 T+1 10 日 −1.0pp、H1/H2 反向，无规避价值，**不写卖出规则**。
+- **只把底背离当信号**：t 收盘口径 3/5/10/20 日 +13.5/+10.0/+13.3/+9.1pp；**T+1 复跑 10 日 +11.7pp（n=75，H1/H2 +7.4/+14.6，q=0.087）**（⚠️ 旧无过滤检测器口径，§13.6 整改后统一口径复跑未通过，仅作历史观察），当时过 §8.5 阈值但偏弱（H1 贴近下沿），维持「辅助加分」而非主买点；20 日 T+1 仅 +7.5pp（q=0.25）不延伸。顶背离 T+1 10 日 −1.0pp、H1/H2 反向，无规避价值，**不写卖出规则**。
 - **延迟换可靠**：`confirm=True` 意味着信号晚 `window` 根出现（外部调研确认这是 by-design 的确认延迟，非未来函数），但不会重绘；盘中即时版 `confirm=False` 仅展示、标 `realtime_unconfirmed=True`、不进评分/回测。
-- **上下文过滤**：底背离要求第二个低点 RSI<40（E3 实践共识）；无过滤的背离≈噪声。注意 E1 原型**未加** RSI<40 过滤与 cooldown；评审复算加过滤后 n=75→70、10 日 62.7%→62.9%，结论不变。**2026-11-30 整改**：此前证据脚本仍是"无过滤本地副本"，与上线实现分叉（结论不可直接外推到上线信号）；现 `scripts/rsi_event_study.py`、`scripts/rsi_p2_validation.py` 与 `rsi_events` 均直接调用 `technical.rsi.detect_divergence` 并使用同一 `cooldown`，重跑口径见 §13.6。"底背离+超卖"叠加样本仅 n=14/6 股，属待验证假设，不作为独立规则。
+- **上下文过滤**：底背离要求第二个低点 RSI<40（E3 实践共识）；无过滤的背离≈噪声。注意 E1 原型**未加** RSI<40 过滤与 cooldown；评审复算加过滤后 n=75→70、10 日 62.7%→62.9%，结论不变。**2026-11-30 整改**：此前证据脚本仍是"无过滤本地副本"，与上线实现分叉（结论不可直接外推到上线信号）；现 `rsi_events` 与 `scripts/rsi_event_study.py` 均走公开入口 `rsi_divergence_events()`（`detect_divergence()` 只做单点形态判定，cooldown/确认日对齐统一收在公开入口），`scripts/rsi_p2_validation.py` 则从 `rsi_event_study` 导入 `build_study` 间接使用同一入口，重跑口径见 §13.6。"底背离+超卖"叠加样本仅 n=14/6 股，属待验证假设，不作为独立规则。
 - **与 MACD 背离不叠加满权重**：两者同源收盘价、高度相关。P1 必须先**实测重叠率**（同一枢轴两指标是否同判）；重叠 >60% 则合并为单一"背离因子"、合计加分上限 ≤8 分。外部文献没有任何高被引研究支持"RSI 背离可独立产生超额"，本项目的 E1 是当前最强证据，只能支撑"小权重辅助"。
 - **频率**：3.6 次/千根（每只股票 2.3 次/640 根），属稀有事件。
 - **P2 补充验证（2026-11-30）**：与 MACD 同向背离重叠仅 **22.4%**（<60%），RSI 底背离并非 MACD 的冗余复制；按 20 日波动三分位，高波组底背离 10 日胜率仅 48%（低/中波 ~68%），高波样本的底背离只作展示/小权重。
@@ -623,7 +623,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | 🟠 超买"卖出"惯性 | 旧版 `signals.py` 把 >70 当卖出；E1 证明中期无效 | 改文案"短线避险/不追高"；顶背离不作卖出 |
 | 🟠 阈值语境化过拟合 | 环境矩阵/分位自适应参数多；25 阈值样本内最优但非单调 | 默认关闭；只允许 2–3 档；OOS + 重叠率检查；禁止全样本调参 |
 | 🟠 复权兜底静默 | 前复权源全挂时返回不复权数据；除权后 RSI 可长期卡 0 | P1 加 `quality` 标记 + WARNING + 报告警示（P0 只做纯计算收敛） |
-| 🟠 涨跌停失真持续 | 连续板后失真持续多日，不是单日 | `distortion.persistent` + 抑制反转信号；板限参数化 |
+| 🟠 涨跌停失真持续 | 连续板后失真持续多日，不是单日 | `distortion.persistent` / `distortion.extreme` 均抑制反转信号；板限参数化 |
 | 🟠 T+1 乐观偏差 | 新旧事件研究都是 t 日收盘入场 | P1 已改 t+1 开盘复跑；旧数字标"上界"；回测含成本 |
 | 🟠 P2 门槛误伤 | 评分门槛默认关闭（opt-in）。历史“3 组参数均改善”的数字来自失效对照臂（关臂未真正关闭） | 默认 false；重新通过“相关 >0.98 + 收益/回撤不劣化”再开启（2026-11-30 复跑为劣化） |
 | 🟡 MACD 背离合并封顶 | 已实现「MACD 同向底背离时 RSI 侧不重复加分」；重叠率实测 22.4%（<60%） | 保持独立指标；如未来重叠升高再合并为单一因子 |
@@ -664,12 +664,12 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 - [x] P0：修正 `rsi.py` 口径 docstring
 - [x] P1：复权/涨跌停失真标记落地（`quality/distortion` 接线），不再静默
 - [x] P1：`rsi_events` 边沿触发 + 无前瞻 + T+1 单测通过
-- [x] P1：T+1 事件研究完成（底背离 +11.7pp/q=0.087、趋势回调 +17.0pp/q=0.042）
+- [x] P1：T+1 事件研究完成（历史数字：底背离 +11.7pp/q=0.087、趋势回调 +17.0pp/q=0.042——§13.6 统一口径复跑后作废，仅作历史观察）
 - [x] P1：底背离/趋势回调在 `/stock-technical` 报告可见；超卖文案改"需确认"；顶背离不作卖出
 - [x] P1：30+ 股 T+1 事件研究报告产出（含前后半段、个股-日基准）
 - [x] P1/P2 补测：MACD 背离重叠率 22.4%、波动率三分位已出报告（`reports/rsi-p2-validation-2026-11-30.md`）
 - [x] P2：评分门槛已实现，**默认关闭（opt-in）**——2026-11-30 整改后复跑未过验收（相关 0.964–0.976、收益/回撤劣化，见 §13.6）；自适应阈值默认关闭
-- [x] P2：截面评分相关性 0.9957（>0.98）；T+1 评分回测 3 组参数均改善（`reports/rsi-score-backtest-2026-11-30.md`）
+- [ ] P2：截面评分相关性 0.9957（>0.98）；T+1 评分回测 3 组参数均改善（`reports/rsi-score-backtest-2026-11-30.md`）——⚠️ **作废**：来自"关臂未真正关闭"的失效对照；整改后复跑相关 0.964–0.976、收益/回撤劣化，门槛保持默认关闭（opt-in，见 §13.6）
 - [x] P2：MACD 重叠率 22.4%、波动三分位已出报告（`reports/rsi-p2-validation-2026-11-30.md`）；自适应 OOS 未通过（保持关闭）
 - [x] P3：监控提醒（`monitor.rsi_alerts`）、快照 RSI 字段、专家证据链（`kline_features.rsi_*`）已接线
 - [x] P3：提醒生产入口 `scripts/rsi_alert.py`（dry-run 默认 / `--send` 推送），2026-11-30 补
@@ -685,7 +685,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 
 | 文件 | 改动 |
 | --- | --- |
-| `scripts/config/rsi.yaml`（新） | RSI 唯一阈值源：periods/zones/events/signal/divergence/trend_pullback/volatility/multi_period/extreme/scoring/adaptive/quality |
+| `scripts/config/rsi.yaml`（新） | RSI 唯一阈值源：periods/zones/events/signal/divergence/trend_pullback/volatility/scoring/adaptive/quality（原 `multi_period`/`extreme` 配置块已移除，改为代码内固定策略，见 §4.5） |
 | `scripts/config/rsi.py`（新） | `RSI_CONFIG_DEFAULTS` + `get_rsi_config()`（YAML 深合并、缺失回退默认值） |
 | `scripts/config/__init__.py` | 导出 `get_rsi_config` |
 | `scripts/technical/rsi.py` | 阈值/周期改读配置；`period=None` 默认取 config.main；更正 Wilder/通达信口径 docstring |
@@ -693,7 +693,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | `scripts/backtest/engine.py` | `_calc_rsi` 委托 `_rsi_wilder`；平坦序列 100→50（唯一行为变更） |
 | `tests/unit/test_rsi_config.py`、`tests/integration/test_backtest_engine.py` | 默认值/一致性/平坦 50 锚点 |
 
-### 13.2 P1 信号增强（T+1 已验证）
+### 13.2 P1 信号增强（T+1 复跑；验收结论见 §13.6）
 
 | 文件 | 改动 |
 | --- | --- |
@@ -703,9 +703,9 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | `scripts/technical/report.py` | RSI 段渲染背离/趋势回调/多周期/数据质量 |
 | `scripts/business/screening_service.py`、`snapshots.py` | 结果行/快照增加 `rsi`、`rsi_zone` |
 | `scripts/rsi_event_study.py`（新） | 可复跑 T+1/t 收盘对照研究（离线 bars.json / 联网），BH-FDR、环境分层、成本、JSON 明细 |
-| `tests/unit/test_rsi_p1.py`（新） | 23 项：序列/事件/无前瞻/背离/趋势回调/波动/失真/质量/门槛/信号/报告/提醒/自适应 |
+| `tests/unit/test_rsi_p1.py`（新） | 26 项：序列/事件/无前瞻/背离/趋势回调/波动/失真/质量/门槛/信号/报告/提醒/自适应 |
 
-**P1 验收证据（T+1，`reports/rsi-t1-study-2026-11-29.md`）**：底背离 10 日 +11.7pp（q=0.087，通过但偏弱）；趋势回调 20 日 +17.0pp（q=0.042）；超卖单独 +1.4pp（N=1 −4.9pp，不可单独买）；多周期全<30 双段分裂（仅展示）；超买/顶背离不作卖出。MACD 重叠率、波动三分位留待 P2 补测。
+**P1 验收证据（T+1，`reports/rsi-t1-study-2026-11-29.md`）**：⚠️ **数字已作废**（旧无过滤检测器口径，§13.6 修复统一入口后不复可比）：底背离 10 日 +11.7pp（q=0.087，当时判"通过但偏弱"）、趋势回调 20 日 +17.0pp（q=0.042）等仅作历史观察；整改后首跑底背离 @10 日 +4.9pp/q=0.444、@20 日 +4.6pp/q=0.444，趋势回调 @20 日 +8.6pp/q=0.270，主假设均未通过 BH-FDR。超卖单独 +1.4pp（N=1 −4.9pp，不可单独买）；多周期全<30 双段分裂（仅展示）；超买/顶背离不作卖出。MACD 重叠率、波动三分位留待 P2 补测。
 
 ### 13.3 P2 评分门槛（曾默认开启；2026-11-30 回滚为 opt-in）
 
@@ -740,7 +740,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
   - MACD 同向背离重叠率 **22.4%**（<60% 阈值）→ 保持独立指标；「MACD 同向时 RSI 侧不重复加分」已实现；
   - 底背离按 20 日波动三分位：低/中波 10 日胜率 ~68%，高波仅 48%（20 日 34.8%）→ 高波底背离降级为"仅展示/小权重"（P2 候选，不默认改）；
   - 自适应分位阈值：信号日重叠 0–69%（多数 <50%），H1/H2 不稳定 → **维持默认关闭**；
-  - 评分门槛开关截面相关性 **0.9957**（>0.98），平均分差 −0.11、最大 1.10；
+  - 评分门槛开关截面相关性 **0.9957**（>0.98，⚠️ 失效对照数字，已作废，见下），平均分差 −0.11、最大 1.10；
   - **RSI 截面 IC**（T+1 10 日）：76 个截面平均 IC **+0.0262**、ICIR 0.1、H1/H2≈0 → RSI 原值不是强横截面因子；继续作为事件/技术信号，不接入 factor_ic live overlay（需先注册为策略因子）；
   - **T+1 评分驱动回测**（`scripts/rsi_score_backtest.py`）：10 日/5 只 17.5%→35.5%、最大回撤 −24.8%→−17.1%；20 日/5 只 35.6%→58.7%；10 日/10 只 27.7%→29.9%；选股重叠 86.7–89.3%、评分相关 0.980–0.984 → 当时据此开启 gates。
   - ⚠️ **上述数字已作废**：整改发现“关臂”实际仍开启（§13.6 #1）；2026-11-30 用修复后脚本复跑为劣化 → gates 已回滚默认关闭。
@@ -754,14 +754,14 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 
 | # | 缺陷（审查发现） | 整改 | 回归测试 |
 | --- | --- | --- | --- |
-| 1 | `rsi_score_backtest.py` 的"门槛关"臂 `cfg_off = get_rsi_config()` 继承了 `enabled:true`，两臂同状态，默认开启的依据不可复现 | 新增 `build_arms()`：两臂**显式**置 `enabled=False/True`；两臂结果相同则报告打警告 | `TestScoreBacktestArms` |
-| 2 | 证据脚本 `rsi_event_study.detect_div` 是无过滤本地副本（缺 `bottom_context_rsi`/`cooldown`），与上线实现分叉 | 删除副本，直接委托 `technical.rsi.detect_divergence` + 同一 `cooldown`；导入失败即报错，禁止静默降级 | `TestEventStudyDetector` |
-| 3 | `divergence.cooldown` 是从未被读取的死配置 | 在 `rsi_events` 实施事件级 cooldown（同方向确认间隔 <N 根抑制） | `TestDivergenceCooldown` |
+| 1 | `rsi_score_backtest.py` 的"门槛关"臂 `cfg_off = get_rsi_config()` 继承了 `enabled:true`，两臂同状态，默认开启的依据不可复现 | 新增 `build_arms()`：两臂**显式**置 `enabled=False/True`；`arms_identical` 改为检查配置是否真正生效（两臂结果相同则报告打警告） | `TestScoreBacktestArms` |
+| 2 | 证据脚本 `rsi_event_study.detect_div` 是无过滤本地副本（缺 `bottom_context_rsi`/`cooldown`），与上线实现分叉 | 删除副本，走公开入口 `rsi_divergence_events()`（统一 cooldown；`rsi_p2_validation` 经 `build_study` 间接使用同一入口）；导入失败即报错，禁止静默降级 | `TestEventStudyDetector` |
+| 3 | `divergence.cooldown` 是从未被读取的死配置 | 在公开入口 `rsi_divergence_events()` 实施事件级 cooldown（同方向确认间隔 <N 根抑制），上线事件流与实证研究共用；显式 `config={}` 不再被误判为未传 | `TestDivergenceCooldown`、`TestDivergenceBoundaries` |
 | 4 | 失真判定把板限（9.5，已含余量）再乘 0.95 → **+9.1% 非涨停被误判连板**（与 astock.py v1.28.0 修过的同类 bug 重复） | 统一为 9.8/19.8/29.8、ST 4.8，取消二次打折 | `TestDistortion` |
 | 5 | `distortion.extreme` 用 AND，与 §5.1 的 OR 不符 | 改回 OR（连续板 **或** RSI 触 100/0） | `TestDistortion` |
-| 6 | `distortion`/`quality` 只写不读：§5.5"失真抑制反转"未落地 | `signals.py` 消费：失真时抑制超卖买入并追加风险警示；`raw_adjust` 追加可信度警示；结构化字段 `rsi_oversold_suppressed` 等；`report.py` 渲染失真行 | `TestSignalsConsumeDistortion`、`TestReportDistortion` |
+| 6 | `distortion`/`quality` 只写不读：§5.5"失真抑制反转"未落地 | `signals.py` 消费：`distortion.persistent` **或** `distortion.extreme` 均抑制超卖买入（修复 `extreme` 死字段）并追加风险警示；`raw_adjust` 追加可信度警示；结构化字段 `rsi_oversold_suppressed` 等；`report.py` 渲染失真行 | `TestSignalsConsumeDistortion`、`TestReportDistortion` |
 | 7 | 评分门槛顺序错误：极端区"归中性"覆盖低波/强势归零，且极端区仍加背离/回调 bonus | 先归中性、零化门槛后置、极端区不加 bonus（低波 RSI<20 由 7 分改为 0 分） | `TestScoringGateOrder` |
-| 8 | P3 提醒无生产入口（`send_rsi_alerts` 只被测试调用）；D8 的 `rsi_ok` 未实现 | 新增 `scripts/rsi_alert.py`（dry-run 默认 / `--send`）；`pipeline` 回退 50 时输出 `rsi_ok:false` | 手工冒烟 + `TestPipelineRsiOk` |
+| 8 | P3 提醒无生产入口（`send_rsi_alerts` 只被测试调用）；D8 的 `rsi_ok` 未实现；提醒链路无失真/质量防护（"报告有、提醒无"） | 新增 `scripts/rsi_alert.py`（dry-run 默认 / `--send`），支持 `--board/--st` 透传；事件携带时点失真/质量标记，提醒标题与正文显式警示；`pipeline` 回退 50 时输出 `rsi_ok:false` | 手工冒烟 + `TestPipelineRsiOk`、`TestAlertDistortionProtection` |
 
 **可复现性补齐**：
 - `scripts/rsi_event_study.py --dump-bars PATH` 可把本次取数固化为离线快照，配合 `--bars-json` 精确复跑；
@@ -824,6 +824,8 @@ T+1 开盘入场、个股-日级基准、成本 0.2%、6 个预注册假设 BH-F
 ### A.2 T+1 开盘入场复跑（P1 验收，2026-11-29）
 
 完整报告：`reports/rsi-t1-study-2026-11-29.md`（脚本 `scripts/rsi_event_study.py`）。口径：t 日收盘确认、t+1 开盘入场、t+N 收盘出场；基准同口径个股-日；BH-FDR 按 6 个预注册检验。
+
+> ⚠️ 下表为 2026-11-29 旧口径（无过滤检测器）存档；§13.6 统一入口修复后复跑主假设均未通过 BH-FDR，这些数字仅作历史观察，不作验收证据。
 
 | 信号 | T+1 10 日 | T+1 20 日 | H1/H2（10 日） | 判定 |
 | --- | --- | --- | --- | --- |

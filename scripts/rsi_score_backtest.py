@@ -270,9 +270,18 @@ def main(argv=None):
     rounds_on = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True)
     off_m, on_m = _metrics(rounds_off), _metrics(rounds_on)
     arms_identical = rounds_off == rounds_on and bool(rounds_off)
-    if arms_identical:
+    # 两臂非空也不等于"有证据"：若样本日/选股全空，相关性、收益对比都没有意义，
+    # 旧实现只在结果完全相同时告警，空臂会静默产出看似正常的报告。
+    arms_empty = (
+        not rounds_off
+        or not rounds_on
+        or not any(r.get("picks") for r in rounds_off)
+        or not any(r.get("picks") for r in rounds_on)
+    )
+    if arms_identical or arms_empty:
+        reason = "结果完全相同" if arms_identical else "至少一臂无选股样本"
         print(
-            "[warn] 门槛关/开两臂结果完全相同：配置未生效（检查 rsi.yaml scoring.enabled 与 build_arms），"
+            f"[warn] 门槛关/开两臂{reason}：配置未生效或样本不足（检查 rsi.yaml scoring.enabled 与 build_arms），"
             "本报告不可作为默认开启依据",
             file=sys.stderr,
         )

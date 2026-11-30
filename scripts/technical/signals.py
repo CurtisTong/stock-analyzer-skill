@@ -74,7 +74,10 @@ def _generate_signals(features, market_breadth=None):
     rsi_vol_bucket = rsi_data.get("volatility_bucket")
     rsi_low_vol = rsi_vol_bucket == "low"
     rsi_distortion = rsi_data.get("distortion") or {}
-    rsi_distorted = bool(rsi_distortion.get("persistent"))
+    # §5.1/§5.5：连续同向板（persistent）**或** RSI 触 100/0（extreme）都属于情绪极端，
+    # 两者都要抑制反转信号。旧实现只消费 persistent，extreme 成了死字段——RSI 极端但
+    # 无连板时仍会输出"RSI超卖/超买"反转信号，与技术报告的失真警告自相矛盾。
+    rsi_distorted = bool(rsi_distortion.get("persistent")) or bool(rsi_distortion.get("extreme"))
     rsi_quality = rsi_data.get("quality") or {}
     rsi_quality_degraded = list(rsi_quality.get("degraded") or [])
     rsi_oversold_confirmed = rsi_value < rsi_buy_threshold and (rsi_bottom_divergence or rsi_trend_pullback)
@@ -161,7 +164,10 @@ def _generate_signals(features, market_breadth=None):
     # 失真/数据质量警告（P1 §5.5：必须显式，不能静默）
     if rsi_distorted:
         streak = max(int(rsi_distortion.get("limit_up_streak", 0)), int(rsi_distortion.get("limit_down_streak", 0)))
-        sell.append(f"⚠️连续涨跌停失真({streak}连板)，RSI 反转信号不可靠")
+        if streak >= 2:
+            sell.append(f"⚠️连续涨跌停失真({streak}连板)，RSI 反转信号不可靠")
+        else:
+            sell.append("⚠️RSI 极端值失真(触及 100/0)，反转信号不可靠")
     if "raw_adjust" in rsi_quality_degraded:
         sell.append("⚠️复权数据降级，RSI 结论可信度下降")
 
@@ -264,8 +270,10 @@ def _generate_signals(features, market_breadth=None):
         "rsi_top_divergence": rsi_top_divergence,
         "rsi_trend_pullback": rsi_trend_pullback,
         "rsi_volatility_bucket": rsi_vol_bucket,
-        "rsi_distortion_persistent": rsi_distorted,
+        # 两个字段分别报告原始标记（诊断用），合并后的抑制结论用 rsi_distorted 表示
+        "rsi_distortion_persistent": bool(rsi_distortion.get("persistent")),
         "rsi_distortion_extreme": bool(rsi_distortion.get("extreme")),
+        "rsi_distorted": rsi_distorted,
         "rsi_quality_degraded": rsi_quality_degraded,
         "volume_inflow": vol_vp == 1 and "放量上涨" in vol_price,
         "volume_outflow": vol_vp == -1 and "出货" in vol_price,

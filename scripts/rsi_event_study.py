@@ -167,11 +167,17 @@ except ImportError as _exc:
     _project_env = None
     IMPORT_WARNINGS.append(f"technical.scoring 导入失败，环境判定使用本地同口径实现：{_exc!r}")
 
-try:  # 背离检测唯一真源：与上线 rsi_features/rsi_events 共用同一函数
+try:  # 背离单点检测唯一真源：与上线 rsi_features 共用同一函数
     from technical.rsi import detect_divergence as _project_detect_divergence
 except ImportError as _exc:
     _project_detect_divergence = None
     IMPORT_WARNINGS.append(f"technical.rsi.detect_divergence 导入失败（证据口径无法保证）：{_exc!r}")
+
+try:  # 背离事件（含 cooldown / 确认日对齐）唯一入口，研究侧禁止本地副本
+    from technical.rsi import rsi_divergence_events as _project_divergence_events
+except ImportError as _exc:
+    _project_divergence_events = None
+    IMPORT_WARNINGS.append(f"technical.rsi.rsi_divergence_events 导入失败（证据口径无法保证）：{_exc!r}")
 
 try:
     from config.rsi import get_rsi_config as _project_get_rsi_config
@@ -179,7 +185,8 @@ except ImportError:
     _project_get_rsi_config = None
 
 _RSI_CFG = _project_get_rsi_config() if _project_get_rsi_config else None
-# 事件级 cooldown（与 rsi_events 一致）：同方向相邻两轮确认的最小间隔
+# cooldown 已收进 technical.rsi.rsi_divergence_events()，研究侧只读取用于报告展示，
+# 不再自行实现事件级节流（旧副本与上线口径不同，会让实证数字无法复现）。
 DIV_COOLDOWN = int(((_RSI_CFG or {}).get("divergence") or {}).get("cooldown", 10))
 
 
@@ -330,12 +337,15 @@ RSI_IMPL = "technical.rsi._rsi_wilder(rolling同口径)" if _project_rsi_wilder 
 
 
 def detect_div(closes, osc, t):
-    """价格摆动点 vs RSI 摆动点背离（**直接委托上线实现** `technical.rsi.detect_divergence`）。
+    """单点背离形态查询（**委托上线实现** `technical.rsi.detect_divergence`）。
+
+    仅用于验证/调试：判断"截至 t 是否已能检测出背离形态"。它**不含 cooldown**，
+    也不是事件流入口——研究统计与主循环必须通过
+    `technical.rsi.rsi_divergence_events()` 取事件（含确认日对齐与 cooldown）。
 
     2026-11-30 修复：旧版本地复刻了 `analyze.py` 原型，缺少上线实现的
-    `bottom_context_rsi<40` / `top_context_rsi>60` 过滤与 `cooldown`，导致
-    "n=75、q=0.087" 等实证数字对应的其实是另一个检测器。现在与
-    `technical.rsi` 共用同一函数，口径不再分叉。
+    `bottom_context_rsi<40` / `top_context_rsi>60` 过滤与 cooldown，导致
+    "n=75、q=0.087" 等实证数字对应的其实是另一个检测器。
 
     只使用 closes[0..t]；`confirm=True` 要求极值右侧 window 根确认，
     因此形态成立到可确认存在真实的 window 根延迟，非未来函数。
@@ -529,7 +539,16 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
 
         prev_fired: set[str] = set()
         counts = defaultdict(int)
-        last_div_t: dict[str, int] = {}  # 事件级 cooldown（与 rsi_events 一致）
+        # 背离事件统一由生产入口产生（确认日对齐 + cooldown），研究侧只消费结果，
+        # 不再用 fired 边沿 + 本地 cooldown 复制一套口径。
+        if _project_divergence_events is None or _RSI_CFG is None:
+            raise RuntimeError(
+                "rsi_event_study 必须使用 technical.rsi.rsi_divergence_events（禁止本地 cooldown 副本）；"
+                "请检查 PYTHONPATH=scripts:. 与 PyYAML 依赖"
+            )
+        div_days = {
+            ev["index"]: ev["type"] for ev in _project_divergence_events(closes, config=_RSI_CFG, series=r14)
+        }
         for t in range(warmup, n):
             v = r14[t]
             if v is None:
@@ -574,24 +593,13 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
                     fired.add("mp_all_high")
             if v < 40 and m5[t] is not None and m20[t] is not None and m5[t] > m20[t]:
                 fired.add("trend_pullback")
-            dv = detect_div(closes, r14, t)
-            if dv == "bottom":
+            _div_type = div_days.get(t)
+            if _div_type == "divergence_bottom_confirmed":
                 fired.add("div_bot")
-            elif dv == "top":
+            elif _div_type == "divergence_top_confirmed":
                 fired.add("div_top")
 
             edges = fired - prev_fired
-            # cooldown 只作用于**事件记录**，不改 fired 状态——否则一段持续可检测的背离
-            # 会被"抑制 → 重新出现"反复判为新事件，事件数虚高。
-            for _key in ("div_bot", "div_top"):
-                if _key not in edges:
-                    continue
-                _dir = "bottom" if _key == "div_bot" else "top"
-                _last = last_div_t.get(_dir)
-                if _last is not None and t - _last < DIV_COOLDOWN:
-                    edges.discard(_key)
-                else:
-                    last_div_t[_dir] = t
             if edges:
                 gap = (o1 / c - 1) * 100 if (o1 is not None and o1 > 0) else None
                 rets_t1, rets_close = {}, {}
@@ -1165,7 +1173,8 @@ def render_report(meta, result, study, acceptance):
         f"- **背离**：直接调用上线实现 `technical.rsi.detect_divergence`（尾随 {LOOKBACK} 根、"
         f"`_find_swing_points(window={SWING_WINDOW}, confirm=True)` 右侧确认、两低点间距≥{MIN_GAP}、"
         f"`_nearest_point(max_dist={MAX_DIST})` 配对，外加 bottom_context_rsi<40 / top_context_rsi>60 过滤）；"
-        f"事件级 cooldown={DIV_COOLDOWN} 根。价格新低而 RSI 未新低 → 底背离（反向为顶背离）。"
+        f"背离事件经 technical.rsi.rsi_divergence_events 统一确认（cooldown={DIV_COOLDOWN} 根，"
+        f"与上线事件流同源）。价格新低而 RSI 未新低 → 底背离（反向为顶背离）。"
         f"实现来源：technical.rsi（唯一真源）。"
     )
     ap(

@@ -10,6 +10,8 @@ RSI 事件提醒 CLI（P3 生产入口）。
     python3 scripts/rsi_alert.py sh600989 sz300750 -j     # JSON（skills 统一用 -j）
     python3 scripts/rsi_alert.py sh600989 --send          # 推送到已配置通道
     python3 scripts/rsi_alert.py sh600989 --days 500      # 指定回看根数
+    python3 scripts/rsi_alert.py sh688981 --board 科创板  # 显式板块（失真判定用）
+    python3 scripts/rsi_alert.py sh600989 --st            # ST 标的（涨跌停阈值不同）
 
 退出码：0 成功；1 部分标的失败；2 全部失败/参数错误。
 """
@@ -42,15 +44,33 @@ def _closes_of(records) -> list:
     return closes
 
 
-def scan_one(code: str, days: int = 250) -> dict:
+def _infer_board(code: str) -> str:
+    """按代码前缀推断板块（与 technical.rsi._board_limit_ratio 同一口径）。
+
+    仅用于提醒侧失真判定；显式 --board 优先，--st 由调用方指定（代码无法可靠识别 ST）。
+    """
+    c = (code or "").lower()
+    if c.startswith(("sh688", "sh689")):
+        return "科创板"
+    if c.startswith(("sz300", "sz301")):
+        return "创业板"
+    if c.startswith("bj") or c.startswith(("sz4", "sz8")) or "920" in c:
+        return "北交所"
+    return "主板"
+
+
+def scan_one(code: str, days: int = 250, *, board: str = "", is_st: bool = False) -> dict:
     """扫描单只标的的 RSI 边沿事件（返回 closes 供 --send 复用，输出前再剔除）。"""
     code = normalize_quote_code(code)
     records = get_kline(code, scale=240, datalen=days, adjust="qfq")
     closes = _closes_of(records)
     if not closes:
         raise ValueError(f"{code}: 无有效 K 线")
-    events = rsi_events(closes)
-    alerts = build_rsi_alerts(code, closes, events=events)
+    board = board or _infer_board(code)
+    # 事件与技术报告同源：带上 code/board/is_st/bars 后，每个事件含失真/质量标记，
+    # 连续涨跌停或 RSI 极端会在提醒文案里显式警示，而不是照发"超卖可买"。
+    events = rsi_events(closes, code=code, board=board, is_st=is_st, bars=records)
+    alerts = build_rsi_alerts(code, closes, events=events, board=board, is_st=is_st, bars=records)
     return {"code": code, "bars": len(closes), "events": events, "alerts": alerts, "closes": closes}
 
 
@@ -59,6 +79,13 @@ def main(argv=None) -> int:
     parser.add_argument("codes", nargs="+", help="股票代码，如 sh600989 sz300750")
     parser.add_argument("-j", "--json", action="store_true", help="输出 JSON")
     parser.add_argument("--days", type=int, default=250, help="回看日线根数（默认 250）")
+    parser.add_argument(
+        "--board",
+        choices=["", "主板", "创业板", "科创板", "北交所"],
+        default="",
+        help="板块（默认按代码前缀推断；影响涨跌停失真判定）",
+    )
+    parser.add_argument("--st", action="store_true", help="标记为 ST 标的（代码无法识别，需手动指定）")
     parser.add_argument("--send", action="store_true", help="经 NotificationManager 推送")
     args = parser.parse_args(argv)
 
@@ -66,7 +93,7 @@ def main(argv=None) -> int:
     manager = NotificationManager() if args.send else None
     for raw_code in args.codes:
         try:
-            item = scan_one(raw_code, args.days)
+            item = scan_one(raw_code, args.days, board=args.board, is_st=args.st)
             if manager is not None:
                 item["sent"] = send_rsi_alerts(
                     manager, item["code"], item["closes"], name=item["code"], events=item["events"]

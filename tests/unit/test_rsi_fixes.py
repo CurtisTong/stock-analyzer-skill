@@ -247,6 +247,15 @@ class TestGoldenFixture:
             assert feats["rsi"] == pytest.approx(item["rsi14"], abs=0.05)
             assert feats["zone"] == item["zone"]
             assert feats["divergence"] == item["divergence"]
+            if "distortion" in item:
+                assert feats["distortion"] == item["distortion"]
+
+    def test_golden_contains_real_divergence_cases(self):
+        """防止 divergence 断言退化成 None == None 永真（2026-11-30 审查 P2）。"""
+        data = json.loads((FIXTURES / "rsi_golden.json").read_text(encoding="utf-8"))
+        divergences = [item.get("divergence") for item in data["series"]]
+        assert "底背离(看涨)" in divergences
+        assert "顶背离(风险提示)" in divergences
 
 
 # ────────────────────────── 10. 报告渲染失真 ──────────────────────────

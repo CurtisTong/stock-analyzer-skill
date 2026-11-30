@@ -119,7 +119,7 @@ def _board_limit_ratio(code="", board="", is_st=False):
     if board in mapping:
         return mapping[board]
     c = (code or "").lower()
-    if c.startswith(("sz300", "sz301", "sh688")):
+    if c.startswith(("sz300", "sz301", "sh688", "sh689")):
         return 19.8
     if c.startswith("bj") or c.startswith(("sz4", "sz8")) or "920" in c:
         return 29.8
@@ -295,13 +295,75 @@ def detect_divergence(closes, rsi_values=None, *, config=None):
     Returns:
         dict | None：{"type", "strength", "lag", "price_pivots", "rsi_pivots"}
     """
-    cfg = config or get_rsi_config()
+    # 显式传 {} 表示"关闭全部门"，不能被当成未传而回退到默认配置
+    cfg = get_rsi_config() if config is None else config
     if not cfg.get("divergence"):
         return None
     series = rsi_values
     if series is None:
         series = rsi_series(closes, int(cfg["periods"]["main"]))
     return _detect_divergence(closes, series, cfg)
+
+
+def rsi_divergence_events(closes, *, config=None, series=None):
+    """背离确认事件的**唯一入口**：逐日回溯检测 + 右侧确认 + cooldown。
+
+    `detect_divergence()` 只负责单点形态判定（不含 cooldown）；事件口径（包括
+    cooldown、确认日对齐、同方向去重）全部收在本函数。生产事件流 `rsi_events`
+    与实证研究 `rsi_event_study` 都必须调用本函数，不得各自复制 cooldown 逻辑——
+    否则同一份数据会得出不同的"背离事件数"，实证结论无法复现到上线信号。
+
+    Args:
+        closes: 收盘价序列（按时间升序）
+        config: RSI 配置（None=用默认；显式 {} = 关闭背离检测）
+        series: 预计算的 RSI 序列；为 None 时按主周期计算
+
+    Returns:
+        [{"index", "type", "value", "prev", "confirmed_at", "lag", "strength"}]
+    """
+    cfg = get_rsi_config() if config is None else config
+    div_cfg = cfg.get("divergence") or {}
+    if not div_cfg:
+        return []
+    period = int(cfg["periods"]["main"])
+    if series is None:
+        series = rsi_series(closes, period)
+    lookback = int(div_cfg.get("lookback", 60))
+    cooldown = int(div_cfg.get("cooldown", 10))
+    last_div_t: dict[str, int] = {}
+    seen: set = set()
+    events: list[dict] = []
+    for t in range(period, len(closes)):
+        prefix = closes[: t + 1]
+        div = _detect_divergence(prefix, series[: t + 1], cfg)
+        if not div:
+            continue
+        offset = len(prefix) - min(lookback, len(prefix))
+        abs_p1 = offset + div["price_pivots"][1]
+        # 只在"枢轴 + 右侧确认窗口 == t"的当天发一次事件，避免确认后每日重复
+        if abs_p1 + div["lag"] != t:
+            continue
+        key = (div["type"], abs_p1)
+        if key in seen:
+            continue
+        kind = "bottom" if "底背离" in div["type"] else "top"
+        # cooldown：同方向相邻两轮确认间隔不足 N 根时抑制，避免反复抖动告警
+        if kind in last_div_t and t - last_div_t[kind] < cooldown:
+            continue
+        last_div_t[kind] = t
+        seen.add(key)
+        events.append(
+            {
+                "index": t,
+                "type": "divergence_bottom_confirmed" if kind == "bottom" else "divergence_top_confirmed",
+                "value": round(series[t], 1) if series[t] is not None else None,
+                "prev": None,
+                "confirmed_at": t,
+                "lag": div["lag"],
+                "strength": div["strength"],
+            }
+        )
+    return events
 
 
 def _fixed_thresholds(cfg):
@@ -313,7 +375,7 @@ def _fixed_thresholds(cfg):
 
 def rsi_adaptive_thresholds(closes, cfg=None):
     """P2 opt-in：个股滚动分位阈值（默认返回固定 30/70）。"""
-    cfg = cfg or get_rsi_config()
+    cfg = get_rsi_config() if cfg is None else cfg
     adaptive = cfg.get("adaptive") or {}
     if not adaptive.get("enabled"):
         return _fixed_thresholds(cfg)
@@ -347,7 +409,7 @@ def rsi_features(closes, period=None, *, bars=None, code="", board="", is_st=Fal
     P1 附加字段：divergence/divergence_meta/trend_pullback/multi_period/
     volatility_bucket/distortion/quality；均为只增字段。
     """
-    cfg = config or get_rsi_config()
+    cfg = get_rsi_config() if config is None else config
     main_period = int(period if period is not None else cfg["periods"]["main"])
 
     rsi = _rsi_wilder(closes, main_period)
@@ -420,14 +482,18 @@ def _zone_key(rsi, zones):
     return "extreme_overbought"
 
 
-def rsi_events(closes, *, config=None):
+def rsi_events(closes, *, config=None, code="", board="", is_st=False, bars=None):
     """边沿触发 RSI 事件（t 日收盘确认，只使用 ≤t 数据）。
 
     事件类型：oversold_enter/oversold_exit/overbought_enter/overbought_exit/
     trend_pullback_enter/divergence_bottom_confirmed/divergence_top_confirmed。
     返回 [{"index", "type", "value", "prev", "confirmed_at", "lag", "strength"?}]。
+
+    code/board/is_st/bars 仅在需要提醒侧失真/质量防护时传入：传入后每个事件附加
+    `distorted` / `distortion` / `degraded`（按事件当日时点计算），不传则事件结构与
+    历史完全一致。背离事件统一由 `rsi_divergence_events()` 产生。
     """
-    cfg = config or get_rsi_config()
+    cfg = get_rsi_config() if config is None else config
     period = int(cfg["periods"]["main"])
     series = rsi_series(closes, period)
     events = []
@@ -441,7 +507,6 @@ def rsi_events(closes, *, config=None):
     rsi_max = float(tp_cfg.get("rsi_max", 40))
 
     in_oversold = in_overbought = in_pullback = False
-    div_seen = set()
     for t, value in enumerate(series):
         if value is None:
             continue
@@ -513,41 +578,17 @@ def rsi_events(closes, *, config=None):
             )
         in_pullback = pullback
 
-    # 背离：在每个确认日回溯判定（confirm=True 已排除最近 window 根，非未来函数）
-    if cfg.get("divergence"):
-        div_cfg = cfg.get("divergence") or {}
-        lookback = int(div_cfg.get("lookback", 60))
-        cooldown = int(div_cfg.get("cooldown", 10))
-        last_div_t: dict[str, int] = {}
-        for t in range(period, len(closes)):
-            prefix = closes[: t + 1]
-            div = _detect_divergence(prefix, series[: t + 1], cfg)
-            if not div:
-                continue
-            offset = len(prefix) - min(lookback, len(prefix))
-            abs_p1 = offset + div["price_pivots"][1]
-            # 只在"枢轴 + 右侧确认窗口 == t"的当天发一次事件，避免确认后每日重复
-            if abs_p1 + div["lag"] != t:
-                continue
-            key = (div["type"], abs_p1)
-            if key in div_seen:
-                continue
-            # cooldown：同方向相邻两轮确认间隔不足 N 根时抑制，避免 30 附近抖动导致重复告警
-            kind = "bottom" if "底背离" in div["type"] else "top"
-            if kind in last_div_t and t - last_div_t[kind] < cooldown:
-                continue
-            last_div_t[kind] = t
-            div_seen.add(key)
-            events.append(
-                {
-                    "index": t,
-                    "type": "divergence_bottom_confirmed" if "底背离" in div["type"] else "divergence_top_confirmed",
-                    "value": round(series[t], 1) if series[t] is not None else None,
-                    "prev": None,
-                    "confirmed_at": t,
-                    "lag": div["lag"],
-                    "strength": div["strength"],
-                }
-            )
+    # 背离事件统一走公开入口（含 cooldown / 确认日对齐），不再本地复制判定逻辑
+    events.extend(rsi_divergence_events(closes, config=cfg, series=series))
+    # 提醒侧防护：按事件当日时点附加失真/质量标记（仅调用方需要时计算，保持旧调用零变化）
+    if code or board or is_st or bars:
+        for ev in events:
+            idx = ev["index"]
+            rsi_at = series[idx] if series[idx] is not None else 50.0
+            dist = _distortion(closes[: idx + 1], rsi_at, code=code, board=board, is_st=is_st)
+            ev["distortion"] = dist
+            ev["distorted"] = bool(dist.get("persistent") or dist.get("extreme"))
+            qual = _quality(closes[: idx + 1], (bars or [])[: idx + 1], cfg)
+            ev["degraded"] = list(qual.get("degraded") or [])
     events.sort(key=lambda e: (e["index"], e["type"]))
     return events
