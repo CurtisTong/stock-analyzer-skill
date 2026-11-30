@@ -56,6 +56,36 @@ def summary(manager: "PortfolioManager") -> str:
     return "\n".join(lines)
 
 
+def _annualized_volatility(code: str, datalen: int = 120) -> float | None:
+    """个股年化波动率（小数，0.35 = 35%）；无历史 K 线时返回 None。
+
+    P1（2026-11-27 审查 §4.9）：VaR 原先完全不看持仓波动——analytics 构造的
+    weighted 只有 code/name/weight，risk_metrics 回退默认 20% 年化，导致任意
+    组合恒为 2.08%/2.58%。这里用已缓存的日 K 算日收益标准差再年化。
+
+    失败/数据不足返回 None（由 risk_metrics 显式标注默认口径），绝不编造波动率。
+    """
+    try:
+        import math
+
+        from data import get_kline
+        from portfolio.risk_weights import daily_volatility_from_closes
+
+        bars = get_kline(code, 240, datalen, use_cache=True)
+        if not bars:
+            return None
+        closes = [b.close for b in bars]
+        daily_pct = daily_volatility_from_closes(closes)
+        if not daily_pct:
+            return None
+        return round(daily_pct / 100 * math.sqrt(252), 4)
+    except Exception as e:
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("portfolio.analytics._annualized_volatility", e)
+        return None
+
+
 def risk_summary(
     manager: "PortfolioManager",
     quotes: dict | None = None,
@@ -66,7 +96,7 @@ def risk_summary(
     Args:
         manager: PortfolioManager 实例
         quotes: {code: current_price} 估值（未提供时用成本）
-        confidence: 置信度（0.95 / 0.99）
+        confidence: 置信度（0.90 / 0.95 / 0.99）
 
     Returns:
         风险摘要文本
@@ -90,6 +120,10 @@ def risk_summary(
                 "code": p["code"],
                 "name": p.get("name", ""),
                 "weight": mv / total_mv if total_mv > 0 else 0.0,
+                # P1（2026-11-27 审查 §4.9）：按个股波动传入 vol；
+                # 无历史 K 线时显式 None（risk_metrics 会标注降级口径），
+                # 不再让所有组合共用默认 20% 而得到同一个 VaR。
+                "vol": _annualized_volatility(p["code"]),
             }
         )
 
@@ -107,6 +141,13 @@ def risk_summary(
         f"组合 VaR（{int(confidence * 100)}% 置信，1 日）: -{var_pct}%",
         f"组合 CVaR（{int(confidence * 100)}% 置信，1 日）: -{cvar_pct}%",
     ]
+    # 降级可见性：哪些标的没有历史波动、按默认 20% 年化估算
+    vol_missing = result.get("vol_missing") or []
+    if vol_missing:
+        lines.append(
+            f"⚠ 波动率降级：{len(vol_missing)}/{len(weighted)} 只无历史 K 线（如 {', '.join(vol_missing[:3])}），"
+            "按默认 20% 年化估算"
+        )
     if worst:
         lines.append(
             "主要风险贡献: "

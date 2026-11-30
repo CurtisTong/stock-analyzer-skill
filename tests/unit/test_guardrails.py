@@ -156,9 +156,33 @@ class TestDrawdownOnEquityBasis:
         r = check_protections(trades, initial_capital=1000.0)
         dd = r["drawdown"]
         assert dd is not None
-        # 权益 1000 → 900 → 700 → 400：峰值 900，谷值 400 → 回撤 55.56%
-        assert dd["drawdown_pct"] == pytest.approx(55.56, abs=0.01)
+        # P0-3（2026-11-27）：曲线含 t0 初始权益点 → 1000 → 900 → 700 → 400，
+        # 峰值 1000（不是 900），谷值 400 → 回撤 60%。
+        # 旧断言按"缺起点"的峰值 900 算出 55.56%，把错误口径固化进了测试。
+        assert dd["drawdown_pct"] == pytest.approx(60.0, abs=0.01)
         assert dd["triggered"] is True
+
+    def test_opening_losses_count_from_initial_capital(self):
+        """P0-3 回归：开户后先连亏（尚未创利润新高）时回撤必须按初始权益算。
+
+        修复前：曲线 [80000, 75000]，峰值取 80000 → 6.25% 未触发；
+        修复后：曲线 [100000, 80000, 75000] → 25% 触发。
+        """
+        trades = [_trade("A", -20000, None, "2026-10-01"), _trade("B", -5000, None, "2026-10-02")]
+        r = check_protections(trades, initial_capital=100000.0)
+        assert r["drawdown"]["drawdown_pct"] == pytest.approx(25.0, abs=0.01)
+        assert r["drawdown"]["triggered"] is True
+
+    def test_position_pnl_scaled_by_position_cost_not_total_assets(self):
+        """review P1：浮亏金额按持仓成本折算，不按总资产放大。"""
+        r = check_protections(
+            [{"profit": 0.0}],
+            position_pnl_pct=-18.0,
+            initial_capital=100000.0,
+            position_cost=50000.0,
+        )
+        # 真实：成本 5 万、浮亏 -18% → -9000，占 10 万权益的 9%
+        assert r["drawdown"]["drawdown_pct"] == pytest.approx(9.0, abs=0.01)
 
     def test_loss_account_without_capital_still_detects_drawdown(self):
         """无初始资金时退化为利润口径，但负值序列仍不得恒为 0 回撤。"""

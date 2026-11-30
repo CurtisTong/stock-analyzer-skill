@@ -113,11 +113,7 @@ def _exclude_event_factor(weights: dict) -> tuple[dict, bool]:
     if "event" not in weights:
         return dict(weights), False
     cleaned = {k: v for k, v in weights.items() if k != "event"}
-    numeric_keys = [
-        k
-        for k, v in cleaned.items()
-        if k not in ("label", "two_stage") and isinstance(v, (int, float))
-    ]
+    numeric_keys = [k for k, v in cleaned.items() if k not in ("label", "two_stage") and isinstance(v, (int, float))]
     total = sum(float(cleaned[k]) for k in numeric_keys)
     if total > 0:
         for k in numeric_keys:
@@ -562,7 +558,7 @@ def simulate_strategy(ctx: SimContext):
                     "date": bars[i].day,
                     "score": round(score, 1),
                     "return_pct": round(ret * 100, 2),
-                    "daily_returns": _calc_daily_returns(bars, i, actual_days),
+                    "daily_returns": _calc_daily_returns(bars, i, actual_days, total_cost),
                     "exit_reason": exit_reason,
                     "holding_days": actual_days,
                     # v1.26：把逐因子分值带进 selections——因子 IC 评估
@@ -657,18 +653,40 @@ def simulate_strategy(ctx: SimContext):
     }
 
 
-def _calc_daily_returns(bars, start, holding_days):
-    """计算持有期内的日收益率序列（用于精确回撤计算）。
+def _calc_daily_returns(bars, start, holding_days, total_cost=0.0):
+    """计算持有期内的**净**日收益率序列（用于精确回撤/夏普计算）。
 
-    修复：持仓从 bars[start].close 起算，第 1 天收益应为 bars[start+1]
+    修复 1：持仓从 bars[start].close 起算，第 1 天收益应为 bars[start+1]
     相对 bars[start] 的变化。原实现从 j=start 起算（含信号日日内波动），
     与 entry_price=bars[start].close 错位一天，导致回撤/夏普基准偏移。
+
+    修复 2（P0-4，2026-11-27）：**必须扣除交易成本**。原实现只从"期收益"
+    `ret` 里扣 total_cost，日收益序列纯按收盘价算，于是 metrics 里
+    total_return 是净口径、sharpe/sortino/max_drawdown 却是毛口径——
+    同一份回测报告可以同时出现"年化 -99.8%"和"夏普 0.26 / 最大回撤 5.66%"。
+    实测把佣金/滑点/印花税各调 2%，sharpe 与 max_drawdown 完全不变。
+
+    成本按**几何方式**摊到每个持有日，保证复利口径严格相等：
+        Π(1 + net_i) = Π(1 + gross_i) × (1 − total_cost)
+
+    Args:
+        bars: K 线序列
+        start: 入场 bar 下标（按 close 入场）
+        holding_days: 持有天数
+        total_cost: 一次往返的总成本率（佣金双向 + 印花税 + 滑点双向），
+            见 _total_cost_rate()
     """
-    returns = []
+    gross: list[float] = []
     for j in range(start + 1, start + 1 + holding_days):
         if j < len(bars) and j > 0 and bars[j - 1].close > 0:
-            returns.append((bars[j].close - bars[j - 1].close) / bars[j - 1].close)
-    return returns
+            gross.append((bars[j].close - bars[j - 1].close) / bars[j - 1].close)
+    if not gross or not total_cost or total_cost <= 0:
+        return gross
+    # 成本率高到吃掉全部本金时（异常参数），退化为逐日等额扣除，避免负数开方
+    if total_cost >= 1.0:
+        return [g - total_cost / len(gross) for g in gross]
+    per_day = (1.0 - total_cost) ** (1.0 / len(gross))
+    return [(1.0 + g) * per_day - 1.0 for g in gross]
 
 
 def _calc_atr(bars, period: int = 14) -> float:

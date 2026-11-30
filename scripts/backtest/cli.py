@@ -172,7 +172,7 @@ def compare_strategies(
     """
     results = {}
     for strategy_name in list_strategies():
-        print(f"  回测策略: {get_strategy(strategy_name)['label']}...", flush=True)
+        _progress(f"  回测策略: {get_strategy(strategy_name)['label']}...")
         report = run_backtest(strategy_name, codes, top_n, days, rounds, benchmark, **cost_kwargs)
         if scenarios:
             scenario_results = {}
@@ -223,10 +223,10 @@ def optimize_weights(
 
     steps = [-0.05, 0, 0.05]
 
-    print(f"  基准权重: {original_weights}", flush=True)
+    _progress(f"  基准权重: {original_weights}")
     base_report = run_backtest(strategy_name, codes, top_n, days, 3, **cost_kwargs)
     base_score = base_report.get("sharpe_ratio", 0)
-    print(f"  基准夏普: {base_score:.2f}", flush=True)
+    _progress(f"  基准夏普: {base_score:.2f}")
 
     for key in base_keys:
         for step in steps:
@@ -363,17 +363,53 @@ def _print_report_meta(meta: dict | None):
     print(" | ".join(parts))
 
 
+# P0-5（2026-11-27 审查）：JSON 模式下 stdout 必须是**纯 JSON**。
+# 原实现把「回测股票池 / 回测策略 / 优化权重」等进度行直接 print 到 stdout，
+# 且位于 json.dumps 之前，导致 `backtest.py -j` 的整段 stdout 无法被 json.loads。
+# 进度一律走 stderr；文本模式仍走 stdout（保持人读体验不变）。
+_JSON_MODE = False
+
+
+def _progress(*parts, **kwargs):
+    """进度/提示输出：JSON 模式写 stderr，文本模式写 stdout。"""
+    stream = sys.stderr if _JSON_MODE else sys.stdout
+    kwargs.setdefault("flush", True)
+    print(*parts, file=stream, **kwargs)
+
+
+def _payload_has_result(payload: dict) -> bool:
+    """按**输出形状**判断本次回测是否真的拿到了结果（review P1，2026-11-27）。
+
+    原实现只认 `total_return_pct`，而 walk-forward 的 to_dict() 顶层只有
+    `oos_total_return_pct`、optimize 只有 `best_sharpe`——于是这两条最重要的
+    反过拟合路径无论成功与否都被标成 `kline failed / conclusions_allowed=false`，
+    成功的 OOS 结果被下游当"不可用"丢弃（而且 skills/backtest/SKILL.md 还把这个
+    错误行为写成了契约）。
+    """
+    if payload.get("error"):
+        return False
+    if payload.get("total_return_pct") is not None:
+        return True
+    # walk-forward：有有效窗口且给出 OOS 收益即算成功
+    if payload.get("n_valid_windows"):
+        return payload.get("oos_total_return_pct") is not None
+    # optimize：有最优夏普且试验列表非空
+    if payload.get("best_sharpe") is not None:
+        return bool(payload.get("all_results") or payload.get("best_weights"))
+    return False
+
+
 def _with_data_quality(payload):
     """P0-4b：回测结果加 data_quality（K 线域）。
 
-    回测的输入只有 K 线：拿不到 total_return_pct 或返回 error 视为 kline failed，
-    其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
+    回测的输入只有 K 线：按输出形状判定是否拿到结果（见 _payload_has_result），
+    拿不到才判 kline failed。列表型输出（多策略对比）保持裸数组，不在此包装。
     """
     if not isinstance(payload, dict):
         return payload
     from common import data_quality as dq
 
-    failed = bool(payload.get("error")) or payload.get("total_return_pct") is None
+    failed = not _payload_has_result(payload)
     return dq.envelope(
         payload,
         required=("kline",),
@@ -474,6 +510,10 @@ def main():
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()
 
+    # P0-5：JSON 模式下进度输出必须离开 stdout，否则整段输出无法被 json.loads
+    global _JSON_MODE
+    _JSON_MODE = bool(args.json)
+
     if args.codes:
         codes = [normalize_quote_code(c) for c in args.codes.split(",")]
     else:
@@ -502,26 +542,24 @@ def main():
         print("❌ --capital 必须大于 0", file=sys.stderr)
         sys.exit(1)
 
-    print(f"📊 回测股票池: {len(codes)} 只", flush=True)
+    _progress(f"📊 回测股票池: {len(codes)} 只")
 
     if len(codes) < args.top:
         # P2 修复：原实现只打印提示却未修改 args.top，后续各分支仍按原值回测，
         # 指标（top_n / annual_turnover / total_trades）虚报。这里真正改值。
         original_top = args.top
         args.top = len(codes)
-        print(
+        _progress(
             f"⚠️  股票池 ({len(codes)}) 少于 top ({original_top})，自动调整为 top={args.top}",
-            flush=True,
         )
 
     if args.walk_forward:
         from .walk_forward import run_walk_forward, WalkForwardConfig
 
-        print(
+        _progress(
             f"\n🔄 Walk-forward 回测: {args.strategy} "
             f"(train={args.train_days}d, test={args.test_days}d, "
             f"windows={args.n_windows}, top={args.top})",
-            flush=True,
         )
         config = WalkForwardConfig(
             strategy_name=args.strategy,
@@ -564,7 +602,7 @@ def main():
             )
 
     elif args.optimize:
-        print(f"\n🔧 优化策略权重: {args.strategy}", flush=True)
+        _progress(f"\n🔧 优化策略权重: {args.strategy}")
         result = optimize_weights(codes, args.strategy, args.top, args.days, validate=args.validate, **cost_kwargs)
         if args.json:
             print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
@@ -606,9 +644,8 @@ def main():
             )
 
     elif args.all:
-        print(
+        _progress(
             f"\n📈 比较所有策略 (top={args.top}, days={args.days}, rounds={args.rounds})",
-            flush=True,
         )
         scenarios = None
         if args.scenarios:
@@ -671,9 +708,8 @@ def main():
             _print_report_meta(any_meta)
 
     else:
-        print(
+        _progress(
             f"\n📈 回测策略: {args.strategy} (top={args.top}, days={args.days}, rounds={args.rounds})",
-            flush=True,
         )
         if benchmarks:
             print(f"   基准: {', '.join(benchmarks)}")
@@ -689,10 +725,14 @@ def main():
         _attach_validation(report)
         if args.json:
             print(json.dumps(_with_data_quality(report), ensure_ascii=False, indent=2))
+            if "error" in report:
+                sys.exit(1)
         elif "error" in report:
             # M5: 错误模式仍输出 footer（SKILL.md 硬约束），
             # 让 SKILL 渲染层和 LLM caller 能看到降级标志。
-            print(f"❌ {report['error']}")
+            # P0-5：失败必须给非 0 退出码——原来只打印「❌ …」并 return 0，
+            # 调度/CI/LLM 会把"没跑成"当"跑完了"。
+            print(f"❌ {report['error']}", file=sys.stderr)
             _print_report_meta(
                 {
                     "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -700,6 +740,7 @@ def main():
                     "is_degraded": True,
                 }
             )
+            sys.exit(1)
         else:
             _print_validation_line(report)
             _print_factor_disclosure(report)

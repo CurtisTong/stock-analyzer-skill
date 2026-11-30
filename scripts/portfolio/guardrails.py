@@ -96,15 +96,38 @@ def _is_loss_trade(trade: dict) -> bool:
     return _negative("profit") or _negative("profit_pct")
 
 
+# 这些 reason 代表"真正清仓"，只有它们才进入冷却期/连亏熔断语义。
+# review P1（2026-11-27）：部分减仓（partial_reduce）此前被当成清仓——
+# reduce_position 在传了 sell_price 时会落一条 partial_reduce 记录，
+# check_cooldown 只按 code 取最近一笔、不过滤 reason，于是"减了半仓"
+# 会让该票进入 10 天冷却、加仓被硬阻止（Web 减仓表单本身就提供卖价输入）。
+FULL_EXIT_REASONS = frozenset({"manual", "reduce_to_zero", "web_remove"})
+EXIT_EXCLUDED_REASONS = frozenset({"partial_reduce"})
+
+
+def _is_full_exit(trade: dict) -> bool:
+    """该笔交易是否代表"清仓"（而非部分减仓）。"""
+    reason = str(trade.get("reason") or "")
+    if reason in EXIT_EXCLUDED_REASONS:
+        return False
+    # 兼容旧记录（无 reason 字段）：历史上只记清仓，视为清仓
+    return reason in FULL_EXIT_REASONS or reason == ""
+
+
 def check_consecutive_losses(
     trades: list[dict],
     n: int = DEFAULT_CONSECUTIVE_LOSSES,
 ) -> Optional[dict]:
-    """连亏熔断：最近连续亏损笔数（按时间序，最新在末尾）。"""
+    """连亏熔断：最近连续亏损笔数（按时间序，最新在末尾）。
+
+    只统计**清仓**记录；部分减仓不计入连亏（它不是一次完整的交易了结）。
+    """
     if not trades:
         return None
     recent = 0
     for t in _sort_trades_newest_first(trades):
+        if not _is_full_exit(t):
+            continue
         if _is_loss_trade(t):
             recent += 1
         else:
@@ -132,6 +155,9 @@ def check_cooldown(
     for t in _sort_trades_newest_first(trades):
         if t.get("code") != code:
             continue
+        # review P1：部分减仓不触发冷却期（否则减仓 10 天内无法加仓）
+        if not _is_full_exit(t):
+            continue
         sell_date = t.get("sell_date", "")[:10]
         if not sell_date:
             return None
@@ -152,11 +178,52 @@ def check_cooldown(
     return None
 
 
+def build_equity_curve(
+    trades: list[dict],
+    initial_capital: Optional[float] = None,
+    position_pnl_amount: Optional[float] = None,
+) -> list[float]:
+    """构造权益曲线（时间顺序，绝对金额口径）。
+
+    P0-3（2026-11-27 审查）：曲线**必须先以交易前的初始权益作为 t0 点**。
+    原实现只 append「初始资金 + 逐笔累计利润」，首点是"第一笔平仓之后"的权益，
+    峰值因此被低估——初始 10 万、先亏 -2 万再亏 -5 万时峰值取到 8 万而不是 10 万，
+    真实 25% 的回撤被算成 6.25%，回撤熔断在"开局连亏、尚未创出利润新高"这个
+    最危险的区间里静默不触发。这是本仓库风控链路上最贵的一处口径错误。
+
+    Args:
+        trades: 交易记录（内部按 sell_date 升序，不依赖调用方顺序）
+        initial_capital: 账户初始资金；缺失时退化为累计利润口径（仅向后兼容）
+        position_pnl_amount: 当前持仓浮动盈亏**金额**（不是百分比）；并入后
+            曲线末端才是账户真实权益，持仓浮亏才看得到回撤
+
+    Returns:
+        权益序列。有 initial_capital 时首元素恒为该值（t0）。
+    """
+    ordered = sorted(trades or [], key=lambda t: t.get("sell_date", "") or "")
+    equity: list[float] = []
+    if initial_capital:
+        equity.append(float(initial_capital))  # t0：任何交易发生之前的权益
+    acc = 0.0
+    for t in ordered:
+        acc += t.get("profit", 0.0) or 0.0
+        equity.append((initial_capital + acc) if initial_capital else acc)
+    if position_pnl_amount is not None:
+        unrlz = float(position_pnl_amount)
+        if initial_capital:
+            equity.append(initial_capital + acc + unrlz)
+        else:
+            # 无初始资金时无法折算成金额，用累计利润 + 未实现盈亏近似
+            equity.append(acc + unrlz)
+    return equity
+
+
 def check_protections(
     trades: list[dict],
     position_pnl_pct: Optional[float] = None,
     cooldown_codes: Optional[list[str]] = None,
     initial_capital: Optional[float] = None,
+    position_cost: Optional[float] = None,
 ) -> dict:
     """聚合三件套检查（供 portfolio health 渲染）。
 
@@ -166,6 +233,10 @@ def check_protections(
         cooldown_codes: 需要检查冷却期的代码列表（如持仓/自选）
         initial_capital: 账户初始资金（回撤按权益口径计算时需要；
             缺省时退化为累计利润口径）
+        position_cost: 当前持仓总成本（元）。浮动盈亏金额 = position_cost × pct/100。
+            review P1（2026-11-27）：原实现用 initial_capital × pct 折算浮亏金额，
+            而 pct 是"相对持仓成本"的比例——持仓只占总资产一半时浮亏会被放大 2 倍，
+            报告端因此误报"回撤熔断已触发"（与写盘路径不一致）。
 
     Returns:
         {"drawdown": ..., "losses": ..., "cooldowns": {...},
@@ -174,20 +245,13 @@ def check_protections(
     result: dict = {}
 
     # 回撤：权益曲线（初始资金 + 累计清仓利润 + 当前持仓浮动盈亏）。
-    # 原实现直接累加"利润"当权益，峰值 <= 0（亏损账户）时回撤恒为 0，
-    # 账户越亏越不会熔断——方向完全反了。有初始资金时用权益口径。
-    equity = []
-    acc = 0.0
-    for t in sorted(trades, key=lambda x: x.get("sell_date", "") or ""):
-        acc += t.get("profit", 0.0)
-        equity.append((initial_capital + acc) if initial_capital else acc)
-    # 当前持仓的浮动盈亏是权益的最新状态——不并入的话，持仓浮亏时回撤看不到亏损
+    # P0-3：曲线首点必须是交易前的初始权益（见 build_equity_curve）。
+    pnl_amount: Optional[float] = None
     if position_pnl_pct is not None:
-        if initial_capital:
-            equity.append(initial_capital + acc + initial_capital * position_pnl_pct / 100.0)
-        else:
-            # 无初始资金时无法把百分比折算成金额，用累计利润的比例近似
-            equity.append(acc * (1 + position_pnl_pct / 100.0))
+        base = position_cost if position_cost else initial_capital
+        if base:
+            pnl_amount = float(base) * float(position_pnl_pct) / 100.0
+    equity = build_equity_curve(trades, initial_capital, pnl_amount)
     dd = check_max_drawdown(equity) if equity else None
     result["drawdown"] = dd
     if position_pnl_pct is not None:
@@ -358,11 +422,9 @@ def sync_breakers(
     """
     if not trades:
         return []
-    equity = []
-    acc = 0.0
-    for t in sorted(trades, key=lambda x: x.get("sell_date", "") or ""):
-        acc += t.get("profit", 0.0)
-        equity.append((initial_capital + acc) if initial_capital else acc)
+    # P0-3：与 check_protections 共用同一曲线构造（含 t0 初始权益点），
+    # 否则"检查说触发了、落盘说没触发"两套口径会继续分叉。
+    equity = build_equity_curve(trades, initial_capital)
     dd = check_max_drawdown(equity) if equity else None
     # review P1-25：连亏判定同时看绝对 profit 与 profit_pct——
     # 清仓链路未喂卖价时两者恒 0 会让 sync_breakers 永不落盘熔断。

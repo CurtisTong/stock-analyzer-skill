@@ -375,6 +375,12 @@ class PortfolioManager:
 
         从 OpLog 取出最近快照，恢复 portfolio 到操作前状态。
 
+        review P1（2026-11-27）：原实现**只回滚 portfolio.json**。清仓/减仓时
+        已经落账的 trade_log 与熔断状态不会回退，于是用户按文档「撤销误清仓」
+        之后：持仓恢复了，但账本里仍留着那笔"未真正发生"的亏损，连亏/胜率/
+        回撤统计被污染，该票还会进入 10 天冷却、加仓被硬阻止。
+        现在同步回滚：删除对应的最新账本记录 → 重算熔断状态。
+
         Returns:
             被回滚的操作记录，无记录时返回 None
         """
@@ -382,17 +388,63 @@ class PortfolioManager:
             from portfolio.oplog import OpLog
 
             ol = OpLog()
-            snapshot = ol.undo()
+            entry = ol.undo_entry()
+            if entry is None:
+                return None
+            snapshot = entry.get("snapshot_before")
             if snapshot is None:
                 return None
-            # 恢复快照
+            # 恢复持仓快照
             with _file_lock(self._path):
                 _raw_write(self._path, snapshot)
             self._data = snapshot
-            return {"restored": True, "timestamp": snapshot.get("timestamp", "")}
+
+            rolled_back = self._rollback_trade_ledger(entry)
+            return {
+                "restored": True,
+                "timestamp": snapshot.get("timestamp", ""),
+                "op": entry.get("op", ""),
+                "trade_log_rolled_back": rolled_back,
+            }
         except Exception as e:
             logger.debug("undo 失败: %s", e)
             return None
+
+    def _rollback_trade_ledger(self, entry: dict) -> bool:
+        """撤销该操作写入的账本记录并重算熔断状态（undo 的第二步）。
+
+        只对会落账的操作生效（remove_position / reduce_position）；删除条件
+        同时匹配 code 与 reason 形态，避免误删同代码的历史交易。
+        """
+        op = str(entry.get("op") or "")
+        if op not in ("remove_position", "reduce_position"):
+            return False
+        code = str(entry.get("code") or "")
+        if not code:
+            return False
+        reason = "partial_reduce" if op == "reduce_position" else None
+        try:
+            from portfolio.trade_log import TradeLog
+
+            tl = TradeLog()
+            removed = tl.drop_last(code=code, reason=reason)
+            if removed is None and reason is None:
+                # remove_position 可能因数量归零写成 reduce_to_zero
+                removed = tl.drop_last(code=code, reason="reduce_to_zero")
+            if removed is None:
+                return False
+            # 账本变了，熔断状态必须重算——否则旧熔断/冷却会继续硬阻止
+            try:
+                from portfolio.crud import _initial_capital
+                from portfolio.guardrails import sync_breakers
+
+                sync_breakers(tl.query(), initial_capital=_initial_capital(self))
+            except Exception as e:
+                logger.debug("undo 后重算熔断失败: %s", e)
+            return True
+        except Exception as e:
+            logger.debug("undo 回滚交易账本失败: %s", e)
+            return False
 
     def oplog_history(self, limit: int = 20) -> list:
         """查看操作历史。"""

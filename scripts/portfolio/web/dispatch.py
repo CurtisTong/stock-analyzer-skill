@@ -242,8 +242,8 @@ def _do_add_watch(pm, body: dict, code: str) -> dict:
 
     target_buy_raw = body.get("target_buy")
     target_sell_raw = body.get("target_sell")
-    target_buy: float = 0
-    target_sell: float = 0
+    target_buy: float | None = 0
+    target_sell: float | None = 0
     if target_buy_raw is not None:
         # review P1-26：_parse_float 拒绝 NaN/Infinity/布尔，非法值一律 400
         target_buy = _parse_float(target_buy_raw)

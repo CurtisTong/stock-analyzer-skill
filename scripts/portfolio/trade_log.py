@@ -217,6 +217,36 @@ class TradeLog:
 
         return records[:limit]
 
+    def drop_last(self, code: Optional[str] = None, reason: Optional[str] = None) -> Optional[dict]:
+        """删除最新一条交易记录（undo 用）。
+
+        review P1（2026-11-27）：`PortfolioManager.undo()` 此前只回滚 portfolio.json，
+        清仓时写入的 trade_log 与熔断状态都留着——用户按文档"撤销误清仓"后持仓恢复了，
+        但那笔"未真正发生"的亏损仍计入连亏/胜率/回撤，并让该票进入 10 天冷却，
+        导致买不回来。这里提供受锁保护的删除原语，供 undo 同步回滚账本。
+
+        Args:
+            code: 只删除该代码的最近一条（None = 不限代码）
+            reason: 只删除该 reason 的最近一条（None = 不限）
+
+        Returns:
+            被删除的记录；没有匹配时返回 None
+        """
+        with _file_lock(self._path, timeout=5.0):
+            latest = self._load()
+            records = latest.get("records", [])
+            for idx in range(len(records) - 1, -1, -1):
+                rec = records[idx]
+                if code and rec.get("code") != code:
+                    continue
+                if reason and rec.get("reason") != reason:
+                    continue
+                removed = records.pop(idx)
+                _raw_write(self._path, latest)
+                self._data = latest
+                return removed
+            return None
+
     def stats(self) -> dict:
         """统计交易数据。"""
         records = self._data.get("records", [])

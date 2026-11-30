@@ -89,8 +89,7 @@ class TestP125ClearFeedsBreakers:
 
         clear_breakers()
         positions = [
-            {"code": f"sh60000{i}", "name": f"测试{i}", "cost": 100.0, "quantity": 100, "tags": []}
-            for i in range(1, 4)
+            {"code": f"sh60000{i}", "name": f"测试{i}", "cost": 100.0, "quantity": 100, "tags": []} for i in range(1, 4)
         ]
         pm = _make_manager(tmp_path, positions, total_assets=100_000)
 
@@ -183,8 +182,13 @@ class TestP126RejectNonFinite:
             with pytest.raises(ValueError):
                 loads_json(raw)
 
-    @pytest.mark.parametrize("raw", [b'{"action":"add_position","code":"sh600989","cost":NaN,"quantity":100}',
-                                     b'{"action":"add_position","code":"sh600989","cost":Infinity,"quantity":100}'])
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            b'{"action":"add_position","code":"sh600989","cost":NaN,"quantity":100}',
+            b'{"action":"add_position","code":"sh600989","cost":Infinity,"quantity":100}',
+        ],
+    )
     def test_post_nan_returns_400_and_does_not_write(self, tmp_path, monkeypatch, raw):
         """POST NaN/Infinity → 400 且 portfolio.json 未被改写。"""
         server, port, data_file, token = _start_server(tmp_path, monkeypatch)

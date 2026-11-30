@@ -68,6 +68,7 @@ def _tradeable_hint(code: str, name: str, quote: dict) -> str:
         pass
     return "当日可能无法成交（涨跌停）"
 
+
 # 状态类标签白名单：tags[0] 是这类时不当作行业，避免
 # 宝丰能源 tags=["T+1待交收","煤化工","能源"] 被错误归类
 # 状态标签/行业大类映射以 manager._STATUS_TAGS / manager._INDUSTRY_GROUP 为唯一事实源
@@ -117,7 +118,12 @@ def _read_regime_state() -> dict:
     return result
 
 
-def _fetch_protections(positions: list, initial_capital: float | None, position_pnl_pct: float | None = None) -> dict:
+def _fetch_protections(
+    positions: list,
+    initial_capital: float | None,
+    position_pnl_pct: float | None = None,
+    position_cost: float | None = None,
+) -> dict:
     """计算组合保护机制三件套（回撤熔断/连亏熔断/冷却期）。
 
     v1.24.0 落地了 guardrails 模块但从未接入任何生产路径——用户在
@@ -128,6 +134,9 @@ def _fetch_protections(positions: list, initial_capital: float | None, position_
         positions: 当前持仓（用于冷却期代码检查）
         initial_capital: 账户初始资金（回撤按权益口径计算时需要）
         position_pnl_pct: 当前持仓整体盈亏%（并入权益曲线，避免持仓浮亏时回撤看不到亏损）
+        position_cost: 当前持仓总成本（元）。浮亏金额必须按 **持仓成本** 折算，
+            不能用 initial_capital——pct 是"相对持仓成本"的比例，用总资产折算会把
+            持仓浮亏按总资产/成本之比放大（review P1，2026-11-27）
 
     Returns:
         guardrails.check_protections 的输出；无交易记录时返回 {}
@@ -147,6 +156,7 @@ def _fetch_protections(positions: list, initial_capital: float | None, position_
             position_pnl_pct=position_pnl_pct,
             cooldown_codes=cooldown_codes,
             initial_capital=initial_capital or None,
+            position_cost=position_cost,
         )
     except Exception as e:  # 保护机制是附加信息，失败不应影响健康报告主体
         log_silent_fallback("health_report._fetch_protections", e)
@@ -164,6 +174,8 @@ def _account_initial_capital(manager) -> tuple[Optional[float], str]:
     data = getattr(manager, "_data", None) or {}
     try:
         value = data.get("total_assets")
+        if value is None:
+            raise ValueError("total_assets missing")
         number = float(value)
         if math.isfinite(number) and number > 0:
             return number, "total_assets"
@@ -298,6 +310,7 @@ def health_report(
     positions = manager.get_positions()
     watchlist = manager.get_watchlist()
     quotes_map = quotes or {}
+
     # 行情缺失判定：无报价 dict、缺 code，或报价存在但 price<=0（review P2）。
     # 原实现只按"code 是否在 quotes_map"判断，price=0 时把全部成本记成真实
     # 亏损（pnl=-总成本），风险评级与盈亏全部失真。
@@ -311,9 +324,7 @@ def health_report(
         return price if math.isfinite(price) else 0.0
 
     missing_quote_codes = [
-        code
-        for p in positions
-        if (code := p.get("code", "")) and (code not in quotes_map or _quote_price(code) <= 0)
+        code for p in positions if (code := p.get("code", "")) and (code not in quotes_map or _quote_price(code) <= 0)
     ]
     quotes_all_missing = not quotes_map or (bool(positions) and len(missing_quote_codes) == len(positions))
     quotes_missing = quotes_all_missing or bool(missing_quote_codes)
@@ -351,7 +362,7 @@ def health_report(
         cost_value = cost * qty
         mv = price * qty if valid_price else 0.0
         pnl = (mv - cost_value) if valid_price else None
-        pnl_pct = (pnl / cost_value * 100) if (valid_price and cost_value) else None
+        pnl_pct = (pnl / cost_value * 100) if (pnl is not None and cost_value) else None
 
         total_cost += cost_value
         total_value += mv
@@ -523,7 +534,7 @@ def health_report(
     # total_cost（持仓成本）——两者口径不一致会算出荒谬的假回撤。
     # total_pnl_pct 为当前持仓浮动盈亏——并入权益曲线，回撤才能反映浮亏。
     initial_capital, capital_source = _account_initial_capital(manager)
-    protections = _fetch_protections(positions, initial_capital, total_pnl_pct)
+    protections = _fetch_protections(positions, initial_capital, total_pnl_pct, total_cost)
     if protections:
         protections["capital_basis"] = capital_source
 
@@ -538,9 +549,7 @@ def health_report(
         warnings.append(f"🛡️ {protections.get('summary', '保护机制触发')}")
     # review P2：初始资金缺失必须显式标注降级，不能无声用成本口径冒充权益口径
     if protections and capital_source == "missing":
-        warnings.append(
-            "⚠️ 回撤口径降级：portfolio.json 缺少 total_assets，回撤按累计利润估算（非真实权益回撤）"
-        )
+        warnings.append("⚠️ 回撤口径降级：portfolio.json 缺少 total_assets，回撤按累计利润估算（非真实权益回撤）")
     if not warnings:
         risk_rating = "组合处于安全区间"
     else:
@@ -723,8 +732,7 @@ def health_report_markdown(report: dict) -> str:
             # 与下方持仓一览（689 行）一致做 None 判断。
             pnl_pct_str = f"{r['pnl_pct']:+.2f}%" if r.get("pnl_pct") is not None else "N/A"
             lines.append(
-                f"| {r['name']} | {r['code']} | {r['price']} | "
-                f"{pnl_pct_str} | {r.get('breakdown_reason', '')} |"
+                f"| {r['name']} | {r['code']} | {r['price']} | " f"{pnl_pct_str} | {r.get('breakdown_reason', '')} |"
             )
         lines.append("")
 
