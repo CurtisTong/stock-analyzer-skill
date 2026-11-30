@@ -230,11 +230,18 @@ class TestChanBi:
             _bar(11, 10, 7),
         ]
         bis = chan_bi(merged)
-        assert [b["direction"] for b in bis[:2]] == ["down", "up"]  # 顶(1)→底(3)→顶(6)
+        assert len(bis) == 2
+        assert [b["direction"] for b in bis] == ["down", "up"]  # 顶(1)→底(3)→顶(6)
         assert bis[0]["start_idx"] == 1 and bis[0]["end_idx"] == 3
+        assert bis[1]["start_idx"] == bis[0]["end_idx"] == 3  # 首尾相接
 
     def test_min_gap_of_one_bar(self):
-        """间隔 <2 根独立 K 线的分型不构成笔。"""
+        """间隔 <2 根独立 K 线的分型不构成笔。
+
+        本夹具 chan_fenxing 只识别出 顶(1)/底(3)，间隔恰为 2（>=2）→ 构成一笔；
+        核心断言仍是"输出中不存在间隔 <2 的笔"。显式注入间距 <2 候选分型的
+        链式语义用例见 test_chan_bi_invariants.py::TestChanBiChainSemantics。
+        """
         merged = [
             _bar(10, 9, 0),
             _bar(11, 9.5, 1),
@@ -243,11 +250,12 @@ class TestChanBi:
             _bar(10, 9, 4),
         ]
         bis = chan_bi(merged)
-        # 顶(idx1)与底(idx2/3)间隔不足 → 跳过；底(3)与后续无可配对
         assert all(abs(b["end_idx"] - b["start_idx"]) >= 2 for b in bis)
 
     def test_same_type_fenxing_merged_before_pairing(self):
-        """同类型连续分型合并后再与异类型配对。"""
+        """同类型连续分型不新增起点：顶(1)/顶(3) 同型且后者不更极端 → anchor 停在顶(1)，
+        底(5) 与 anchor 间隔 4 → 收盘 down 笔 1→5（链式口径，不再从顶(3)起笔）。
+        """
         merged = [
             _bar(9, 8, 0),
             _bar(10, 8.5, 1),
@@ -259,7 +267,9 @@ class TestChanBi:
         ]
         bis = chan_bi(merged)
         down_bis = [b for b in bis if b["direction"] == "down"]
-        assert len(down_bis) == 1  # 三个连续顶合并为一个起点
+        assert len(bis) == 1  # 同型分型不产生额外笔/同向笔
+        assert len(down_bis) == 1
+        assert (down_bis[0]["start_idx"], down_bis[0]["end_idx"]) == (1, 5)
         assert down_bis[0]["high"] == 10
 
     def test_bi_extremes_cover_both_ends(self):

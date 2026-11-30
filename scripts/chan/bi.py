@@ -1,56 +1,85 @@
-"""笔的构建。"""
+"""笔的构建（标准链式构建）。
+
+P0-3 修复（2026-11-30 深度审查 §5）：原实现用"相邻分型滑窗 + 跳过"，
+遇到间隔 < 2 的分型对时 `i += 1` 从该对第二个分型继续配对，导致：
+- 上一笔终点与下一笔起点错位（首尾不相接）；
+- 方向可能连续相同（同向相邻）；
+- 没有任何"笔必须交替且首尾相接"的性质校验。
+
+现改为标准链式构建：维护 anchor 分型，扫描后续分型
+- 同型分型：若更极端（顶更高 / 底更低）则延伸 anchor（若 anchor 已是上一笔
+  终点，同步更新上一笔端点，保持首尾相接）；
+- 异型分型且 idx 差 >= 2（至少 1 根独立 K 线）才收盘成笔，anchor 移到该分型；
+- 其余情况（异型但间隔不足）继续向后扫描，不移动 anchor。
+
+由此输出满足不变量：方向严格交替、相邻笔 end_idx == next.start_idx、
+每笔 idx 差 >= 2、笔方向与端点类型一致（底→顶 = up，顶→底 = down）。
+"""
 
 from .fenxing import chan_fenxing
 
 
+def _make_bi(start_fx, end_fx):
+    """由首尾分型构造一笔（字段与历史输出保持一致）。"""
+    direction = "up" if start_fx["type"] == "底" else "down"
+    return {
+        "start": start_fx,
+        "end": end_fx,
+        "direction": direction,
+        "high": round(max(start_fx["bar"]["high"], end_fx["bar"]["high"]), 3),
+        "low": round(min(start_fx["bar"]["low"], end_fx["bar"]["low"]), 3),
+        "start_idx": start_fx["idx"],
+        "end_idx": end_fx["idx"],
+    }
+
+
+def _is_more_extreme(fx, anchor):
+    """同型分型是否比 anchor 更极端：顶更高 / 底更低。"""
+    if fx["type"] == "顶":
+        return fx["bar"]["high"] > anchor["bar"]["high"]
+    return fx["bar"]["low"] < anchor["bar"]["low"]
+
+
+def _extend_last_bi_end(bi, end_fx):
+    """anchor 延伸且已是上一笔终点时，同步更新该笔端点与高低极值。"""
+    bi["end"] = end_fx
+    bi["end_idx"] = end_fx["idx"]
+    bi["high"] = round(max(bi["start"]["bar"]["high"], end_fx["bar"]["high"]), 3)
+    bi["low"] = round(min(bi["start"]["bar"]["low"], end_fx["bar"]["low"]), 3)
+
+
 def chan_bi(merged_bars):
     """
-    从合并K线构建笔。
-    相邻顶底分型之间至少要有1根独立K线（合并后）。
-    同类型连续分型保留更强的（顶保留更高的，底保留更低的），继续向后寻找异类型配对。
+    从合并K线构建笔（标准链式构建）。
+
+    Args:
+        merged_bars: chan_merge_inclusions 的输出（含 high/low/idx 等字段）。
+
+    Returns:
+        笔列表（按时间升序），每笔含 start/end/direction/high/low/start_idx/end_idx。
+        满足：方向严格交替、相邻笔首尾相接、每笔 idx 差 >= 2、
+        笔方向与端点分型类型一致。
     """
     fenxing_list = chan_fenxing(merged_bars)
     bi_list = []
 
-    if len(fenxing_list) < 2:
+    if not fenxing_list:
         return bi_list
 
-    # 第一步：同类型连续分型合并，保留更强的
-    merged_fenxing = [fenxing_list[0]]
+    anchor = fenxing_list[0]
     for fx in fenxing_list[1:]:
-        last = merged_fenxing[-1]
-        if fx["type"] == last["type"]:
-            # 同类型：顶保留更高的，底保留更低的
-            if fx["type"] == "顶" and fx["bar"]["high"] > last["bar"]["high"]:
-                merged_fenxing[-1] = fx
-            elif fx["type"] == "底" and fx["bar"]["low"] < last["bar"]["low"]:
-                merged_fenxing[-1] = fx
-            # 否则保留 last（更强的那个），跳过当前较弱的
-        else:
-            merged_fenxing.append(fx)
-
-    # 第二步：从合并后的分型列表构建笔
-    i = 0
-    while i < len(merged_fenxing) - 1:
-        f0, f1 = merged_fenxing[i], merged_fenxing[i + 1]
-
-        # 至少1根独立K线间隔
-        if f1["idx"] - f0["idx"] < 2:
-            i += 1
-            continue
-
-        direction = "up" if f0["type"] == "底" else "down"
-        bi_list.append(
-            {
-                "start": f0,
-                "end": f1,
-                "direction": direction,
-                "high": round(max(f0["bar"]["high"], f1["bar"]["high"]), 3),
-                "low": round(min(f0["bar"]["low"], f1["bar"]["low"]), 3),
-                "start_idx": f0["idx"],
-                "end_idx": f1["idx"],
-            }
-        )
-        i += 1
+        if fx["type"] == anchor["type"]:
+            # 同型：更极端则延伸 anchor（顶更高 / 底更低），否则忽略该分型
+            if _is_more_extreme(fx, anchor):
+                anchor = fx
+                if bi_list:
+                    # anchor 是上一笔终点：延伸它并同步更新上一笔端点，
+                    # 否则下一笔会从新 anchor 起笔，破坏 end_idx == next.start_idx。
+                    _extend_last_bi_end(bi_list[-1], fx)
+        elif fx["idx"] - anchor["idx"] >= 2:
+            # 异型且至少 1 根独立 K 线间隔：收盘成笔，anchor 移到该分型
+            bi_list.append(_make_bi(anchor, fx))
+            anchor = fx
+        # 异型但间隔不足：继续向后扫描，不移动 anchor（避免错位/同向）
 
     return bi_list
