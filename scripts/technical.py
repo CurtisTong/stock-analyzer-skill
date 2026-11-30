@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # 与 market_breadth.py/backtest.py/portfolio_web.py 保持一致的 sys.path 口径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from common import (
     board_type,
     normalize_quote_code,
@@ -141,19 +141,39 @@ def main():
     board = board_type(code)
 
     # 获取数据
-    records = fetch_kline(code, args.scale, args.datalen)
+    # 2026-11-30 审查 §13.5 第 1 条：失败/无数据必须走 emit_error —— JSON 模式给
+    # 合法 JSON（含 error/error_code）+ exit 1，不能空 stdout + sys.exit 中文串；
+    # 文本模式行为保持原样（stderr 提示 + exit 1）。异常路径只在 JSON 模式收口，
+    # 文本模式仍冒原始 traceback（与修复前一致）。
+    try:
+        records = fetch_kline(code, args.scale, args.datalen)
+    except Exception as e:
+        logger.warning("K 线获取失败: %s", e)
+        if args.json_output:
+            emit_error(f"K 线获取失败: {e}", True, code="compute_failed")
+        raise
     if not records:
-        sys.exit(f"❌ 无法获取 {code} 的 K 线数据")
+        emit_error(f"无法获取 {code} 的 K 线数据", args.json_output, code="no_data")
 
-    quotes = fetch_batch([code])
+    try:
+        quotes = fetch_batch([code])
+    except Exception as e:
+        logger.warning("实时行情获取失败: %s", e)
+        if args.json_output:
+            emit_error(f"实时行情获取失败: {e}", True, code="compute_failed")
+        raise
     quote = quotes[0] if quotes else {}
     if not quote:
-        sys.exit(f"❌ 无法获取 {code} 的实时行情")
+        emit_error(f"无法获取 {code} 的实时行情", args.json_output, code="no_data")
 
     # 解析数值
     closes, opens, highs, lows, volumes = _parse_records(records)
     if len(closes) < 10:
-        sys.exit(f"❌ {code} K 线数据不足（需≥10根，当前{len(closes)}）")
+        emit_error(
+            f"{code} K 线数据不足（需≥10根，当前{len(closes)}）",
+            args.json_output,
+            code="no_data",
+        )
 
     # 计算所有指标
     features = _compute_all(
@@ -269,6 +289,8 @@ def main():
             failed=(),
             degraded=("kline",) if kline_quality["degraded"] else (),
         )
+        # §13.5 第 4 条：JSON 顶层统一带免责声明（合规口径由输出层承载）。
+        output = attach_disclaimer(output)
         print(json.dumps(output, ensure_ascii=False, indent=2, default=str))
     elif args.quick:
         print(render_quick(features, score, meta))

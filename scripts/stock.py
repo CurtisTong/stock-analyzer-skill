@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 项目根（含 experts/）
 
 from business import StockAnalysisService
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from common.formatters import format_footer, format_output, now_str
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -250,7 +250,7 @@ def render_brief(result: dict) -> str:
     if advice_parts:
         body_lines.append(" → ".join(advice_parts))
 
-    return format_output(
+    brief = format_output(
         conclusion=conclusion,
         data_time=result.get("data_time") or now_str(),
         sources=result.get("data_sources") or ["行情", "财务", "K线"],
@@ -259,6 +259,9 @@ def render_brief(result: dict) -> str:
         body="\n".join(body_lines) if body_lines else None,
         emoji="🎯",
     )
+    # 2026-11-30 审查 §13.5 第 4 条：--brief 是文本结论输出，必须自带免责声明
+    # （此前只有 format_footer 走的 render_text 有，brief 走 format_output 逃逸）。
+    return brief + "\n📜 仅供参考，不构成投资建议；本输出为量化研判参考，据此操作风险自负"
 
 
 def _attach_backtest(result: dict, code: str) -> None:
@@ -343,6 +346,16 @@ def _check_data_blackout(result: dict, raw_code: str):
     )
 
 
+def _core_failed_message(code: str) -> str:
+    """核心域全失败（status=failed）时的可操作错误文案。"""
+    return (
+        f"分析失败：{code} 的核心数据（行情/K线/财务）全部不可用，无法生成可信分析\n"
+        "【根因】行情、K线、财务三类数据均未取到：代码不存在/已退市，或数据源全部限频\n"
+        "【下一步】① 核对代码（支持 sh600519 / 600519 / 贵州茅台 三种写法）；"
+        "② 先跑 /screener 确认可交易标的；③ 加 --debug 查看具体失败链"
+    )
+
+
 def _with_data_quality(result: dict, code: str) -> dict:
     """P0-4a 数据完整性信封：缺失域字段置 None（不许 0 占位），critical 域降级时清结论字段。"""
     from common import data_quality as dq
@@ -352,6 +365,12 @@ def _with_data_quality(result: dict, code: str) -> dict:
         for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
         if label in (result.get("data_failed") or [])
     ]
+    # 2026-11-30 审查 §13.5 第 3 条：坏代码/全无行情时业务层只把"异常"记进
+    # data_failed，行情的"空结果"（quote=None）不会进列表，于是 price=0 被
+    # _present() 当"有值"，status 落 partial → 坏代码仍 exit 0。这里用价格可用性
+    # 补判行情域：price 非正数 = 行情域没有真实报价（0 是占位，不是数据）。
+    if not dq.usable_price(result.get("price")) and "quote" not in failed:
+        failed.append("quote")
     # P2（2026-11-27 审查 §4.9）：业务层已判定"有值但不可信"的域（财务字段残缺 /
     # 财报过期）必须传给信封。原实现只映射 data_failed（整域缺失），
     # 财务残缺时仍 status=ok / conclusions_allowed=true。
@@ -424,16 +443,22 @@ def main():
     # 假研判防护（user-P0-2）：数据全降级时输出三明治错误而非 🟢 综合评分
     blackout_msg = _check_data_blackout(result, args.code)
     if blackout_msg:
-        print(f"❌ {blackout_msg}", file=sys.stderr)
-        sys.exit(2)
+        # -j 也必须给合法 JSON（此前仅 stderr 文本 + exit 2，消费方 json.loads 必炸）。
+        emit_error(f"❌ {blackout_msg}", args.json_output, code="no_data", exit_code=2)
 
     # 附加回测胜率（--with-backtest）
     if args.with_backtest:
         _attach_backtest(result, args.code)
 
     enriched = _with_data_quality(result, args.code)
+    # §13.5 第 3 条：核心域全失败（bad code / 数据源全挂）时 status=failed —— 必须
+    # 失败退出（JSON 给 error 信封，文本给三明治错误）；partial 仍按设计 exit 0 输出
+    # 降级信封（结论强度已由 conclusions_allowed 收紧），这是显式的设计取舍。
+    if (enriched.get("data_quality") or {}).get("status") == "failed":
+        emit_error(_core_failed_message(args.code), args.json_output, code="no_data")
     if args.json_output:
-        print(json.dumps(enriched, ensure_ascii=False, indent=2, default=str))
+        # §13.5 第 4 条：JSON 顶层统一带免责声明。
+        print(json.dumps(attach_disclaimer(enriched), ensure_ascii=False, indent=2, default=str))
     elif args.brief:
         print(dq_header(enriched))
         print(render_brief(enriched))

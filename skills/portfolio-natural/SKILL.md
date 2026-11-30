@@ -47,3 +47,12 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 
 - 自然语言解析必须保留 2 步确认：先展示映射结果，等用户确认再执行
 - 模糊表达（如"调一下仓"）必须追问，禁止直接执行
 - 触发"破位止损""清仓"等高风险关键词时，先用 `/portfolio health` 给出当前状态
+- 只把自然语言映射到本地 `/portfolio` CLI / HTTP API，**不连接券商、不代下单**；任何"买/卖/止损/清仓"表述都需用户二次确认后才执行
+
+## 免责声明与数据边界
+
+> 📜 **免责声明**：本工具非证券投资咨询业务持牌机构，输出为数据汇总与个人研判参考，**不构成投资建议**。投资有风险，决策需谨慎。
+
+- 持仓记录为**本地 JSON**（`scripts/data/portfolio.json`；`--virtual` 模式 `portfolio_virtual.json`），本 skill 只做自然语言 → 命令映射，读写都发生在本地。
+- 可选的持仓变更推送（Bark / 企业微信 / 钉钉，见 `scripts/config/notification.yaml`）会把代码、数量、成本等数据外发到对应第三方通道；未配置则不外发。请勿把 `portfolio.json` 提交到公开仓库或分享。
+- 本 skill 不做任何收益承诺；NL 解析结果与执行结果都需用户复核。

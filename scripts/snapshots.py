@@ -19,7 +19,7 @@ from typing import List, Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from common import DATA_DIR, atomic_write_json  # noqa: E402
 
 SNAPSHOT_VERSION = "1.14.1"
@@ -229,7 +229,16 @@ def main():
             for p in paths:
                 print(p)
     elif args.command == "diff":
-        diff = diff_snapshots(Path(args.path_a), Path(args.path_b))
+        # §13.5 第 1 条：diff 的快照文件不存在/损坏时，-j 必须给合法 JSON + exit 1。
+        # 修复前是 FileNotFoundError 裸 traceback：stdout 为空、消费方无法 json.loads。
+        try:
+            diff = diff_snapshots(Path(args.path_a), Path(args.path_b))
+        except (OSError, json.JSONDecodeError) as e:
+            emit_error(
+                f"快照读取失败（{args.path_a} / {args.path_b}）: {e}",
+                args.json_output,
+                code="no_data",
+            )
         if args.json_output:
             print(json.dumps(diff, ensure_ascii=False, indent=2))
         else:

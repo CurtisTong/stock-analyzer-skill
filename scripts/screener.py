@@ -19,7 +19,7 @@ import argparse
 import json
 
 from common import normalize_quote_code
-from common.cli_base import create_parser, emit_error, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from data.helpers import fetch_finance_first
 from strategies import (
     STRATEGIES,  # noqa: F401 — re-export（向后兼容：测试通过 screener.STRATEGIES 访问）
@@ -129,7 +129,9 @@ def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False
 
     payload = _json_payload_for_rows(enriched, strategy)
     if envelope:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
+        # `jq '.[]'` 向后兼容，不给数组强塞字段（数组无"顶层键"概念）。
+        print(json.dumps(attach_disclaimer(payload), ensure_ascii=False, indent=2))
     else:
         print(json.dumps(enriched, ensure_ascii=False, indent=2))
 

@@ -516,13 +516,33 @@ if __name__ == "__main__":
         sys.exit(1)
 
     from common import normalize_quote_code, normalize_finance_code
+    from common.cli_base import attach_disclaimer, emit_error
     from quote import fetch_batch
     from kline import fetch as fetch_kline
 
     code = normalize_quote_code(sys.argv[1])
-    quotes = fetch_batch([code])
+    try:
+        quotes = fetch_batch([code])
+        records = fetch_kline(code, 240, 100)
+    except Exception as e:
+        # §13.5 第 2 条：取数异常必须给合法 JSON + exit 1（本脚本只有 JSON 模式）。
+        emit_error(f"分类取数失败 ({code}): {e}", True, code="compute_failed")
     quote = quotes[0] if quotes else {}
-    records = fetch_kline(code, 240, 100)
+
+    # §13.5 第 2 条：行情/K 线不可用时，classify_stock 会落默认「普通股/低置信」——
+    # 这是编造出来的分类结论，不是"分析成功"。改为 JSON error + exit 1。
+    # 财务仍为可选增强（缺失只影响理由充分度），不触发失败。
+    if not quote or not records:
+        missing = []
+        if not quote:
+            missing.append("行情")
+        if not records:
+            missing.append("K线")
+        emit_error(
+            f"分类失败：{code} 的{'/'.join(missing)}数据不可用，无法可靠判定个股类型",
+            True,
+            code="no_data",
+        )
 
     # 尝试拉取财务数据
     fin_record = None
@@ -539,4 +559,5 @@ if __name__ == "__main__":
         logging.getLogger(__name__).debug("获取财务数据失败 %s: %s", code, e)
 
     result = classify_stock(fin_record, quote, records)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    # §13.5 第 4 条：JSON 顶层统一带免责声明。
+    print(json.dumps(attach_disclaimer(result), ensure_ascii=False, indent=2))

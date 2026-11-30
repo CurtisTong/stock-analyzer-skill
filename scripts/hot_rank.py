@@ -28,7 +28,7 @@ from pathlib import Path
 # [review P3] sys.path.insert 必须先于项目内 import（原导入挤在 docstring 之前）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common.cli_base import create_parser, handle_errors  # noqa: E402
+from common.cli_base import create_parser, emit_error, handle_errors  # noqa: E402
 from common import DATA_DIR, parallel_map, atomic_write_json  # noqa: E402
 from common.exceptions.silent_fallback import log_silent_fallback  # noqa: E402
 from data import get_quote, get_kline
@@ -40,10 +40,14 @@ HOT_RANK_DIR = Path(DATA_DIR) / "snapshots" / "hot_rank"
 
 
 def _load_all_stocks() -> list:
-    """加载全市场股票池（all_stocks.json），排除北交所。"""
+    """加载全市场股票池（all_stocks.json），排除北交所。
+
+    缺文件时抛 FileNotFoundError（而非 SystemExit），由 main() 统一转成
+    「JSON error + exit 1」——§13.5 第 1 条要求 -j 失败时 stdout 仍是合法 JSON。
+    """
     path = Path(DATA_DIR) / "all_stocks.json"
     if not path.exists():
-        raise SystemExit(f"{path} 不存在，请先运行: python3 scripts/init_pool.py --full-market")
+        raise FileNotFoundError(f"{path} 不存在，请先运行: python3 scripts/init_pool.py --full-market")
     data = json.loads(path.read_text(encoding="utf-8"))
     codes = []
     for key in ("主板沪", "主板深", "创业板", "科创板"):
@@ -360,7 +364,10 @@ def main():
         print("数据源: 本地 hot_rank 快照")
         return
 
-    codes = _load_all_stocks()
+    try:
+        codes = _load_all_stocks()
+    except FileNotFoundError as e:
+        emit_error(str(e), args.json_output, code="no_data")
     if args.historical:
         rows = rank_historical(codes, args.historical, args.top)
         path = _save_snapshot(rows, mode=f"hist_{args.historical}", days=1)

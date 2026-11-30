@@ -20,7 +20,9 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from contextlib import contextmanager
+from typing import Any
 from common.exceptions.silent_fallback import log_silent_fallback
 
 
@@ -180,3 +182,31 @@ def emit_error(message: str, json_output: bool, *, code: str = "no_data", exit_c
         )
     print(message, file=sys.stderr)
     sys.exit(exit_code)
+
+
+# 合规口径（2026-11-30 审查 §13.5 第 4 条）：任何含研判结论的 JSON 输出都必须在
+# 顶层自带免责声明，不能指望消费方（SKILL / LLM / 脚本）自己补。
+DISCLAIMER_TEXT = "本工具输出为数据汇总与个人研判参考，不构成投资建议。"
+
+
+def attach_disclaimer(payload: Any) -> Any:
+    """在 JSON 顶层追加免责声明，返回**新** dict（不修改入参）。
+
+    为什么放在输出层而不是各脚本手写：JSON 消费方（LLM / 调度）会直接
+    ``json.loads(stdout)``，顶层缺 disclaimer 时它们无法区分"这是研判结论"
+    与"这是纯数据"，合规提示只存在于文本模式等于对机器口径失效。
+
+    Args:
+        payload: 待输出的 JSON 顶层对象。仅接受 Mapping（dict 等）；
+            非 Mapping（如裸 list）原样返回——给数组强塞字段会破坏既有
+            契约（例如 ``sector.py --list -j`` 的 list 输出），由调用方决定。
+
+    Returns:
+        新 dict：payload 的浅拷贝 + 覆盖写入 ``disclaimer``（已有则覆盖，
+        防止子模块自定义措辞与统一口径漂移）。
+    """
+    if not isinstance(payload, Mapping):
+        return payload
+    enriched = dict(payload)
+    enriched["disclaimer"] = DISCLAIMER_TEXT
+    return enriched

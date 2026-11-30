@@ -65,6 +65,17 @@ curl -X POST http://127.0.0.1:8765/api/positions \
 - `--virtual` 模式数据存 `portfolio_virtual.json`，不污染主仓
 - 删除持仓走 `/portfolio remove` CLI（HTTP 无 DELETE 端点，DELETE 请求恒 405）
 
+## 免责声明与数据边界
+
+> 📜 **免责声明**：本工具非证券投资咨询业务持牌机构，输出为数据汇总与个人研判参考，**不构成投资建议**。投资有风险，决策需谨慎；任何买卖/止损/仓位结论都需用户自行复核并承担后果。
+
+持仓数据边界（README 口径）：
+
+- 持仓记录为**本地 JSON**（`scripts/data/portfolio.json`；`--virtual` 模式写 `portfolio_virtual.json`，与实盘隔离），不进入任何远端数据库；请勿把它提交到公开仓库或分享给他人。
+- Web 服务默认只监听 `127.0.0.1:8765` 并强制 Bearer 认证；`--allow-public-bind` 仅放开 Origin 校验，仍强制 token，公网暴露风险由使用者承担。
+- **唯一外发通道是可选的持仓变更通知**：配置 `scripts/config/notification.yaml` 的 Bark / 企业微信 / 钉钉后，推送内容会包含股票代码、数量、成本等持仓信息，经第三方服务外发；未配置通道则完全不外发（`--no-notify` 可显式跳过）。
+- API 返回值是数据汇总，不构成交易指令；本服务不连接券商、不代下单。
+
 ## 推送通知配置
 
 Web 服务在持仓 CRUD（加仓/减仓/清仓等）时会通过 `NotificationManager` 异步推送通知。

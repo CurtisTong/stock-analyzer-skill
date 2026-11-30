@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data import get_quote, get_finance
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from common import parallel_map, normalize_finance_code
 from typing import Any
 
@@ -212,11 +212,12 @@ def main():
 
     data = _load_sector_stocks()
     if not data:
-        print(
+        # §13.5 第 1 条：-j 失败必须是合法 JSON + exit 1（文本模式仍走 stderr）。
+        emit_error(
             "错误: sector_stocks.json 不存在，请先运行 python3 scripts/init_pool.py",
-            file=sys.stderr,
+            args.json_output,
+            code="no_data",
         )
-        sys.exit(1)
 
     if args.list:
         sectors = [k for k in data if k != "_meta"]
@@ -240,8 +241,11 @@ def main():
         code = query.lower() if query.lower().startswith(("sh", "sz")) else f"sh{query}"
         sectors = find_sector_by_code(code, data)
         if not sectors:
-            print(f"未找到 {code} 所属板块（未在预设股票池中）", file=sys.stderr)
-            sys.exit(1)
+            emit_error(
+                f"未找到 {code} 所属板块（未在预设股票池中）",
+                args.json_output,
+                code="no_data",
+            )
 
         # 收集所有板块标的去重，一次性拉取
         sector_codes = {name: get_sector_stocks(name, data) for name in sectors}
@@ -271,18 +275,18 @@ def main():
                 print_table(quotes, finance)
 
         if args.json_output:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            # §13.5 第 4 条：JSON 顶层统一带免责声明。
+            print(json.dumps(attach_disclaimer(_with_data_quality(result)), ensure_ascii=False, indent=2))
 
     else:
         # 按板块名查
         codes = get_sector_stocks(query, data)
         if not codes:
-            print(f"未找到板块: {query}", file=sys.stderr)
-            print(
-                f"可用板块: {', '.join(k for k in data if k != '_meta')}",
-                file=sys.stderr,
+            emit_error(
+                f"未找到板块: {query}（可用板块: {', '.join(k for k in data if k != '_meta')}）",
+                args.json_output,
+                code="no_data",
             )
-            sys.exit(1)
 
         quotes = fetch_sector_quotes(codes)
         finance = fetch_sector_finance(codes)
@@ -295,7 +299,7 @@ def main():
         }
 
         if args.json_output:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            print(json.dumps(attach_disclaimer(_with_data_quality(result)), ensure_ascii=False, indent=2))
         else:
             print(f"\n📊 板块: {query}（{len(codes)} 只标的）")
             print_table(quotes, finance)

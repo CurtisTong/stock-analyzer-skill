@@ -49,18 +49,29 @@ if __name__ == "__main__":
     import sys
     import json
     from common import normalize_quote_code
+    from common.cli_base import attach_disclaimer, emit_error
     from kline import fetch as fetch_kline
 
     if len(sys.argv) < 2:
         print("用法: python3 chan.py <code>")
         sys.exit(1)
 
+    _json_mode = "-j" in sys.argv or "--json" in sys.argv
     code = normalize_quote_code(sys.argv[1])
     try:
         records = fetch_kline(code, 240, 250)
         result = chan_full_analysis(records)
-        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     except Exception as e:
         log_silent_fallback("chan.module", e)
+        if _json_mode:
+            # -j 失败契约：合法 JSON + 非 0 退出（修复前只有 stderr 文本）。
+            emit_error(f"缠论分析失败 ({code}): {e}", True, code="compute_failed")
         print(f"❌ 缠论分析失败 ({code}): {e}", file=sys.stderr)
+        sys.exit(1)
+
+    # §13.5 第 4 条：缠论 JSON 顶层统一带免责声明（chan.py 只有 JSON 输出）。
+    print(json.dumps(attach_disclaimer(result), ensure_ascii=False, indent=2, default=str))
+    # §13.5 第 2 条：valid=false（K 线不足/笔序列不可靠）此前 exit 0，
+    # 调度/LLM 把"分析失败"当"分析成功"。失败必须显性化为非 0 退出码。
+    if result.get("error") or result.get("valid") is not True:
         sys.exit(1)
