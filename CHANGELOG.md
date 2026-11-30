@@ -66,11 +66,9 @@
 - **配置装饰项清理**（`config/rsi.py`/`rsi.yaml`）：移除无读取方的 `divergence.use_top_as_sell`、`volatility.disable_oversold_reversal_below`、`multi_period`、`extreme`、`quality.min_bars`，固定策略改为注释说明。
 - **防公式漂移**：新增 `tests/fixtures/rsi_golden.json`（§8.2）与 `tests/unit/test_rsi_fixes.py`（24 项回归），设计文档新增 §13.6 整改记录并修正 §12/§13.3 的矛盾表述，`methodology.md` 补 Wilder 口径与预热说明。
 
-### Fixed（2026-11-30 补充：提醒预热与证据基线）
 ### Added（2026-11-30 补充：RSI 评分门槛分项消融）
 - `scripts/rsi_gate_ablation.py`：把评分门槛拆为 low_vol/strong_env/downtrend/divergence/trend_pullback 五项，在 800 根快照上做 fixed-arm T+1 消融；hold5/hold10 均无单项满足“收益不降+回撤不劣化+相关>0.98”，故门槛维持 opt-in 默认关闭。
 - RSI 截面 IC（T+1 10 日，108 截面）平均 +0.0146、ICIR 0.1 → 明确不注册 screener 因子、不接入 factor_ic live overlay。
-
 - **`scripts/rsi_alert.py` 预热期噪音**：默认过滤确认日 < `warmup_warn_bars`（120）的 RSI 事件（这些事件质量标记必为 `warmup_insufficient`），新增 `--include-warmup` 保留历史；JSON 输出新增 `warmup/filtered_warmup` 字段。
 - **证据基线对齐**（`docs/design/rsi-scheme-design.md` §8.5/§13.6）：改用可复跑快照 `reports/rsi-bars-2026-11-30.json`（34 标的 ×800 根，sha256 `0d3218…e752`）重跑；底背离 @10 日 +9.5pp/q=0.121、趋势回调 @20 日 +8.6pp/q=0.161，主假设均未过 BH-FDR；评分门槛 fixed-arm 三组均劣化、相关 0.9646–0.9759 → 维持 opt-in 默认关闭。
 
@@ -108,6 +106,7 @@
 - **portfolio**: make health default output a one-screen summary
 - **technical**: 新增 RSI 事件提醒 CLI 与命令目录
 - **technical**: RSI 评分门槛经 T+1 回测默认开启
+- **technical**: RSI 评分门槛分项消融与 IC 决策
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
