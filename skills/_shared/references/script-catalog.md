@@ -41,7 +41,7 @@ done
 | `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -j、-v、--json、--days、--no-price |
 | `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | -j、--pull、--push、--auto、--status |
 | `python3 scripts/cb.py` | 可转债行情查询 | -j、--top、--json、--sources、--no-cache |
-| `python3 scripts/chan.py` | （无描述） | — |
+| `python3 scripts/chan.py` | 缠中说禅理论（缠论）实现（兼容层入口） | — |
 | `python3 scripts/chip.py` | 资金面分析 CLI 入口 | -j、--margin、--holders、--top-holders、--chip |
 | `python3 scripts/chip_dist.py` | 成本分布（筹码分布）分析——获利盘/套牢盘、平均成本、主密集区、上方抛压 | -j、--codes、--pool、--window、--bins |
 | `python3 scripts/classifier.py` | A 股个股类型分类器 | — |

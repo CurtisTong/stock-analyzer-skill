@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-11-30T01:44:39Z",
+    "generated_at": "2026-11-30T01:47:51Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 46,
     "version": "2",
@@ -714,7 +714,7 @@
     {
       "name": "chan",
       "path": "scripts/chan.py",
-      "description": "（无描述）",
+      "description": "缠中说禅理论（缠论）实现（兼容层入口）",
       "cli": false,
       "flags": [],
       "params": []
