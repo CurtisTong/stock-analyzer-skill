@@ -232,7 +232,8 @@ def compare(metric: str = "sharpe_ratio") -> Dict:
     }
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（抽出为函数，测试可直接断言参数契约）。"""
     parser = create_parser(description="策略表现校准")
     sub = parser.add_subparsers(dest="command")
 
@@ -240,10 +241,31 @@ def main():
     rec_cmd.add_argument("--days", type=int, default=60)
     rec_cmd.add_argument("--top", type=int, default=5)
     rec_cmd.add_argument("--codes", help="逗号分隔股票代码")
+    # `-j` 写在子命令后面也要能用（同 SUPPRESS 修法）；`record -j` 与 `-j record` 等价
+    rec_cmd.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
 
     rep_cmd = sub.add_parser("report", help="月度报告")
     rep_cmd.add_argument("--month", help="YYYY-MM 格式")
-    rep_cmd.add_argument("-j", "--json", action="store_true", dest="json_output")
+    # docs/code-review-2026-11-27.md §4.11 P1：子命令重复注册 -j 且默认 False，
+    # 会**覆盖**父解析器（create_parser）注册的全局 -j —— 实测
+    # `-j report` 输出文本、`report -j` 输出 JSON，同一脚本两种参数顺序两种输出。
+    # 修法与 calibration.py 一致：default=argparse.SUPPRESS，子命令没显式带 -j
+    # 时就不写 namespace，全局值得以保留。
+    rep_cmd.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
 
     cmp_cmd = sub.add_parser("compare", help="跨策略对比指标")
     cmp_cmd.add_argument(
@@ -257,8 +279,32 @@ def main():
         ],
         help="对比指标（默认夏普比率）",
     )
-    cmp_cmd.add_argument("-j", "--json", action="store_true", dest="json_output")
+    cmp_cmd.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
+    return parser
 
+
+def _fail(message: str, json_output: bool) -> None:
+    """失败出口：JSON 模式输出合法 JSON 后非 0 退出（review §4.11 P0-5 同类问题）。
+
+    此前 record 失败只 print 一行中文并 return（rc=0），`-j` 消费方既拿不到
+    JSON 也无法从退出码得知失败。
+    """
+    if json_output:
+        print(json.dumps({"error": message}, ensure_ascii=False, indent=2))
+    else:
+        print(f"❌ {message}")
+    sys.exit(1)
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.command == "record":
@@ -270,21 +316,22 @@ def main():
         try:
             record = record_all(days=args.days, top=args.top, codes=codes)
         except ValueError as e:
-            print(f"❌ {e}")
-            return
+            _fail(str(e), args.json_output)
         if "error" in record:
-            print(f"❌ {record['error']}")
-            return
-        print(f"✅ 已记录 {len(record['strategies'])} 策略到 {PERFORMANCE_FILE}")
-        for name, sdata in record["strategies"].items():
-            if "error" in sdata:
-                print(f"  {name}: ERROR {sdata['error']}")
-            else:
-                print(
-                    f"  {name:<18} 收益={sdata.get('total_return_pct')}% "
-                    f"夏普={sdata.get('sharpe_ratio')} "
-                    f"胜率={sdata.get('win_rate_pct')}%"
-                )
+            _fail(str(record["error"]), args.json_output)
+        if args.json_output:
+            print(json.dumps(record, ensure_ascii=False, indent=2))
+        else:
+            print(f"✅ 已记录 {len(record['strategies'])} 策略到 {PERFORMANCE_FILE}")
+            for name, sdata in record["strategies"].items():
+                if "error" in sdata:
+                    print(f"  {name}: ERROR {sdata['error']}")
+                else:
+                    print(
+                        f"  {name:<18} 收益={sdata.get('total_return_pct')}% "
+                        f"夏普={sdata.get('sharpe_ratio')} "
+                        f"胜率={sdata.get('win_rate_pct')}%"
+                    )
 
     elif args.command == "report":
         result = report(month=args.month)

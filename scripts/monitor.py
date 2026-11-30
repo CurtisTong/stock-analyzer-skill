@@ -7,6 +7,7 @@
   python3 scripts/monitor.py --sources    # 数据源状态（含健康度矩阵）
   python3 scripts/monitor.py --cleanup    # 清理过期缓存
   python3 scripts/monitor.py --json   # 输出结构化 JSON 日志
+  python3 scripts/monitor.py -j       # 同上（-j/--json/--log-json 等价）
 """
 
 import argparse
@@ -217,24 +218,37 @@ def run_health_check(log_json: bool = False) -> None:
         print("\n✅ 健康检查完成")
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（独立函数便于测试直接断言参数契约，不触发缓存清理）。
+
+    docs/code-review-2026-11-27.md §4.11 P2：本脚本同样被
+    skills/_shared/references/guardrails.md（`monitor.py --sources --json`）
+    直接调用，但此前只注册了 ``--json/--log-json``，``monitor.py -j`` →
+    argparse rc=2。这里补 ``-j`` 并保留 ``--json`` / ``--log-json`` 两个历史
+    写法（dest 仍是 log_json，语义不变：输出结构化 JSON 日志）。
+    """
+    parser = argparse.ArgumentParser(description="数据源健康检查和缓存监控")
+    parser.add_argument("--cache", action="store_true", help="显示缓存状态")
+    parser.add_argument("--sources", action="store_true", help="显示数据源状态（含健康度矩阵）")
+    parser.add_argument("--cleanup", action="store_true", help="清理过期缓存")
+    parser.add_argument(
+        "-j",
+        "--json",
+        "--log-json",
+        action="store_true",
+        dest="log_json",
+        help="输出结构化 JSON 日志（推荐 -j/--json，--log-json 已废弃）",
+    )
+    return parser
+
+
 def main() -> None:
     from common.cache import cleanup_tmp_files, cleanup_by_size
 
     cleanup_tmp_files()
     cleanup_by_size(max_size_mb=500)  # 启动时惰性清理超限缓存
 
-    parser = argparse.ArgumentParser(description="数据源健康检查和缓存监控")
-    parser.add_argument("--cache", action="store_true", help="显示缓存状态")
-    parser.add_argument("--sources", action="store_true", help="显示数据源状态（含健康度矩阵）")
-    parser.add_argument("--cleanup", action="store_true", help="清理过期缓存")
-    parser.add_argument(
-        "--json",
-        "--log-json",
-        action="store_true",
-        dest="log_json",
-        help="输出结构化 JSON 日志（推荐 --json，--log-json 已废弃）",
-    )
-    args = parser.parse_args()
+    args = build_parser().parse_args()
 
     if args.cache:
         cache_info = check_cache_status()
@@ -256,7 +270,12 @@ def main() -> None:
             print(format_sources_table(sources_info))
     elif args.cleanup:
         cleaned = cache_cleanup()
-        print(f"已清理 {cleaned} 个过期缓存文件")
+        # review §4.11：此前 -j 只覆盖真健康检查/cache/sources 三条分支，
+        # --cleanup 在 JSON 模式下仍打中文行（"接受却忽略"）。补齐 JSON 分支。
+        if args.log_json:
+            print(json.dumps({"cleaned_files": cleaned}, ensure_ascii=False, indent=2))
+        else:
+            print(f"已清理 {cleaned} 个过期缓存文件")
     else:
         run_health_check(log_json=args.log_json)
 

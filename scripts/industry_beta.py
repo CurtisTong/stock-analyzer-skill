@@ -49,7 +49,7 @@ SIZE_THRESHOLD_LARGE = 500.0  # > 500 亿 → 沪深 300
 SIZE_THRESHOLD_MID = 100.0  # > 100 亿 → 中证 500；否则中证 1000
 
 
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from common.exceptions.silent_fallback import log_silent_fallback
 
 
@@ -342,14 +342,14 @@ def main():
 
     result = compute_beta(args.stock_code, index_code=args.index, window=args.window)
     if not result:
-        print("计算失败")
-        return
+        emit_error("Beta 计算失败（K 线不足或基准指数不可用）", args.json_output, code="compute_failed")
 
     if args.json_output:
         import json
 
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
+        assert result is not None  # compute_beta 返回 Optional，上面已判空
         idx = result["index_code"]
         print(f"📊 {result['stock_code']} vs {idx} ({result['window']}日 OLS)")
         print(f"  Beta: {result['beta']}")
@@ -361,7 +361,7 @@ def main():
         print(f"  年化波动率: {result['volatility_pct']}%")
         print(f"  观测值: {result['n_observations']}")
         print(f"  解读: {result['interpretation']}")
-        dq = result.get("data_quality", {}).get("degraded_fields", [])
+        dq = (result.get("data_quality") or {}).get("degraded_fields", [])
         if dq:
             print(f"  ⚠️ 降级: {', '.join(dq)}")
 

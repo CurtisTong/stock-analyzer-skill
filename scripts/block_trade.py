@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import normalize_quote_code
-from common.cli_base import create_parser
+from common.cli_base import create_parser, emit_error
 from common.exceptions import NetworkError, RateLimitError, HTTPStatusError, ParseError
 
 
@@ -75,8 +75,11 @@ def main():
     result = fetch_block_trade(args.code, args.days)
     if result is None:
         label = args.code or "全市场"
-        print(f"近 {args.days} 日 {label} 无大宗交易记录")
-        return
+        emit_error(
+            f"近 {args.days} 日 {label} 无大宗交易记录",
+            args.json_output,
+            code="no_data",
+        )
 
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2))

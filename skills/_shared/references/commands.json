@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-11-29T23:27:05Z",
+    "generated_at": "2026-11-30T01:44:39Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 46,
     "version": "2",
@@ -489,18 +489,27 @@
       "description": "校准数据回填与管理 CLI（v2.4.3 引入）",
       "cli": true,
       "flags": [
+        "-j",
+        "--json",
         "--days",
         "--no-price",
         "-v",
         "--verbose",
         "--file",
-        "-j",
-        "--json",
         "--sources",
         "--no-cache",
         "--debug"
       ],
       "params": [
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
         {
           "flags": [
             "--days"
@@ -533,15 +542,6 @@
           ],
           "required": true,
           "help": "JSON 文件路径"
-        },
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "JSON 格式输出"
         },
         {
           "flags": [
@@ -1946,11 +1946,13 @@
       "description": "市场宽度分析脚本",
       "cli": true,
       "flags": [
+        "-j",
         "--json"
       ],
       "params": [
         {
           "flags": [
+            "-j",
             "--json"
           ],
           "required": false,
@@ -1968,6 +1970,7 @@
         "--cache",
         "--sources",
         "--cleanup",
+        "-j",
         "--json",
         "--log-json"
       ],
@@ -1998,12 +2001,13 @@
         },
         {
           "flags": [
+            "-j",
             "--json",
             "--log-json"
           ],
           "required": false,
           "action": "store_true",
-          "help": "输出结构化 JSON 日志（推荐 --json，--log-json 已废弃）"
+          "help": "输出结构化 JSON 日志（推荐 -j/--json，--log-json 已废弃）"
         }
       ]
     },
@@ -2176,7 +2180,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 格式输出"
+          "help": "JSON 输出（等价全局 -j）"
         },
         {
           "flags": [
@@ -3183,9 +3187,9 @@
       "cli": true,
       "flags": [
         "--date",
-        "--top",
         "-j",
         "--json",
+        "--top",
         "--sources",
         "--no-cache",
         "--debug"
@@ -3201,21 +3205,21 @@
         },
         {
           "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
+        {
+          "flags": [
             "--top"
           ],
           "required": false,
           "default": 10,
           "type": "int",
           "help": "板块热度展示条数（默认 10）"
-        },
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "JSON 输出"
         },
         {
           "flags": [
@@ -3464,9 +3468,9 @@
         "--days",
         "--top",
         "--codes",
-        "--month",
         "-j",
         "--json",
+        "--month",
         "--metric",
         "--sources",
         "--no-cache",
@@ -3498,18 +3502,19 @@
         },
         {
           "flags": [
-            "--month"
-          ],
-          "required": false,
-          "help": "YYYY-MM 格式"
-        },
-        {
-          "flags": [
             "-j",
             "--json"
           ],
           "required": false,
-          "action": "store_true"
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
+        {
+          "flags": [
+            "--month"
+          ],
+          "required": false,
+          "help": "YYYY-MM 格式"
         },
         {
           "flags": [

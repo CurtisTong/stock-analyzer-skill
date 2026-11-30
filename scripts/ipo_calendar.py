@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common.cli_base import create_parser
+from common.cli_base import create_parser, emit_error
 
 
 def fetch_ipo_calendar(code: str = "", days: int = 30) -> dict | None:
@@ -76,8 +76,7 @@ def main():
     result = fetch_ipo_calendar(code, args.days)
     if result is None:
         label = code or "近期"
-        print(f"{label} 无新股/新债日历事件")
-        return
+        emit_error(f"{label} 无新股/新债日历事件", args.json_output, code="no_data")
 
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2))

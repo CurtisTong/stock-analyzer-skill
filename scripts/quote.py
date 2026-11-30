@@ -25,7 +25,7 @@ from common import (
     err,
     DataError,
 )
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_quotes
 
 
@@ -78,19 +78,35 @@ def main():
 
     from common import data_quality as dq
 
+    def _envelope(records):
+        """行情信封：按行情缓存 TTL 判陈旧（盘中 90s / 盘后 900s）。
+
+        缓存命中路径不经过 DataFetcherManager，既没有降级链也没有胜出源，
+        只有行上的 fetch_time 能说明"这个价有多旧"——不判它就会把旧价渲染成 ok。
+        """
+        from data.config import get_quote_cache_ttl
+
+        return dq.envelope_rows(records, staleness_ttl=get_quote_cache_ttl())
+
+    # P0-5：无数据不再是「打印 (无数据) + exit 0」——JSON 模式给合法错误对象，
+    # 两种模式都以非 0 退出，下游才能区分"没取到"与"取到了空"。
+    if not all_records:
+        emit_error(
+            f"未获取到任何行情数据（{', '.join(codes[:5])}{'…' if len(codes) > 5 else ''}）",
+            args.json_output,
+            code="no_data",
+        )
+
     if args.json_output:
         if args.json_envelope:
-            print(json.dumps(dq.envelope_rows(all_records), ensure_ascii=False, indent=2))
+            print(json.dumps(_envelope(all_records), ensure_ascii=False, indent=2))
         else:
             print(json.dumps(all_records, ensure_ascii=False, indent=2))
         return
 
     # P0-4b：数据完整性首行固定在任何标题与结论之前
-    print(dq.render_header(dq.envelope_rows(all_records)["data_quality"]))
+    print(dq.render_header(_envelope(all_records)["data_quality"]))
 
-    if not all_records:
-        print("(无数据)")
-        return
     print(f"{'代码':<10} {'名称':<10} {'现价':>8} {'涨跌%':>7} {'PE':>7} {'换手%':>6} {'市值亿':>8}")
     print("-" * 60)
     for r in all_records:

@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common.cli_base import create_parser
+from common.cli_base import create_parser, emit_error
 
 
 def fetch_cb(code: str = "", top: int = 30) -> dict | None:
@@ -52,8 +52,11 @@ def main():
 
     result = fetch_cb(args.code.strip(), args.top)
     if result is None:
-        print("可转债数据不可用（接口异常或无活跃转债）")
-        return
+        emit_error(
+            "可转债数据不可用（接口异常或无活跃转债）",
+            args.json_output,
+            code="no_data",
+        )
 
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2))

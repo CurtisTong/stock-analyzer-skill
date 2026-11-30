@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import json
 import argparse
 from common import normalize_quote_code, err, DataError
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_kline
 
 
@@ -143,6 +143,11 @@ def main():
     # --no-cache 曾经是空开关（只在 cli_base 声明、无人消费），这里真正接上
     records = fetch(symbol, args.scale, args.datalen, use_cache=not args.no_cache)
     from common import data_quality as dq
+
+    # P0-5：K 线为空时不再输出 [] 并 exit 0（历史上"代码写错/退市"与
+    # "当日无数据"在退出码上无法区分）。JSON 模式给 {error,...}，退出码 1。
+    if not records:
+        emit_error(f"未获取到 {symbol} 的 K 线数据", args.json_output, code="no_data")
 
     if args.json_output:
         if args.json_envelope:

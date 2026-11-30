@@ -38,7 +38,7 @@ done
 | `python3 scripts/backtest.py` | 多因子选股策略回测（thin wrapper） | -v、-h、-j、--version、--help |
 | `python3 scripts/block_trade.py` | 大宗交易查询 | -j、--days、--json、--sources、--no-cache |
 | `python3 scripts/calibration.py` | 专家校准数据管理 CLI | -j、--stock、--direction、--scores、--composite |
-| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -v、-j、--days、--no-price、--verbose |
+| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -j、-v、--json、--days、--no-price |
 | `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | -j、--pull、--push、--auto、--status |
 | `python3 scripts/cb.py` | 可转债行情查询 | -j、--top、--json、--sources、--no-cache |
 | `python3 scripts/chan.py` | （无描述） | — |
@@ -58,8 +58,8 @@ done
 | `python3 scripts/limit_up.py` | 涨停池与涨停原因归因查询 | -j、--date、--json、--sources、--no-cache |
 | `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | -j、--json、--sources、--no-cache、--debug |
 | `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | -j、--no-sector、--no-portfolio、--no-rotation、--no-northbound |
-| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | --json |
-| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | --cache、--sources、--cleanup、--json、--log-json |
+| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | -j、--json |
+| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | -j、--cache、--sources、--cleanup、--json |
 | `python3 scripts/multi_stock_backtest.py` | 外样本多股票回测 + 基准对比（PR-G：解决 71.4% CLAIM 单股过拟合问题） | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
@@ -74,11 +74,11 @@ done
 | `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | -j、--no-index、--json、--sources、--no-cache |
 | `python3 scripts/sector_momentum.py` | 板块动量工具（v1.21.0 ）：基于行业 ETF 动量判断板块退潮 | — |
 | `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | -j、--source、--top、--sector、--json |
-| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | -j、--date、--top、--json、--sources |
+| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | -j、--date、--json、--top、--sources |
 | `python3 scripts/snapshots.py` | 选股快照系统（review#16） | -j、--strategy、--limit、--json、--sources |
 | `python3 scripts/source_scores.py` | 数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序） | --domain、--json、--details、--min-grade |
 | `python3 scripts/stock.py` | 个股五层分析（v1.3.2 接入 business/StockAnalysisService） | -j、--no-finance、--no-technical、--no-chan、--with-backtest |
-| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--month |
+| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--json |
 | `python3 scripts/technical.py` | 兼容入口：import technical 包后转发 CLI | -s、-q、-j、--scale、--quick |
 <!-- END GENERATED -->
 

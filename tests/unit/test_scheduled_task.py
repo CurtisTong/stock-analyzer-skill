@@ -48,14 +48,22 @@ def test_holiday_is_not_trading_day():
     assert is_trading_day(date(2026, 10, 1)) is False  # 国庆
 
 
-def test_is_trading_day_is_not_is_trading_hours():
-    """回归：盘前盘后时刻 is_trading_hours() 为 False，is_trading_day() 必须为 True。"""
+def test_is_trading_day_is_not_is_trading_hours(freeze_time):
+    """回归：盘前盘后时刻 is_trading_hours() 为 False，is_trading_day() 必须为 True。
+
+    review P2（2026-11-27）：原用例直接断言「此刻不是交易时段」，在 A 股盘中
+    （09:30-11:30 / 13:00-15:00）运行必然失败——CI runner 是 UTC，北京时间盘中
+    正好落在国内开发者的主要提交时段，导致三腿矩阵间歇性全红。这里显式冻结到
+    盘前 09:00，断言才有确定含义。
+    """
     from data.config import is_trading_hours
 
     day = date(2026, 11, 20)
     assert is_trading_day(day) is True
-    # is_trading_hours() 按「此刻」判，夜里必然 False——这正是不能拿它当前置的原因
+    freeze_time("2026-11-20 09:00:00")  # 盘前：交易日但不是交易时段
     assert is_trading_hours() is False
+    freeze_time("2026-11-20 10:00:00")  # 盘中：同一函数必须为 True（反证前提）
+    assert is_trading_hours() is True
 
 
 # ---------- 幂等键与状态 ----------
@@ -105,9 +113,7 @@ def test_lock_released_after_use(tmp_path: Path):
 
 def test_decide_skips_on_non_trading_day():
     task = _task()
-    assert st.decide(task, _at("2026-11-21", 15, 10), {}, trading=False) == (
-        "skip_not_trading_day"
-    )
+    assert st.decide(task, _at("2026-11-21", 15, 10), {}, trading=False) == ("skip_not_trading_day")
 
 
 def test_decide_skips_before_slot():
@@ -161,9 +167,7 @@ def test_dry_run_does_not_mark_done(tmp_path: Path):
 def test_data_not_ready_does_not_mark_done(tmp_path: Path, monkeypatch):
     task = _task(require_data_date=True, canaries=("sh601857",))
     now = _at("2026-11-20", 18, 0)
-    monkeypatch.setattr(
-        st, "probe_data_date", lambda codes: {c: "2026-11-19" for c in codes}
-    )
+    monkeypatch.setattr(st, "probe_data_date", lambda codes: {c: "2026-11-19" for c in codes})
 
     assert st.run_task(task, now, tmp_path) == st.EXIT_DATA_NOT_READY
     state = st.read_state(tmp_path, st.task_key(now.date(), task))
@@ -178,9 +182,7 @@ def test_data_ready_runs_command(tmp_path: Path, monkeypatch):
         command=("true",),
     )
     now = _at("2026-11-20", 18, 0)
-    monkeypatch.setattr(
-        st, "probe_data_date", lambda codes: {c: "2026-11-20" for c in codes}
-    )
+    monkeypatch.setattr(st, "probe_data_date", lambda codes: {c: "2026-11-20" for c in codes})
 
     assert st.run_task(task, now, tmp_path) == st.EXIT_OK
     assert st.is_done(st.read_state(tmp_path, st.task_key(now.date(), task)))
@@ -302,15 +304,30 @@ def test_kline_no_cache_flag_reaches_fetch(monkeypatch):
 
     def _fake_fetch(symbol, scale, datalen, use_cache=True):
         seen["use_cache"] = use_cache
-        return []
+        # P0-5（2026-11-27）：空结果现在以 exit 1 + JSON 错误对象表达失败，
+        # 本用例只验证 --no-cache 是否传到 fetch，故返回一条正常记录走成功路径。
+        return [{"day": "2026-11-28", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1}]
 
     monkeypatch.setattr(kline, "fetch", _fake_fetch)
-    monkeypatch.setattr(
-        "sys.argv", ["kline.py", "sh601857", "--no-cache", "-j"]
-    )
+    monkeypatch.setattr("sys.argv", ["kline.py", "sh601857", "--no-cache", "-j"])
     kline.main()
 
     assert seen["use_cache"] is False
+
+
+def test_kline_empty_result_exits_nonzero_with_json(monkeypatch, capsys):
+    """P0-5：K 线为空必须给非 0 退出码 + 合法 JSON，不能 [] + exit 0。"""
+    import json as _json
+
+    import kline
+
+    monkeypatch.setattr(kline, "fetch", lambda symbol, scale, datalen, use_cache=True: [])
+    monkeypatch.setattr("sys.argv", ["kline.py", "sh999999", "-j"])
+    with pytest.raises(SystemExit) as exc:
+        kline.main()
+    assert exc.value.code == 1
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["error_code"] == "no_data"
 
 
 # ---------- 首版槽位：08:45 盘前 ----------
@@ -323,7 +340,7 @@ def test_premarket_slot_is_registered():
     task = st.TASKS[0]
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
-    assert Path(task.command[0]).is_absolute() or Path("/usr/bin") , "解释器应为绝对路径或 PATH 可解析"
+    assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
     assert task.backfill_at is None, "盘前探针不做次日兜底"
     assert task.name.endswith("_probe"), "内容权在 DSH，runner 侧只能是探针"
 
@@ -334,3 +351,124 @@ def test_premarket_runs_on_trading_day_after_slot(tmp_path: Path):
     assert st.decide(task, now, {}, trading=True) == "run"
     # 08:44 未到点
     assert st.decide(task, _at("2026-11-20", 8, 44), {}, trading=True) == "skip_not_due"
+
+
+# ---------- stale running：进程被杀后不能永久 skip（review 2026-11-27 §4.10）----------
+
+
+def test_stale_running_threshold_is_documented_constant():
+    """阈值必须是模块常量，便于测试与运维调整；默认 2 小时。"""
+    assert st.STALE_RUNNING_THRESHOLD.total_seconds() == 2 * 60 * 60
+
+
+def test_fresh_running_is_still_skipped():
+    task = _task()
+    now = _at("2026-11-20", 18, 0)
+    fresh = {"status": "running", "started_at": "2026-11-20T17:00:00"}
+    assert st.decide(task, now, fresh, trading=True) == "skip_running"
+
+
+def test_stale_running_is_detected_and_alerted():
+    task = _task()
+    now = _at("2026-11-20", 18, 0)
+    stale = {"status": "running", "started_at": "2026-11-20T15:00:00"}
+    assert st.decide(task, now, stale, trading=True) == "alert_stale_running"
+    assert st.is_stale_running(stale, now) is True
+
+
+def test_legacy_running_state_without_started_at_does_not_crash():
+    """向后兼容：旧状态文件缺 started_at 不能崩；有 mtime 兜底时仍能判卡死。"""
+    task = _task()
+    now = _at("2026-11-20", 18, 0)
+    legacy = {"status": "running"}
+    assert st.decide(task, now, legacy, trading=True) == "skip_running"
+    assert st.decide(task, now, legacy, trading=True, mtime=_at("2026-11-20", 10, 0)) == "alert_stale_running"
+    # 非法时间字符串同样不能抛异常
+    assert st.decide(task, now, {"status": "running", "started_at": "not-a-time"}, trading=True) == "skip_running"
+
+
+def test_tick_reruns_stale_running_and_records_evidence(tmp_path: Path, capsys):
+    task = _task(command=("true",))
+    now = _at("2026-11-20", 18, 0)
+    key = st.task_key(now.date(), task)
+    st.write_state(
+        tmp_path,
+        key,
+        {
+            "task": "demo",
+            "slot": "15:05",
+            "date": "2026-11-20",
+            "status": "running",
+            "started_at": "2026-11-20T15:05:00",
+        },
+    )
+
+    assert st.tick(now, (task,), tmp_path) == st.EXIT_OK
+    out = capsys.readouterr().out
+    assert "ALERT" in out, "卡死的 running 必须告警，不能静默 skip"
+    state = st.read_state(tmp_path, key)
+    assert st.is_done(state) is True, "重跑成功应恢复为 ok"
+    assert state["stale_from"] == "2026-11-20T15:05:00", "应留下被 stale 判定重启的审计证据"
+
+
+def test_tick_skips_fresh_running_without_alert(tmp_path: Path, capsys):
+    task = _task(command=("true",))
+    now = _at("2026-11-20", 16, 0)
+    key = st.task_key(now.date(), task)
+    st.write_state(
+        tmp_path,
+        key,
+        {
+            "task": "demo",
+            "slot": "15:05",
+            "date": "2026-11-20",
+            "status": "running",
+            "started_at": "2026-11-20T15:05:00",
+        },
+    )
+
+    assert st.tick(now, (task,), tmp_path) == st.EXIT_OK
+    out = capsys.readouterr().out
+    assert "正在运行" in out
+    assert "ALERT" not in out
+    assert st.read_state(tmp_path, key)["status"] == "running"
+
+
+# ---------- data_not_ready 到 deadline：必须告警并停止重试 ----------
+
+
+def test_data_not_ready_before_deadline_still_retries():
+    task = _task()
+    state = {"status": "data_not_ready", "started_at": "2026-11-20T15:06:00"}
+    assert st.decide(task, _at("2026-11-20", 18, 55), state, trading=True) == "run"
+
+
+def test_data_not_ready_past_deadline_alerts_then_stops(tmp_path: Path, capsys):
+    task = _task(require_data_date=True, canaries=("sh601857",))
+    key = st.task_key(date(2026, 11, 20), task)
+    st.write_state(
+        tmp_path,
+        key,
+        {
+            "task": "demo",
+            "slot": "15:05",
+            "date": "2026-11-20",
+            "status": "data_not_ready",
+            "started_at": "2026-11-20T18:00:00",
+        },
+    )
+
+    late = _at("2026-11-20", 19, 5)
+    assert st.decide(task, late, st.read_state(tmp_path, key), trading=True) == "alert_data_not_ready"
+
+    # 第一次到点：告警 + 落 deadline_missed（非 EXIT_OK，失败信号可见）
+    assert st.tick(late, (task,), tmp_path) == st.EXIT_DATA_NOT_READY
+    assert "ALERT" in capsys.readouterr().out
+    assert st.read_state(tmp_path, key)["status"] == "deadline_missed"
+
+    # 后续心跳：停止重试、不再重复告警
+    assert st.tick(_at("2026-11-20", 19, 10), (task,), tmp_path) == st.EXIT_OK
+    out = capsys.readouterr().out
+    assert "ALERT" not in out
+    assert "停止重试" in out
+    assert st.read_state(tmp_path, key)["status"] == "deadline_missed"

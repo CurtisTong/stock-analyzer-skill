@@ -5,9 +5,18 @@
   python3 scripts/perf_bench.py screener --codes sh600519,sh600989 --rounds 3
   python3 scripts/perf_bench.py backtest --codes sh600519,sh600989 --rounds 3
   python3 scripts/perf_bench.py all
+  python3 scripts/perf_bench.py all -j     # 结构化 JSON（等价 -j all）
+
+JSON 契约（review-2026-11-27 §4.11 P1）：本脚本通过 create_parser 继承了全局
+`-j/--json`，但此前 0 处 `if args.json_output`——`-j` 被**接受却忽略**。
+现在输出 {command, codes, rounds, results:{screener|backtest:{...}}}，
+且 JSON 模式把 screener/backtest 的进度打印重定向到 stderr（同 screener
+的"进度降级"写法），保证 stdout 只有合法 JSON。
 """
 
 import argparse
+import contextlib
+import json
 import statistics
 import sys
 import time
@@ -81,40 +90,60 @@ def bench_backtest(codes: List[str], rounds: int) -> dict:
     }
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（抽出为函数，测试可直接断言参数契约）。"""
     parser = create_parser(description="性能压测")
     sub = parser.add_subparsers(dest="command")
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--codes", default="sh600519,sh600989,sh600000,sh600036,sh601318")
     common.add_argument("--rounds", type=int, default=3)
+    # 子命令侧 `-j`（default=SUPPRESS 不覆盖父解析器的全局 -j）：
+    # `perf_bench.py all -j` 与 `-j all` 两种顺序等价。
+    common.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
 
     sub.add_parser("all", parents=[common], help="跑所有压测")
     sub.add_parser("screener", parents=[common], help="压测 screener")
     sub.add_parser("backtest", parents=[common], help="压测 backtest")
     sub.add_parser("save", parents=[common], help="压测并保存到 JSON")
+    return parser
 
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     codes = _parse_codes(args.codes)
+    json_output = bool(getattr(args, "json_output", False))
 
     if not args.command:
         parser.print_help()
         return
 
+    # JSON 模式下把被压测模块（screener / backtest）的进度行降级到 stderr，
+    # 否则 stdout 会被进度污染、不是合法 JSON（review §4.11 的 DIRTY 清单）。
+    redirect = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
     results = []
-    if args.command in ("screener", "all", "save"):
-        results.append(("screener", bench_screener(codes, args.rounds)))
-    if args.command in ("backtest", "all", "save"):
-        results.append(("backtest", bench_backtest(codes, args.rounds)))
+    with redirect:
+        if args.command in ("screener", "all", "save"):
+            results.append(("screener", bench_screener(codes, args.rounds)))
+        if args.command in ("backtest", "all", "save"):
+            results.append(("backtest", bench_backtest(codes, args.rounds)))
 
-    for name, r in results:
-        print(f"\n[{name}]")
-        if "error" in r:
-            print(f"  ERROR: {r['error']}")
-        else:
-            for k, v in r.items():
-                print(f"  {k}: {v}")
+    payload = {
+        "command": args.command,
+        "codes": codes,
+        "rounds": args.rounds,
+        "results": dict(results),
+    }
 
+    saved_to = None
     if args.command == "save":
         from common import DATA_DIR, atomic_write_json
         from common.version import __version__
@@ -130,7 +159,23 @@ def main():
             "results": dict(results),
         }
         atomic_write_json(out_path, record)
-        print(f"\n✅ 基准已保存到 {out_path}")
+        saved_to = str(out_path)
+        payload["saved_to"] = saved_to
+
+    if json_output:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    for name, r in results:
+        print(f"\n[{name}]")
+        if "error" in r:
+            print(f"  ERROR: {r['error']}")
+        else:
+            for k, v in r.items():
+                print(f"  {k}: {v}")
+
+    if saved_to:
+        print(f"\n✅ 基准已保存到 {saved_to}")
 
 
 if __name__ == "__main__":

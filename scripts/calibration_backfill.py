@@ -15,6 +15,10 @@
   # 从 JSON 文件导入历史预测记录
   python3 scripts/calibration_backfill.py import --file predictions.json
 
+  # 结构化输出（review-2026-11-27 §4.11：此前 -j 被继承却从不输出 JSON）
+  python3 scripts/calibration_backfill.py status -j
+  python3 scripts/calibration_backfill.py verify --days 30 -j
+
   # 导入文件格式（每条记录）:
   # [{"stock": "sh600989", "date": "2026-06-01", "direction": "看多",
   #   "composite_score": 65.0,
@@ -44,6 +48,28 @@ def cmd_status(args):
     """查看预测状态与专家准确率。"""
     pending = get_pending_predictions()
     cal = get_calibration()
+    json_output = bool(getattr(args, "json_output", False))
+
+    # 结构化结果（字段覆盖文本输出的全部关键信息：待验证条数/明细 + 各专家准确率）
+    experts = {}
+    for name, rec in sorted(cal.items()):
+        events = rec.get("events", 0)
+        correct = rec.get("correct", 0)
+        experts[name] = {
+            "events": events,
+            "correct": correct,
+            "accuracy_pct": round(correct / events * 100, 2) if events > 0 else None,
+            "last_updated": rec.get("last_updated", "-") or "-",
+        }
+    result = {
+        "command": "status",
+        "pending_count": len(pending),
+        "pending": pending,
+        "experts": experts,
+    }
+
+    if json_output:
+        return result
 
     print("=" * 60)
     print("校准数据状态")
@@ -63,12 +89,26 @@ def cmd_status(args):
         rate = f"{correct / events * 100:.0f}%" if events > 0 else "N/A"
         updated = rec.get("last_updated", "-") or "-"
         print(f"  {name:<25} {events:>6} {correct:>6} {rate:>8} {updated:<12}")
+    return result
 
 
 def cmd_verify(args):
     """批量验证到期预测。"""
+    json_output = bool(getattr(args, "json_output", False))
     price_fn = None if args.no_price else get_kline_return
     result = verify_predictions(days=args.days, get_price_fn=price_fn, mark_only=args.no_price)
+
+    payload = {
+        "command": "verify",
+        "verified": result["verified"],
+        "updated_experts": result["updated_experts"],
+        "skipped": result.get("skipped", 0),
+        # 详情在 JSON 模式一律带上（机器读比 --verbose 更可靠）
+        "details": result.get("details") or [],
+    }
+    if json_output:
+        return payload
+
     print(f"验证完成: {result['verified']} 条记录")
     print(f"更新专家校准: {result['updated_experts']} 位")
     if result.get("skipped"):
@@ -83,28 +123,43 @@ def cmd_verify(args):
             status = "✓" if d.get("correct") else ("✗" if d.get("correct") is False else "?")
             ret = f"{d['actual_return']:+.1f}%" if d["actual_return"] is not None else "N/A"
             print(f"  {status} {d['stock']} ({d['direction']}) -> {ret}")
+    return payload
+
+
+def _fail(message: str, json_output: bool) -> None:
+    """失败出口：JSON 模式在 stdout 输出合法 JSON，非 0 退出。
+
+    review-2026-11-27 §4.11：本脚本继承了全局 `-j` 却从不输出 JSON，
+    失败分支还只把中文打到 stderr 且 rc=1 —— 机器消费方既拿不到结构也拿不到
+    错误码字段。这里统一成"JSON 模式 stdout 只有合法 JSON"的契约。
+    """
+    if json_output:
+        print(json.dumps({"error": message}, ensure_ascii=False, indent=2))
+    else:
+        print(f"错误: {message}", file=sys.stderr)
+    sys.exit(1)
 
 
 def cmd_import(args):
     """从 JSON 文件导入历史预测记录。"""
+    json_output = bool(getattr(args, "json_output", False))
     file_path = Path(args.file)
     if not file_path.exists():
-        print(f"错误: 文件不存在: {file_path}", file=sys.stderr)
-        sys.exit(1)
+        _fail(f"文件不存在: {file_path}", json_output)
 
     try:
         with open(file_path, encoding="utf-8") as f:
             records = json.load(f)
     except json.JSONDecodeError as e:
-        print(f"错误: JSON 解析失败: {e}", file=sys.stderr)
-        sys.exit(1)
+        _fail(f"JSON 解析失败: {e}", json_output)
 
     if not isinstance(records, list):
-        print("错误: 文件内容应为 JSON 数组", file=sys.stderr)
-        sys.exit(1)
+        _fail("文件内容应为 JSON 数组", json_output)
 
     imported = 0
     skipped = 0
+    imported_records: list[dict] = []
+    errors: list[dict] = []
     for rec in records:
         stock = rec.get("stock")
         direction = rec.get("direction", "中性")
@@ -114,6 +169,7 @@ def cmd_import(args):
 
         if not stock or not scores:
             skipped += 1
+            errors.append({"stock": stock, "error": "缺少 stock 或 expert_scores"})
             continue
 
         try:
@@ -125,32 +181,69 @@ def cmd_import(args):
                 timestamp=date,
             )
             imported += 1
-            print(f"  ✓ {pred_id} ({stock} -> {direction})")
+            imported_records.append({"id": pred_id, "stock": stock, "direction": direction})
+            if not json_output:
+                print(f"  ✓ {pred_id} ({stock} -> {direction})")
         except Exception as e:
             log_silent_fallback("calibration_backfill.cmd_import", e)
             print(f"  ✗ {stock}: {e}", file=sys.stderr)
+            errors.append({"stock": stock, "error": str(e)})
             skipped += 1
 
-    print(f"\n导入完成: {imported} 条记录, 跳过 {skipped} 条")
+    if not json_output:
+        print(f"\n导入完成: {imported} 条记录, 跳过 {skipped} 条")
+
+    return {
+        "command": "import",
+        "imported": imported,
+        "skipped": skipped,
+        "records": imported_records,
+        "errors": errors,
+    }
 
 
-def main():
+def _add_json_flag(sub_parser) -> None:
+    """给子命令补 `-j/--json`（default=SUPPRESS 不覆盖全局值）。
+
+    review-2026-11-27 §4.11：`-j` 只能在子命令**前面**写，写后面会
+    "unrecognized arguments" rc=2。default=SUPPRESS 的写法（同 calibration.py）
+    让两种顺序等价：子命令没显式带 -j 时不写 namespace，全局 -j 继续生效。
+    """
+    sub_parser.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（抽出为函数，测试可直接断言参数契约）。"""
     parser = create_parser(description="校准数据回填与管理")
     sub = parser.add_subparsers(dest="command", help="子命令")
 
     # status
-    sub.add_parser("status", help="查看预测状态与专家准确率")
+    p_status = sub.add_parser("status", help="查看预测状态与专家准确率")
+    _add_json_flag(p_status)
 
     # verify
     p_verify = sub.add_parser("verify", help="批量验证到期预测")
     p_verify.add_argument("--days", type=int, default=30, help="验证窗口天数 (默认30)")
     p_verify.add_argument("--no-price", action="store_true", help="仅标记到期不获取价格")
     p_verify.add_argument("-v", "--verbose", action="store_true", help="输出详情")
+    _add_json_flag(p_verify)
 
     # import
     p_import = sub.add_parser("import", help="从 JSON 文件导入历史预测")
     p_import.add_argument("--file", required=True, help="JSON 文件路径")
+    _add_json_flag(p_import)
+    return parser
 
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -161,7 +254,10 @@ def main():
         "verify": cmd_verify,
         "import": cmd_import,
     }
-    cmds[args.command](args)
+    result = cmds[args.command](args)
+    # review §4.11：`-j` 此前被接受却忽略；现在统一在出口输出结构化结果
+    if getattr(args, "json_output", False) and result is not None:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

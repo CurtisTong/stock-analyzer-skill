@@ -17,6 +17,7 @@
 """
 
 import argparse
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -148,3 +149,34 @@ def print_sources_table(domains: dict) -> None:
             status = "✅" if f.is_available() else "❌"
             print(f"  {f.name:<23} {f.priority:>6} {status:<8}")
         print()
+
+
+# 退出码约定（P0-5，2026-11-27 审查）：
+#   0 = 成功且有数据；1 = 业务失败/无数据；2 = 参数错误（argparse 默认）；
+#   130 = 用户中断。此前多个脚本用「打印中文提示 + return」表达失败，退出码恒 0，
+#   调度/CI/LLM 无法区分「没数据」与「跑完了」。
+EXIT_OK = 0
+EXIT_NO_DATA = 1
+EXIT_USAGE = 2
+
+
+def emit_error(message: str, json_output: bool, *, code: str = "no_data", exit_code: int = EXIT_NO_DATA):
+    """统一的失败出口：JSON 模式输出合法 JSON，文本模式写 stderr，并以非 0 退出。
+
+    为什么必须统一：`--json` 的消费方（SKILL / LLM / 脚本）会直接
+    `json.loads(stdout)`；任何把中文提示打到 stdout 的失败路径都会让它抛异常，
+    而 exit 0 又会让"失败了"看起来像"成功了"。两者叠加等于契约失效。
+
+    Args:
+        message: 面向人的中文提示（写 stderr；JSON 模式同时进 error 字段）
+        json_output: 是否为 JSON 模式
+        code: 机器可读的错误码（no_data / unsupported / compute_failed 等）
+        exit_code: 退出码，默认 1
+    """
+    if json_output:
+        print(
+            json.dumps({"error": message, "error_code": code}, ensure_ascii=False, indent=2),
+            file=sys.stdout,
+        )
+    print(message, file=sys.stderr)
+    sys.exit(exit_code)
