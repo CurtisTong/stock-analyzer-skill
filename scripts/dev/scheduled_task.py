@@ -70,6 +70,14 @@ EXIT_FAILED = 3
 # 数据 stale 比例阈值（screener 层用；runner 层只做 canary）
 STALE_RATIO_THRESHOLD = 0.20
 
+# running 状态的最长可信时长（review 2026-11-27 §4.10）。
+# 为什么需要：run_task 在真正执行命令**之前**就把 status="running" 落盘，而 decide
+# 见到 running 直接 skip_running —— 进程被 kill -9 / 机器重启 / launchd 强杀后，
+# 状态文件会永远停在 running，当日槽位从此永远 skip 且 tick 返回 EXIT_OK，**没有
+# 任何失败信号**。超过该阈值即视为「旧进程已死」，按失败处理：告警 + 允许重跑。
+# 取 2 小时远大于现有槽位（08:45 盘前探针为秒级）的正常耗时，不会把长任务误判。
+STALE_RUNNING_THRESHOLD = timedelta(hours=2)
+
 
 @dataclass(frozen=True)
 class Task:
@@ -165,6 +173,57 @@ def is_done(state: dict) -> bool:
     return state.get("status") == "ok"
 
 
+def parse_state_time(value: object) -> datetime | None:
+    """解析状态文件里的 ISO 时间；缺失/类型错/格式错一律返回 None。
+
+    向后兼容：旧状态文件没有 `started_at`、或被手工改成非法字符串时，绝不能抛
+    异常把整轮心跳打断（review 2026-11-27 §4.10 要求「旧状态文件缺 started_at
+    时不能崩」）。
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def state_mtime(state_dir: Path, key: str) -> datetime | None:
+    """状态文件最后写入时间（旧状态文件缺 started_at 时的兜底年龄依据）。"""
+    try:
+        return datetime.fromtimestamp(state_path(state_dir, key).stat().st_mtime)
+    except OSError:
+        return None
+
+
+def running_started_at(state: dict, mtime: datetime | None = None) -> datetime | None:
+    """running 的起点：优先 started_at，旧状态文件没有则退回状态文件 mtime。"""
+    started = parse_state_time(state.get("started_at"))
+    if started is not None:
+        return started
+    return mtime
+
+
+def is_stale_running(
+    state: dict,
+    now: datetime,
+    mtime: datetime | None = None,
+    threshold: timedelta | None = None,
+) -> bool:
+    """running 是否已超过可信时长（视为进程已死）。
+
+    无法判定年龄（既无 started_at 也无 mtime）时返回 False：保持原有
+    `skip_running` 语义，宁可少重启一次，也不因信息缺失误判并发跑两份。
+    """
+    if state.get("status") != "running":
+        return False
+    started = running_started_at(state, mtime)
+    if started is None:
+        return False
+    limit = STALE_RUNNING_THRESHOLD if threshold is None else threshold
+    return now - started > limit
+
+
 # ---------- 单实例锁 ----------
 
 
@@ -206,7 +265,7 @@ def probe_data_date(codes: tuple[str, ...]) -> dict[str, str]:
             log_silent_fallback("dev.scheduled_task.probe_data_date", exc)
             result[code] = ""
             continue
-        result[code] = (bars[-1].to_dict().get("day", "") if bars else "")
+        result[code] = bars[-1].to_dict().get("day", "") if bars else ""
     return result
 
 
@@ -222,19 +281,44 @@ def data_ready(codes: tuple[str, ...], target: date) -> tuple[bool, dict[str, st
 # ---------- 判定与执行 ----------
 
 
-def decide(task: Task, now: datetime, state: dict, trading: bool) -> str:
-    """返回该槽位在这一刻应当做什么：skip_* / run / alert。"""
+def decide(
+    task: Task,
+    now: datetime,
+    state: dict,
+    trading: bool,
+    *,
+    mtime: datetime | None = None,
+) -> str:
+    """返回该槽位在这一刻应当做什么：skip_* / run / alert_*。
+
+    `mtime` 是状态文件的修改时间，仅在旧状态文件缺 `started_at` 时作为年龄兜底
+    （向后兼容，见 `running_started_at`）。
+    """
     if is_done(state):
         return "skip_done"
     if not trading:
         return "skip_not_trading_day"
     if now.time() < parse_hhmm(task.at):
         return "skip_not_due"
-    if state.get("status") == "running":
+    status = state.get("status")
+    if status == "running":
+        if is_stale_running(state, now, mtime):
+            # review 2026-11-27 §4.10：进程被杀后状态永远停在 running，
+            # 旧逻辑在这里直接 skip_running → 当日永远跳过且无任何告警。
+            return "alert_stale_running"
         return "skip_running"
-    if now.time() >= parse_hhmm(task.deadline) and not state.get("started_at"):
-        # 「仍未开始跑」才告警；已开跑但没结束是正常的长任务
-        return "alert_not_started"
+    if status == "deadline_missed":
+        # 已过 deadline 且已告警过一次：停止重试，不再每 5 分钟刷屏
+        return "skip_deadline_missed"
+    if now.time() >= parse_hhmm(task.deadline):
+        if not state.get("started_at"):
+            # 「仍未开始跑」才告警；已开跑但没结束是正常的长任务
+            return "alert_not_started"
+        if status == "data_not_ready":
+            # 反向漏洞（review 2026-11-27 §4.10）：已 started 但数据一直没就绪，
+            # 原来既命不中 alert_not_started（started_at 非空），又每 5 分钟
+            # 无限重试、永远返回 EXIT_OK。到 deadline 必须告警并停止重试。
+            return "alert_data_not_ready"
     return "run"
 
 
@@ -254,8 +338,14 @@ def run_task(
     dry_run: bool = False,
     push: bool = False,
     target_date: date | None = None,
+    restart_stale: bool = False,
 ) -> int:
-    """执行一个槽位，写幂等状态，返回退出码。"""
+    """执行一个槽位，写幂等状态，返回退出码。
+
+    restart_stale=True 表示调用方（tick）已判定旧状态是「卡死的 running」，允许
+    清掉并重跑（review 2026-11-27 §4.10）。仍先抢 flock：若旧进程其实还活着并
+    持有锁，这里会走「已有实例在跑」分支，不会并发起第二份。
+    """
     day = target_date or now.date()
     key = task_key(day, task)
     state = read_state(state_dir, key)
@@ -277,6 +367,15 @@ def run_task(
         if is_done(state):
             return EXIT_OK
 
+        stale_from: str | None = None
+        if restart_stale and state.get("status") == "running":
+            # 只记录证据，不单独落 failed：本次立刻写 running 覆盖，重跑结果更权威
+            stale_from = str(state.get("started_at") or "unknown")
+            print(
+                f"STALE {task.name} 清除卡死的 running 状态（started_at={stale_from}），重新执行",
+                flush=True,
+            )
+
         state = {
             "task": task.name,
             "slot": task.at,
@@ -284,6 +383,9 @@ def run_task(
             "status": "running",
             "started_at": now.isoformat(timespec="seconds"),
         }
+        if stale_from is not None:
+            # 审计：留下「这次是被 stale 判定重启的」证据，--list/排障可复查
+            state["stale_from"] = stale_from
         write_state(state_dir, key, state)
 
         if task.require_data_date:
@@ -353,8 +455,10 @@ def tick(
         )
 
     for task in tasks:
-        state = read_state(state_dir, task_key(today, task))
-        decision = decide(task, now, state, trading)
+        key = task_key(today, task)
+        state = read_state(state_dir, key)
+        # mtime 兜底：旧状态文件没有 started_at 时，用文件最后写入时间判 running 年龄
+        decision = decide(task, now, state, trading, mtime=state_mtime(state_dir, key))
         if decision == "skip_done":
             results[task.name] = EXIT_OK
             continue
@@ -369,13 +473,37 @@ def tick(
             print(f"SKIP {task.name} 正在运行")
             results[task.name] = EXIT_OK
             continue
+        if decision == "skip_deadline_missed":
+            # 已过 deadline 且已告警过一次：停止重试，也不再重复刷告警
+            print(f"SKIP {task.name} 已过 deadline 且已告警，停止重试")
+            results[task.name] = EXIT_OK
+            continue
+        if decision == "alert_stale_running":
+            # 进程被杀后状态卡在 running：显式告警 + 允许重跑（run_task 仍会先抢
+            # flock，旧进程若真活着则不会并发起第二份）
+            _notify(
+                f"{task.name} 状态 running 已超过 {STALE_RUNNING_THRESHOLD}"
+                f"（started_at={state.get('started_at', '无')}），疑似进程被杀，按失败处理并重跑",
+                push,
+            )
+            results[task.name] = run_task(
+                task, now, state_dir, dry_run=dry_run, push=push, target_date=today, restart_stale=True
+            )
+            continue
         if decision == "alert_not_started":
             _notify(f"{task.name} 到 {task.deadline} 仍未开始跑（数据可能未就绪）", push)
             results[task.name] = EXIT_DATA_NOT_READY
             continue
-        results[task.name] = run_task(
-            task, now, state_dir, dry_run=dry_run, push=push, target_date=today
-        )
+        if decision == "alert_data_not_ready":
+            # 已 started 但数据到 deadline 仍未就绪：告警 + 落 deadline_missed，
+            # 后续 tick 走 skip_deadline_missed，停止无限重试（review §4.10）
+            _notify(f"{task.name} 已开跑但数据到 {task.deadline} 仍未就绪，停止重试（当日槽位作废）", push)
+            state["status"] = "deadline_missed"
+            state["alerted_at"] = now.isoformat(timespec="seconds")
+            write_state(state_dir, key, state)
+            results[task.name] = EXIT_DATA_NOT_READY
+            continue
+        results[task.name] = run_task(task, now, state_dir, dry_run=dry_run, push=push, target_date=today)
 
         # 次日兜底：上一交易日的槽没跑成，在 backfill 窗口内重跑一次
         if task.backfill_at and results[task.name] != EXIT_OK:
@@ -384,15 +512,10 @@ def tick(
             if not is_done(prev_state):
                 window_start = parse_hhmm(task.backfill_at)
                 if window_start <= now.time() <= parse_hhmm(task.at):
-                    results[task.name] = run_task(
-                        task, now, state_dir, dry_run=dry_run, push=push, target_date=prev
-                    )
+                    results[task.name] = run_task(task, now, state_dir, dry_run=dry_run, push=push, target_date=prev)
 
     if not tasks:
-        print(
-            f"TICK {now.isoformat(timespec='seconds')} trading_day={trading} "
-            f"tasks=0（P0：未接入业务槽位）"
-        )
+        print(f"TICK {now.isoformat(timespec='seconds')} trading_day={trading} " f"tasks=0（P0：未接入业务槽位）")
         return EXIT_OK
 
     print(f"TICK {now.isoformat(timespec='seconds')} trading_day={trading} results={results}")
@@ -431,9 +554,7 @@ def main(argv: list[str] | None = None) -> int:
         if not matched:
             print(f"❌ 未知任务: {args.task}；已注册: {[t.name for t in TASKS]}", file=sys.stderr)
             return EXIT_FAILED
-        return run_task(
-            matched[0], now, state_dir, dry_run=args.dry_run, push=args.push
-        )
+        return run_task(matched[0], now, state_dir, dry_run=args.dry_run, push=args.push)
 
     if args.tick:
         return tick(now, TASKS, state_dir, dry_run=args.dry_run, push=args.push)

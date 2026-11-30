@@ -18,7 +18,7 @@ from common import data_quality as dq
 @pytest.fixture(autouse=True)
 def _no_chain(monkeypatch):
     """切断真实降级链，避免用例依赖历史 provider 记录。"""
-    monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: [])
+    monkeypatch.setattr(dq, "_chain_events", lambda domain, code=None: [])
     monkeypatch.setattr(dq, "_winner_provider", lambda domain, code=None: None)
 
 

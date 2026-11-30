@@ -18,6 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # review 2026-11-27 §4.10（P1）：`validate` 原来只比 package.json 版本 + 查 npm，
+      # 不跑版本/契约门禁——即使 CI 是红的、版本文件没同步、CHANGELOG 里还留着旧
+      # [Unreleased] 段，打 tag 照样能进 publish。这里补上两条发版前门禁。
+      # setup-test 只装依赖（已移除写模式同步），不会掩盖漂移。
+      - name: 设置测试环境
+        uses: ./.github/actions/setup-test
+
       - name: 提取版本号
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -30,6 +37,18 @@ jobs:
             echo "::error::package.json version ($PKG_VERSION) does not match tag ($TAG_VERSION)"
             exit 1
           fi
+
+      - name: 发版前门禁：版本文件一致性
+        run: |
+          # 8 个版本目标（pyproject/plugin.json/marketplace.json/SKILL.md/README/
+          # methodology/product-architecture/测试常量）任一漂移都不得发版。
+          python3 scripts/dev/sync_version.py --check
+
+      - name: 发版前门禁：contracts schema 校验
+        run: |
+          # CI 的 contracts job 只在 PR/main push 跑；tag 可以直接从旧 HEAD 打，
+          # 发版前在这里再验一次，避免把坏 schema 随包发出去。
+          python3 scripts/dev/validate_contracts.py
 
       - name: 检查 npm 是否已发布
         id: check
@@ -82,10 +101,15 @@ jobs:
   github-release:
     name: 创建 GitHub Release
     needs: [validate, test, publish]
-    # 三个前置 job 必须全部成功；test 失败会导致 publish 被 skip，此时不得发 Release
+    # review 2026-11-27 §4.10（P1）：原条件要求 publish.result == 'success'，
+    # 但 publish 在 npm 已有同版本时会 `skipped`（重跑 workflow / 手工补 tag 的
+    # 常见场景），于是 GitHub Release **永不创建且没有任何失败信号**。
+    # 修正：只要 validate/test 成功，且「publish 成功」或「本该不发 npm、因此被
+    # 合法跳过」就建 Release；publish 失败（result == 'failure'）仍必须拦住。
     if: >-
       always() && needs.validate.result == 'success' &&
-      needs.test.result == 'success' && needs.publish.result == 'success'
+      needs.test.result == 'success' && (needs.publish.result == 'success' ||
+      (needs.publish.result == 'skipped' && needs.validate.outputs.should_publish == 'false'))
     runs-on: ubuntu-latest
 
     steps:

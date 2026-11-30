@@ -35,6 +35,9 @@ jobs:
         # 避免 latest 漂移导致同一份代码在不同入口结论不同
         run: pip install black==26.10.1 ruff==0.17.0 mypy
 
+      # review 2026-11-27 §4.10（P1）：下面两条 --check 曾经是「假绿」——setup-test
+      # 在它们之前跑写模式 sync 把漂移修好了。setup-test 现在只装依赖，这里失败即
+      # 代表真的漂移，开发者需要在仓库根目录跑写模式并提交改动后重跑。
       - name: 版本一致性检查
         run: python3 scripts/dev/sync_version.py --check
 
@@ -43,6 +46,11 @@ jobs:
 
       - name: skill 数量三处一致性校验
         run: python3 scripts/dev/sync_skill_count.py --check
+
+      - name: CHANGELOG [Unreleased] 段唯一性校验
+        # review 2026-11-27 §4.10（P1）：文件里残留第二个 [Unreleased] 段时，
+        # gen_changelog --append 会落到旧段并堆叠条目；把「唯一」做成门禁防复发。
+        run: python3 scripts/dev/gen_changelog.py --check
 
       - name: allowed-tools 自审计
         run: python3 scripts/dev/check_allowed_tools.py --ci

@@ -35,19 +35,14 @@ runs:
         # 测试依赖
         pip install pytest pyyaml pytest-xdist pytest-timeout pytest-cov hypothesis respx pandas numpy jsonschema
 
-    - name: 同步 SKILL.md 版本到测试文件
-      shell: bash
-      run: |
-        # 防止开发者 bump 版本后忘记同步 test_skill_metadata.py，
-        # 导致 release workflow 的 test job 失败阻塞 publish。
-        python3 scripts/dev/sync_skill_test_versions.py
-
-    - name: 同步 README badge / 锚点 skill 数量
-      shell: bash
-      run: |
-        # 修复 README 顶部 badge skills-N 与 #-N-个-skill-速查 锚点
-        # 与 skills/ 实际目录数一致（CLAUDE.md 第 9/96 行手工校验）。
-        python3 scripts/dev/sync_skill_count.py
+    # ⚠️ 这里**禁止**再跑 sync_skill_test_versions.py / sync_skill_count.py 的写模式。
+    # review 2026-11-27 §4.10（P1）：本 composite action 曾被 ci.yml 的 test/checks/
+    # integration/smoke/offline/contracts 以及 release.yml 的 test job 复用，而它在
+    # `--check` 门禁之前就把 VERSION_OVERRIDES / DEFAULT_VERSION / README / CLAUDE.md
+    # 写回最新值——结果「版本漂移」在 CI 里被静默修好而不是被拦住，两个 --check
+    # 永远绿。现在本 action 只负责「装依赖 + 准备运行时 fixture」，漂移检测交回
+    # ci.yml 的 `sync_skill_test_versions.py --check` / `sync_skill_count.py --check`；
+    # 开发者本地需要修复时在仓库根目录手动跑写模式并提交改动。
 
     - name: 创建 .gitignore 占位文件（check_allowed_tools 路径校验用）
       shell: bash

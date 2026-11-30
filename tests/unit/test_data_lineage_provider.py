@@ -75,7 +75,7 @@ class TestManagerRecordsProvider:
 
 class TestEnvelopeWinners:
     def test_winners_filled_and_header_shows_provider(self, monkeypatch):
-        monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: [])
+        monkeypatch.setattr(dq, "_chain_events", lambda domain, code=None: [])
         monkeypatch.setattr(dq, "_winner_provider", lambda domain, code=None: "tencent")
         out = dq.envelope({"price": 12.5}, required=("quote",), field_map={"quote": ("price",)})
         assert out["data_quality"]["winners"] == {"quote": "tencent"}
@@ -83,16 +83,23 @@ class TestEnvelopeWinners:
 
     def test_header_falls_back_to_chain_then_unrecorded(self, monkeypatch):
         monkeypatch.setattr(dq, "_winner_provider", lambda domain, code=None: None)
-        monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: ["sina", "xueqiu"])
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: [
+                {"provider": "sina", "name": "新浪", "event": "error", "detail": "ReadTimeout"},
+                {"provider": "xueqiu", "name": "雪球", "event": "empty", "detail": "无数据"},
+            ],
+        )
         out = dq.envelope({"price": 1.0}, required=("quote",), field_map={"quote": ("price",)})
         assert "sina" in dq.render_header(out["data_quality"])
 
-        monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: [])
+        monkeypatch.setattr(dq, "_chain_events", lambda domain, code=None: [])
         out2 = dq.envelope({"price": 1.0}, required=("quote",), field_map={"quote": ("price",)})
         assert "未记录" in dq.render_header(out2["data_quality"])
 
     def test_degraded_status_not_allowed(self, monkeypatch):
-        monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: [])
+        monkeypatch.setattr(dq, "_chain_events", lambda domain, code=None: [])
         monkeypatch.setattr(dq, "_winner_provider", lambda domain, code=None: "tencent")
         out = dq.envelope(
             {"price": None},

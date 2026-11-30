@@ -18,7 +18,7 @@ from common import data_quality as dq
 @pytest.fixture(autouse=True)
 def _no_chain(monkeypatch):
     """默认切断真实降级链来源，用例自己用 events 显式给。"""
-    monkeypatch.setattr(dq, "_chain_providers", lambda domain, code=None: [])
+    monkeypatch.setattr(dq, "_chain_events", lambda domain, code=None: [])
 
 
 class TestEnvelopeStatus:
@@ -269,9 +269,7 @@ class TestScreenerJsonEnvelope:
         """rows 里 price 全为 None → quote 域 failed，观察不出"ok"。"""
         import screener
 
-        screener._emit_json_with_validation(
-            [{"price": None}, {"price": None}], "balanced", envelope=True
-        )
+        screener._emit_json_with_validation([{"price": None}, {"price": None}], "balanced", envelope=True)
         payload = json.loads(capsys.readouterr().out)
         d = payload["data_quality"]
         assert d["status"] == "failed"
@@ -284,9 +282,7 @@ class TestScreenerJsonEnvelope:
     def test_partial_rows_without_price_is_degraded(self, capsys):
         import screener
 
-        screener._emit_json_with_validation(
-            [{"price": None}, {"price": 12.5}], "balanced", envelope=True
-        )
+        screener._emit_json_with_validation([{"price": None}, {"price": 12.5}], "balanced", envelope=True)
         d = json.loads(capsys.readouterr().out)["data_quality"]
         assert d["status"] == "degraded"
         assert d["degraded_domains"] == ["quote"]
@@ -300,3 +296,163 @@ class TestScreenerJsonEnvelope:
         d = json.loads(capsys.readouterr().out)["data_quality"]
         assert d["status"] == "failed"
         assert d["conclusions_allowed"] is False
+
+
+class TestChainEventsDetail:
+    """P0-4c：降级链不能只留 provider 名——「为什么切」必须进信封。"""
+
+    def test_sources_detail_keeps_event_and_detail(self, monkeypatch):
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: [
+                {"provider": "tencent", "name": "腾讯", "event": "429", "detail": "Too Many Requests"},
+                {"provider": "sina", "name": "新浪", "event": "empty", "detail": "无数据"},
+            ],
+        )
+        out = dq.envelope({"price": 12.3}, required=("quote",), field_map={"quote": ("price",)})
+        d = out["data_quality"]
+        assert d["sources"]["quote"] == ["tencent", "sina"]
+        assert [e["event"] for e in d["sources_detail"]["quote"]] == ["429", "empty"]
+        assert d["sources_detail"]["quote"][1]["detail"] == "无数据"
+
+    def test_chain_providers_stays_backward_compatible(self, monkeypatch):
+        """老接口只回 provider 名（去重、保持顺序），细节走 sources_detail。"""
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: [
+                {"provider": "a", "name": "A", "event": "error", "detail": ""},
+                {"provider": "a", "name": "A", "event": "error", "detail": "重复"},
+                {"provider": "b", "name": "B", "event": "empty", "detail": ""},
+            ],
+        )
+        assert dq._chain_providers("quote", None) == ["a", "b"]
+
+    def test_precollected_events_carry_no_detail(self):
+        """调用方用 events= 预采时只有名字，不能凭空造 event/detail。"""
+        out = dq.envelope(
+            {"price": 12.3},
+            required=("quote",),
+            field_map={"quote": ("price",)},
+            events={"quote": ["sina"]},
+        )
+        d = out["data_quality"]
+        assert d["sources"] == {"quote": ["sina"]}
+        assert d["sources_detail"] == {}
+
+    def test_malformed_chain_entries_are_skipped(self, monkeypatch):
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: ["oops", {}, {"name": "雪球"}],
+        )
+        out = dq.envelope({"price": 12.3}, required=("quote",), field_map={"quote": ("price",)})
+        # 条目畸形时不许凭空造 provider / 伪造降级：宁可知情地"没记录"
+        assert out["data_quality"]["sources"] == {}
+        assert out["data_quality"]["status"] == "ok"
+
+
+class TestStaleness:
+    """P0-4c：缓存命中的旧价不许渲染成 ok。"""
+
+    def _checked(self):
+        return "2026-11-27T10:00"
+
+    def test_stale_quote_degrades_but_keeps_value(self):
+        out = dq.envelope_rows(
+            [{"price": 10.0, "fetch_time": "2026-11-27T09:00"}],
+            checked_at=self._checked(),
+            staleness_ttl=900,
+        )
+        d = out["data_quality"]
+        assert d["stale"] is True
+        assert d["staleness_seconds"] == 3600
+        assert d["data_time"] == "2026-11-27T09:00"
+        assert d["status"] == "degraded"
+        assert d["conclusions_allowed"] is False
+        # 值保留：陈旧 ≠ 缺失，用 None 覆盖会制造新的假数据
+        assert out["rows"][0]["price"] == 10.0
+        # envelope_rows 不声明 field_map，因此只标记 stale 本身
+        assert d["degraded_fields"] == ["stale"]
+
+    def test_fresh_quote_stays_ok(self):
+        out = dq.envelope_rows(
+            [{"price": 10.0, "fetch_time": "2026-11-27T09:59:30"}],
+            checked_at=self._checked(),
+            staleness_ttl=900,
+        )
+        d = out["data_quality"]
+        assert d["stale"] is False
+        assert d["staleness_seconds"] == 30
+        assert d["status"] == "ok"
+        assert d["conclusions_allowed"] is True
+
+    def test_ttl_zero_disables_judgement(self):
+        out = dq.envelope_rows(
+            [{"price": 10.0, "fetch_time": "2026-11-27T08:00"}],
+            checked_at=self._checked(),
+            staleness_ttl=0,
+        )
+        d = out["data_quality"]
+        assert d["stale"] is False
+        assert d["staleness_seconds"] == 7200  # 仍然上报，只是不判级
+        assert d["status"] == "ok"
+
+    def test_missing_domain_stays_missing_even_if_stale(self):
+        out = dq.envelope_rows(
+            [{"price": None, "fetch_time": "2026-11-27T08:00"}], checked_at=self._checked(), staleness_ttl=900
+        )
+        d = out["data_quality"]
+        assert d["missing_domains"] == ["quote"]
+        assert d["degraded_domains"] == []  # 缺失与陈旧不重复计
+        assert d["status"] == "failed"
+
+    def test_data_time_override_wins(self):
+        out = dq.envelope(
+            {"price": 10.0, "fetch_time": "2026-11-27T09:59"},
+            required=("quote",),
+            field_map={"quote": ("price",)},
+            checked_at=self._checked(),
+            data_time="2026-11-27T07:00",
+            staleness_ttl=900,
+        )
+        assert out["data_quality"]["data_time"] == "2026-11-27T07:00"
+        assert out["data_quality"]["stale"] is True
+
+    def test_unparseable_time_is_not_stale(self):
+        out = dq.envelope_rows([{"price": 10.0, "fetch_time": "昨天"}], checked_at=self._checked(), staleness_ttl=900)
+        d = out["data_quality"]
+        assert d["data_time"] is None
+        assert d["staleness_seconds"] is None
+        assert d["stale"] is False
+
+    def test_rows_use_newest_timestamp(self):
+        out = dq.envelope_rows(
+            [
+                {"price": 10.0, "fetch_time": "2026-11-27T07:00"},
+                {"price": 11.0, "fetch_time": "2026-11-27T09:59"},
+            ],
+            checked_at=self._checked(),
+            staleness_ttl=900,
+        )
+        assert out["data_quality"]["data_time"] == "2026-11-27T09:59"
+        assert out["data_quality"]["stale"] is False
+
+    def test_header_shows_data_time_and_age(self):
+        out = dq.envelope_rows(
+            [{"price": 10.0, "fetch_time": "2026-11-27T09:00"}],
+            checked_at=self._checked(),
+            staleness_ttl=900,
+        )
+        header = dq.render_header(out["data_quality"])
+        assert "数据陈旧 3600s" in header
+        assert "⚠️" in header
+
+    def test_header_ok_shows_data_time(self):
+        out = dq.envelope_rows(
+            [{"price": 10.0, "fetch_time": "2026-11-27T09:50"}],
+            checked_at=self._checked(),
+            staleness_ttl=900,
+        )
+        assert "数据 2026-11-27T09:50" in dq.render_header(out["data_quality"])

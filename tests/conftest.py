@@ -314,6 +314,36 @@ def _isolate_guardrails_state(tmp_path, monkeypatch):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _reset_fetcher_lineage():
+    """清空 DataFetcherManager 的降级链/胜出源，避免跨测试污染数据质量判级。
+
+    背景（2026-11-27 审查）：manager 的 `_fallback_chains` / `_success_providers`
+    是**进程级全局状态**。任何一次真实取数（例如某些引擎测试走真实
+    `data.get_quote` 而本机无网）都会留下 9 条源失败记录；后续测试即使只调
+    `envelope_rows([...])`（code=None）也会读到"最近一次 fetch"的链，
+    被误判为 quote 域 degraded —— 表现为"单独跑绿、全量跑红"的顺序耦合。
+
+    这里在**每个测试之后**清空血缘表（不影响测试内部行为，也不触碰缓存文件）。
+    """
+    yield
+    try:
+        import data as _data
+
+        for attr in ("_quote_manager", "_kline_manager", "_finance_manager"):
+            manager = getattr(_data, attr, None)
+            if manager is None:
+                continue
+            chains = getattr(manager, "_fallback_chains", None)
+            if isinstance(chains, dict):
+                chains.clear()
+            providers = getattr(manager, "_success_providers", None)
+            if isinstance(providers, dict):
+                providers.clear()
+    except ImportError:
+        pass
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--run-network",

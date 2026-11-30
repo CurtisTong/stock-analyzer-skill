@@ -88,7 +88,7 @@ NOT_HANDLED = _NotHandled()
 class BaseFetcher(ABC):
     """数据源抽象基类。"""
 
-    def __init__(self, name: str, priority: int = 0, provider: str | None = None):
+    def __init__(self, name: str, priority: float = 0, provider: str | None = None):
         self.name = name
         # TODO(v2.0) 强制要求子类显式传 provider
         # 当前保留隐式推断作为兼容层，避免大量子类重构。

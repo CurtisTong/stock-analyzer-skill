@@ -2,8 +2,11 @@
 
 三层边界（只在本模块收口，其它层只声明意图）：
 
-- L1 事实层：``DataFetcherManager`` 的 per-code 降级链（``data.get_last_fallback_chain``）
-  与缓存标志；本模块只读这些事实，不新增网络探测。
+- L1 事实层：``DataFetcherManager`` 的 per-code 降级链（``data.get_last_fallback_chain``，
+  含 ``provider``/``event``/``detail``）、最近成功源（``get_last_success_provider``）与
+  数据自身时间（``fetch_time``，用于陈旧判级）；本模块只读这些事实，不新增网络探测。
+  注意：缓存命中路径不经过 manager，既无降级链也无胜出源（``sources``/``winners`` 为空），
+  此时只能靠 ``data_time`` 与 ``checked_at`` 的差值表达"数据有多旧"。
 - L2 业务层：只声明"哪些数据域是必需的"（``required``）和"域缺失时哪些字段不可信"
   （``field_map``），不自己拼文案。
 - L3 输出层：``envelope()`` 产出 ``data_quality`` 顶层键，``render_header()`` 出
@@ -52,6 +55,13 @@ STATUSES = (STATUS_OK, STATUS_DEGRADED, STATUS_PARTIAL, STATUS_FAILED)
 # critical 域缺一个就要降结论强度；cosmetic 域只进 JSON
 CRITICAL_DOMAINS = frozenset({"quote", "kline", "finance"})
 
+# 陈旧判级默认关闭（None）：K 线/财务的 fetch_time 是"取数时刻"而非"数据所属期间"，
+# 一刀切会把正常的历史数据误判成过期。调用方按域显式传阈值（实时行情传
+# data.config.get_quote_cache_ttl()，盘中 90s / 盘后 900s）。
+
+# 数据自身时间的候选键（Quote/FinanceRecord 均带 fetch_time）
+_TIME_KEYS = ("fetch_time", "data_time", "as_of")
+
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M")
@@ -67,21 +77,105 @@ def _winner_provider(domain: str, code: str | None) -> str | None:
         return None
 
 
-def _chain_providers(domain: str, code: str | None) -> list[str]:
-    """只读消费现有降级链，拿"试过哪些源"。取不到就当没有（不臆测）。"""
+def _chain_events(domain: str, code: str | None) -> list[dict]:
+    """只读消费现有降级链，保留「谁失败、为什么切」（事件 + 详情）。
+
+    与 ``_chain_providers`` 的区别：后者只回 provider 名，丢了 ``event``/``detail``，
+    导致信封只能说"走过 sina"，说不出"因为 429/接口改版/无数据"。本函数是信封的
+    唯一链读取口（``_chain_providers`` 现在委托给它）。
+    """
     try:
         from data import get_last_fallback_chain
 
         chain = get_last_fallback_chain(domain, code=code) or []
     except Exception as exc:
-        log_silent_fallback("data_quality._chain_providers", exc)
+        log_silent_fallback("data_quality._chain_events", exc)
         return []
+    events: list[dict] = []
+    for raw in chain:
+        if not isinstance(raw, Mapping):
+            continue
+        provider = raw.get("provider") or raw.get("name") or ""
+        events.append(
+            {
+                "provider": str(provider),
+                "name": str(raw.get("name") or provider),
+                "event": str(raw.get("event") or ""),
+                "detail": str(raw.get("detail") or "")[:200],
+            }
+        )
+    return events
+
+
+def _unique_providers(events: Iterable[Mapping[str, Any]]) -> list[str]:
+    """按出现顺序去重的 provider 列表（供 sources 老键使用）。"""
     providers: list[str] = []
-    for event in chain:
-        provider = event.get("provider") or event.get("name") or ""
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        provider = str(event.get("provider") or "")
         if provider and provider not in providers:
             providers.append(provider)
     return providers
+
+
+def _chain_providers(domain: str, code: str | None) -> list[str]:
+    """降级链里的 provider 名（兼容旧接口；细节见 :func:`_chain_events`）。"""
+    return _unique_providers(_chain_events(domain, code))
+
+
+def _parse_time(value: Any) -> datetime | None:
+    """把 ISO 字符串/datetime 解析成 datetime；不可解析返回 None（不臆测）。"""
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    # 带时区的时间与本地 now 不可直接相减：统一按本地朴素时间比较
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _first_time(mapping: Mapping[str, Any]) -> Any:
+    for key in _TIME_KEYS:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _payload_time(payload: Mapping[str, Any]) -> str | None:
+    """数据自身时间：顶层 fetch_time 优先，否则取 rows 里最新的那一条。"""
+    top = _first_time(payload)
+    if top:
+        return str(top)
+    rows = payload.get("rows")
+    if not isinstance(rows, (list, tuple)):
+        return None
+    newest_raw: str | None = None
+    newest_dt: datetime | None = None
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        raw = _first_time(row)
+        parsed = _parse_time(raw)
+        if parsed is None:
+            continue
+        if newest_dt is None or parsed > newest_dt:
+            newest_raw, newest_dt = str(raw), parsed
+    return newest_raw
+
+
+def _staleness_seconds(data_time: datetime | None, checked: datetime | None) -> int | None:
+    if data_time is None or checked is None:
+        return None
+    seconds = int((checked - data_time).total_seconds())
+    return seconds if seconds >= 0 else None
 
 
 def _present(payload: Mapping[str, Any], domain: str, field_map: Mapping[str, Sequence[str]]) -> bool:
@@ -104,6 +198,8 @@ def envelope(
     failed: Sequence[str] = (),
     degraded: Sequence[str] = (),
     row_stats: Mapping[str, tuple[int, int]] | None = None,
+    data_time: str | None = None,
+    staleness_ttl: int | None = None,
 ) -> dict:
     """给结果加 ``data_quality``，并把不可信字段置 None。
 
@@ -120,6 +216,12 @@ def envelope(
             与降级链发现的降级域合并，不重复。
         row_stats: {域: (缺失行数, 总行数)}——有行级事实时，missing/degraded 会带上
             missing_rows/total_rows，首行按"缺 N/M 只"渲染（域级计数对使用者没有意义）。
+        data_time: 数据自身时间（ISO）；不传则取 payload 的 ``fetch_time``/``data_time``，
+            再退到 rows 里最新的一条。``checked_at`` 回答"何时检查"，本参数回答
+            "数据有多新"，两者不可互相替代（缓存命中时前者会撒谎）。
+        staleness_ttl: 陈旧阈值（秒），默认 None = 只上报不判级。传入后
+            ``staleness_seconds`` 超过它即判定 stale：quote 域降为 degraded
+            （值保留、标记不可信）、``conclusions_allowed`` 为 False。传 0 关闭判级。
 
     Returns:
         新 dict：payload + ``data_quality``。
@@ -127,19 +229,35 @@ def envelope(
     field_map = field_map or {}
     data: dict[str, Any] = dict(payload)
     missing: list[str] = []
-    degraded: list[str] = [domain for domain in degraded if domain in required]
+    # mypy：入参 degraded 是 Sequence，本函数内部需要 append/remove，
+    # 因此显式转成 list 并用新名字承接（避免 no-redef）。
+    degraded_domains: list[str] = [domain for domain in degraded if domain in required]
+    checked_iso = checked_at or _now()
+    checked_dt = _parse_time(checked_iso)
+    resolved_time = data_time or _payload_time(data)
+    staleness = _staleness_seconds(_parse_time(resolved_time), checked_dt)
+    stale = bool(staleness is not None and staleness_ttl and staleness > staleness_ttl)
+
     # P1-7：顶层行情若标记为最小源（THS K 线端点），即使有价也判 quote 域降级，
     # 并把 0 占位估值字段置 None；下游 scoring 不再把 0 当真实估值。
     if data.get("is_minimal") and "quote" in required and "quote" not in failed:
-        if "quote" not in degraded:
-            degraded.append("quote")
+        if "quote" not in degraded_domains:
+            degraded_domains.append("quote")
         data = neutralize_minimal_quotes([data])[0]
     degraded_fields: list[str] = []
     sources: dict[str, list[str]] = {}
+    sources_detail: dict[str, list[dict]] = {}
     winners: dict[str, str] = {}
 
     for domain in required:
-        providers = list(events.get(domain, ())) if events and domain in events else _chain_providers(domain, code)
+        if events is not None and domain in events:
+            # 调用方预先采好的链只有 provider 名，没有 seam 可读细节
+            providers = list(events[domain])
+        else:
+            chain = _chain_events(domain, code)
+            providers = _unique_providers(chain)
+            if chain:
+                sources_detail[domain] = chain
         if providers:
             sources[domain] = providers
         winner = _winner_provider(domain, code)
@@ -148,31 +266,43 @@ def envelope(
         if domain in failed or not _present(data, domain, field_map):
             missing.append(domain)
             # 显式传了 degraded 但该域实际整域缺失：只算 missing，不能两个列表都出现
-            if domain in degraded:
-                degraded.remove(domain)
+            if domain in degraded_domains:
+                degraded_domains.remove(domain)
             for key in field_map.get(domain, ()):
                 if data.get(key) is not None:
                     data[key] = None
                 if key not in degraded_fields:
                     degraded_fields.append(key)
-        elif providers or domain in degraded:
-            if domain not in degraded:
-                degraded.append(domain)
+        elif providers or domain in degraded_domains:
+            if domain not in degraded_domains:
+                degraded_domains.append(domain)
             for key in field_map.get(domain, ()):
                 if key not in degraded_fields:
                     degraded_fields.append(key)
+
+    # 陈旧判级（P0-4c）：数据有值但太旧，等同"来自降级源"——值保留、结论收紧。
+    # 只对 quote 域生效：财务/K 线的 fetch_time 是取数时刻而非数据所属期间，
+    # 拿它判"过期"会把正常季报误杀。
+    if stale and "quote" in required and "quote" not in missing:
+        if "quote" not in degraded_domains:
+            degraded_domains.append("quote")
+        for key in field_map.get("quote", ()):
+            if key not in degraded_fields:
+                degraded_fields.append(key)
+        if "stale" not in degraded_fields:
+            degraded_fields.append("stale")
 
     if required and len(missing) == len(required):
         status = STATUS_FAILED
     elif missing:
         status = STATUS_PARTIAL
-    elif degraded:
+    elif degraded_domains:
         status = STATUS_DEGRADED
     else:
         status = STATUS_OK
 
     # 结论强度：critical 域不全为 ok 就不许给仓位建议/买入结论
-    critical_ok = not any(domain in CRITICAL_DOMAINS for domain in missing + degraded)
+    critical_ok = not any(domain in CRITICAL_DOMAINS for domain in missing + degraded_domains)
     allowed = status == STATUS_OK and critical_ok
     if not allowed:
         for key in conclusion_keys:
@@ -203,17 +333,19 @@ def envelope(
         "status": status,
         "required": list(required),
         "missing": [_entry(d) for d in missing],
-        "degraded": [_entry(d) for d in degraded],
+        "degraded": [_entry(d) for d in degraded_domains],
         "missing_domains": list(missing),
-        "degraded_domains": list(degraded),
-        "row_counts": {
-            d: {"missing_rows": int(m), "total_rows": int(t)} for d, (m, t) in stats.items() if t
-        },
+        "degraded_domains": list(degraded_domains),
+        "row_counts": {d: {"missing_rows": int(m), "total_rows": int(t)} for d, (m, t) in stats.items() if t},
         "degraded_fields": degraded_fields,
         "sources": sources,
+        "sources_detail": sources_detail,
         "winners": winners,
+        "data_time": resolved_time,
+        "staleness_seconds": staleness,
+        "stale": stale,
         "conclusions_allowed": allowed,
-        "checked_at": checked_at or _now(),
+        "checked_at": checked_iso,
     }
     return data
 
@@ -289,8 +421,13 @@ def envelope_rows(
     price_key: str = "price",
     extra: Mapping[str, Any] | None = None,
     checked_at: str | None = None,
+    staleness_ttl: int | None = None,
 ) -> dict:
-    """把 rows 包成 {rows, data_quality}，行情域按 quote_flags() 判级。"""
+    """把 rows 包成 {rows, data_quality}，行情域按 quote_flags() 判级。
+
+    ``staleness_ttl`` 同 :func:`envelope`：行的 ``fetch_time`` 超过该秒数即判陈旧，
+    缓存命中拿到的"旧价"不会再被渲染成 ok（传 0/None 关闭）。
+    """
     # P1-7：先把最小源的 0 占位估值置 None，再判级/输出，避免下游误用。
     row_list = neutralize_minimal_quotes(rows)
     failed, degraded = quote_flags(row_list, price_key=price_key)
@@ -306,6 +443,7 @@ def envelope_rows(
         degraded=degraded,
         row_stats={"quote": (bad, len(dict_rows))} if dict_rows else None,
         checked_at=checked_at,
+        staleness_ttl=staleness_ttl,
     )
 
 
@@ -337,6 +475,14 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
         miss_rows = sum(int(v.get("missing_rows", 0)) for v in row_counts.values())
     checked = dq.get("checked_at") or _now()
     sources = dq.get("sources") or {}
+    # 数据自身时间与陈旧度：checked 回答"何时检查"，data_time 回答"数据有多新"
+    data_time = dq.get("data_time")
+    stale = dq.get("stale")
+    age = dq.get("staleness_seconds")
+    # 只在数据确实比检查时刻旧一分钟以上时才展示，避免"数据 11:20:59 / 检查 11:20"的双时间噪音
+    shown_time = str(data_time).split(".")[0] if data_time else ""
+    stamp = f"数据 {shown_time}" if shown_time and (age or 0) >= 60 else ""
+    stale_note = f"数据陈旧 {age}s" if stale and age is not None else ""
 
     if status == STATUS_OK and not missing and not degraded:
         winners = dq.get("winners") or {}
@@ -344,9 +490,12 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             dict.fromkeys(p for providers in sources.values() for p in providers)
         )
         count = f"{total_rows - miss_rows}/{total_rows} 只报价" if total_rows else f"{total}/{total}"
-        if not src:
-            return f"> 数据完整性：{STATUS_OK} {count} · 数据源 未记录 · {checked}"
-        return f"> 数据完整性：{STATUS_OK} {count} · 数据源 {src} · {checked}"
+        src_text = f"数据源 {src}" if src else "数据源 未记录"
+        parts = [f"> 数据完整性：{STATUS_OK} {count}", src_text]
+        if stamp:
+            parts.append(stamp)
+        parts.append(checked)
+        return " · ".join(parts)
 
     bits: list[str] = []
     for item in missing:
@@ -360,8 +509,8 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             domain = item.get("domain", "")
             providers = sources.get(domain) or []
             suffix = f"{' → '.join(providers)}" if providers else "降级源"
-            if item.get("total_rows"):
-                bits.append(f"{domain}（{suffix}，缺 {item.get('missing_rows', 0)} 只）")
+            if item.get("total_rows") and item.get("missing_rows"):
+                bits.append(f"{domain}（{suffix}，缺 {item['missing_rows']} 只）")
             else:
                 bits.append(f"{domain}（{suffix}）")
         else:
@@ -369,6 +518,8 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             providers = sources.get(domain) or []
             bits.append(f"{domain}（{' → '.join(providers) if providers else '降级源'}）")
     detail = "、".join(bits) if bits else "见 degraded_fields"
+    if stale_note:
+        detail = f"{detail}（{stale_note}）"
     allowed = dq.get("conclusions_allowed")
     tail = "结论仅供参考" if allowed is False else ""
     if total_rows:

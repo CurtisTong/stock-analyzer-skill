@@ -135,7 +135,14 @@ repos:
 
       - id: check-allowed-tools
         name: SKILL.md allowed-tools 路径校验（CI 镜像）
-        entry: python3 scripts/dev/check_allowed_tools.py --ci
+        # review 2026-11-27 §4.10（P1）：check_allowed_tools.py 校验
+        # Read(./scripts/data/portfolio.json) 路径存在，而该文件被 .gitignore 忽略，
+        # 只有 CI 的 setup-test 才从 tests/fixtures/portfolio_sample.json 复制 →
+        # 干净 checkout 里本 hook 必然 3 条 ❌ exit 1，新人只能 --no-verify 绕过。
+        # 选用侵入更小的方案 (a)：hook 内先按与 setup-test 相同的规则补运行时文件
+        #（只写 gitignore 路径，不改任何 tracked 内容），不改 check_allowed_tools.py
+        # 的校验语义——路径真缺失（fixture 也没了）仍会明确报错，不会被降级吞掉。
+        entry: bash -c 'mkdir -p scripts/data && { [ -f scripts/data/portfolio.json ] || cp tests/fixtures/portfolio_sample.json scripts/data/portfolio.json; } 2>/dev/null || true; exec python3 scripts/dev/check_allowed_tools.py --ci'
         language: system
         pass_filenames: false
         types: [python]
