@@ -72,6 +72,8 @@ def _policy() -> tuple[dict[str, str], float, int]:
                 cooldown = _coerce_float(raw_rate.get("risk_group_cooldown"), _DEFAULT_COOLDOWN)
                 raw_threshold = raw_rate.get("risk_group_network_failure_threshold")
                 try:
+                    if raw_threshold is None:
+                        raise TypeError("threshold missing")
                     threshold = max(1, int(raw_threshold))
                 except (TypeError, ValueError):
                     threshold = _DEFAULT_NETWORK_FAILURE_THRESHOLD

@@ -54,7 +54,7 @@ def _coerce_float(value: object, default: float) -> float:
 def _coerce_int(value: object, default: int) -> int:
     """把配置值转成正整数；None/非法值退回默认。"""
     try:
-        result = int(value)  # type: ignore[arg-type]
+        result = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return default
     return result if result > 0 else default

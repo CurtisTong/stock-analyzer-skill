@@ -11,6 +11,7 @@ quality/distortion 标记；均为附加字段，不改变既有字段语义。
 
 import math
 import statistics
+from typing import Any
 
 from config.rsi import get_rsi_config
 
@@ -125,7 +126,8 @@ def _board_limit_ratio(code="", board="", is_st=False):
 def _quality(closes, bars, cfg):
     """数据质量标记：复权口径/预热/有效根数。"""
     warmup = int(cfg.get("warmup_warn_bars", 120))
-    quality = {
+    # mypy：dict 值类型混杂（int/str/list/bool），显式声明为 dict[str, Any]
+    quality: dict[str, Any] = {
         "bars": len(closes),
         "adjust": "unknown",
         "degraded": [],

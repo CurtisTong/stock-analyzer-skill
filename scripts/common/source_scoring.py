@@ -70,7 +70,7 @@ def _coerce_float(value: object, default: float) -> float:
 
 def _coerce_int(value: object, default: int) -> int:
     try:
-        result = int(value)  # type: ignore[arg-type]
+        result = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return default
     return result if result > 0 else default
@@ -317,7 +317,7 @@ def score_all(domain: str | None = None, *, policy: Mapping[str, Any] | None = N
 
     aggregated: dict[str, dict[str, Any]] = {}
     for dom, fetcher in _collect_fetchers(domain):
-        provider = getattr(fetcher, "provider", None) or getattr(fetcher, "name", "unknown")
+        provider = str(getattr(fetcher, "provider", None) or getattr(fetcher, "name", "unknown"))
         entry = aggregated.setdefault(
             provider,
             {"domains": [], "enabled": False, "cb_state": "closed", "names": []},
