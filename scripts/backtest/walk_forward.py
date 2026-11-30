@@ -163,11 +163,9 @@ def _pool_date_axis(codes: list, datalen: int) -> list[str]:
     from common import parallel_fetch_dict, normalize_quote_code
 
     def _fetch(code):
-        # 直接从 data 层取数（不能经 engine.get_kline：mypy 下未显式导出，
-        # 且 engine 只是 re-export，走 data 语义更清晰）。
-        from data import get_kline
-
-        return get_kline(normalize_quote_code(code), scale=240, datalen=datalen)
+        # 经 engine.get_kline 取数：engine 是该函数在本模块的唯一 re-export 点，
+        # 单测通过 monkeypatch(engine.get_kline) 注入 fixture，不能绕过。
+        return engine.get_kline(normalize_quote_code(code), scale=240, datalen=datalen)
 
     try:
         fetched = parallel_fetch_dict(codes, _fetch, label="walk_forward:axis")

@@ -14,7 +14,8 @@ from common import (
     normalize_finance_code,
     parallel_fetch_dict,
 )
-from data import get_kline, get_finance
+from data import get_finance
+from data import get_kline as get_kline  # noqa: F401 - 显式 re-export（walk_forward 经 engine 调用，测试 patch 此属性）
 from strategies import get_strategy
 from strategies.factors.volatility import volatility_score as _volatility_score
 from strategies.factors.chip import chip_score_static as _chip_score
