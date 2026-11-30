@@ -65,6 +65,47 @@ from technical.analyzer import TechnicalInput, _compute_all
 from technical.core import stale_trading_days
 
 
+def _kline_field(records, key: str, default: str = "") -> str:
+    """从 kline.fetch() 返回的 dict 列表里取字段（兼容 dict / KlineBar）。"""
+    if not records:
+        return default
+    first = records[0]
+    if isinstance(first, dict):
+        return str(first.get(key) or default)
+    return str(getattr(first, key, default) or default)
+
+
+def _build_kline_quality(records) -> dict:
+    """K 线域真实质量（2026-11-30 review §6.4 P1-17）。
+
+    修复前 JSON 的 ``data_quality`` 用实时行情价伪造 K 线域（始终 ok），
+    而同一次运行 RSI 已判定 adjust=none / raw_adjust —— 降级信息在 JSON 层蒸发。
+    这里按 K 线自身事实判级：来源、复权口径、陈旧度。
+    """
+    source = _kline_field(records, "source")
+    adjust = _kline_field(records, "adjust")
+    degraded: list[str] = []
+    if adjust in ("none", "raw"):
+        degraded.append("raw_adjust")
+    elif adjust in ("", "unknown"):
+        degraded.append("unknown_adjust")
+    # 注意：K 线按时间升序返回，陈旧度看**最后一根**（最新），不能用 records[0]（最旧）。
+    data_date = ""
+    if records:
+        last = records[-1]
+        data_date = str(last.get("day") if isinstance(last, dict) else getattr(last, "day", "")) or ""
+    stale_days = stale_trading_days(data_date) if data_date else 0
+    if stale_days and stale_days > 3:
+        degraded.append("stale")
+    return {
+        "source": source,
+        "adjust": adjust or "unknown",
+        "count": len(records),
+        "degraded": degraded,
+        "stale_days": stale_days,
+    }
+
+
 def main():
     from common.cache import cleanup_tmp_files
 
@@ -149,6 +190,8 @@ def main():
         else:
             features["chip_distribution"] = {"error": chip_meta.get("error", "不可用"), "meta": chip_meta}
 
+    kline_quality = _build_kline_quality(records)
+
     # 元数据
     price_num = to_float(quote.get("price"))
     data_date = records[-1].get("day", "") if records else ""
@@ -164,6 +207,11 @@ def main():
         # 数据时间戳与新鲜度（SKILL guardrail：stale >3 交易日必须警告）
         "data_date": data_date,
         "data_stale_days": stale_trading_days(data_date),
+        # 2026-11-30 review §6.4 P1-17：K 线口径必须自证，供 JSON/文本消费方审计。
+        "kline_source": kline_quality["source"],
+        "kline_adjust": kline_quality["adjust"],
+        "kline_count": kline_quality["count"],
+        "kline_degraded": kline_quality["degraded"],
     }
 
     # 查找止损位 + 破位检测
@@ -210,19 +258,16 @@ def main():
             "score": score,
             "features": {k: v for k, v in features.items() if k in feature_keys},
         }
-        # P0-4b：K 线域缺失（meta 里 kline_count/数据条数不足或 close 不可用）时降结论强度
+        # 2026-11-30 review §6.4 P1-17：data_quality 必须来自 **K 线事实**（来源/口径/陈旧度），
+        # 不得再用实时行情价伪造 K 线域。口径为 none/unknown 或数据 stale 时标 degraded。
         from common import data_quality as dq
 
-        kline_rows = [{"close": meta.get("price")}] if meta.get("price") else []
-        flags = dq.quote_flags(kline_rows, price_key="close") if kline_rows else ((), ())
-        if not kline_rows or not features:
-            flags = (("kline",), ()) if not features else flags
         output = dq.envelope(
             output,
             required=("kline",),
             field_map={"kline": ()},
-            failed=("kline",) if flags[0] else (),
-            degraded=("kline",) if flags[1] else (),
+            failed=(),
+            degraded=("kline",) if kline_quality["degraded"] else (),
         )
         print(json.dumps(output, ensure_ascii=False, indent=2, default=str))
     elif args.quick:

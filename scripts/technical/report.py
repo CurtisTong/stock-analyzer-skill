@@ -365,12 +365,18 @@ def _render_risk_section(features, meta):
 
 
 def _render_data_stamp(meta):
-    """数据时间戳 + stale 警告（SKILL guardrail：stale >3 交易日必须警告）。"""
+    """数据时间戳 + stale/复权口径警告（SKILL guardrail：stale >3 交易日必须警告）。"""
     data_date = meta.get("data_date", "-")
     stale_days = meta.get("data_stale_days", 0)
     line = f"数据时间: {data_date}"
     if stale_days and stale_days > 3:
         line += f"  ⚠️ 数据已 stale（{stale_days} 个交易日未更新，请核对数据源）"
+    # 2026-11-30 review §6.4 P1-17：K 线口径降级必须在文本层可见（不能只写进 JSON）。
+    adjust = str(meta.get("kline_adjust") or "")
+    if adjust in ("none", "raw"):
+        line += "  ⚠️ K线为不复权数据（前复权源不可用），MA/MACD/缠论/回测口径可能失真"
+    elif adjust in ("", "unknown"):
+        line += "  ⚠️ K线复权口径未知（MA/MACD 等指标口径无法自证）"
     return line
 
 
