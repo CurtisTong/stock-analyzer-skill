@@ -70,14 +70,29 @@ def _save_cache(snapshot: dict) -> None:
         logger.debug("market_snapshot 缓存写入失败: %s", e)
 
 
+def _market_now() -> datetime:
+    """A 股市场当前时间（北京时间，Asia/Shanghai）。
+
+    P2-6（2026-11-30 review §13.5-2）：快照的 ``updated`` 与"是否新鲜"都按
+    北京时间判定，避免 UTC 主机上跨日错判（北京凌晨 = UTC 前一日）。
+    """
+    from dev.clock import market_now
+
+    return market_now()
+
+
 def _is_fresh(snapshot: dict, ttl: int) -> bool:
-    """检查缓存是否在有效期内。"""
+    """检查缓存是否在有效期内（北京时间口径）。"""
     updated = snapshot.get("updated", "")
     if not updated:
         return False
     try:
         ts = datetime.fromisoformat(updated)
-        age = (datetime.now() - ts).total_seconds()
+        now = _market_now()
+        # 旧缓存写的是 naive 本机墙钟：按北京墙上钟解释，避免 naive/aware 相减报错
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=now.tzinfo)
+        age = (now - ts).total_seconds()
         return age < ttl
     except (ValueError, TypeError):
         return False
@@ -93,7 +108,8 @@ def _compute_from_quotes() -> dict:
     result = {
         "avg_amount_yuan": 0.0,
         "median_cap": 0.0,
-        "updated": datetime.now().isoformat(),
+        # P2-6：updated 用北京时间（aware +08:00），与 _is_fresh 的判定口径一致
+        "updated": _market_now().isoformat(),
         "source": "computed",
     }
     try:

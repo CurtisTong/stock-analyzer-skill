@@ -204,16 +204,22 @@ def is_trading_day(d: "date | None" = None) -> bool:
     18:30 一律返回 False；拿它当调度前置会把盘前盘后任务静默跳过且不报错。
     调度、跑批、盘前盘后任务请一律用本函数。
 
+    P2-6（2026-11-30 review §13.5-2）：默认日期必须用**北京时间**（``market_now``），
+    不能再用 ``dev.clock.now()``（= 本机墙钟）。修复前在 UTC 主机上
+    UTC 周五 16:30（= 北京周六 00:30）会判成"周五交易日"→ True，调度器在北京
+    周六凌晨拉起一个注定没有当日数据的任务；反过来 UTC 周一 01:00（= 北京
+    09:00）可能被判成周日。与 ``is_trading_hours()`` 保持同一时区口径。
+
     Args:
-        d: 目标日期，None 表示今天
+        d: 目标日期，None 表示北京时间今天
 
     Returns:
         True 表示当天开市（非周末且不在节假日表里）
     """
     if d is None:
-        from dev.clock import now as _now
+        from dev.clock import market_now
 
-        d = _now().date()
+        d = market_now().date()
     if d.weekday() >= 5:
         return False
     return not _is_holiday(d)

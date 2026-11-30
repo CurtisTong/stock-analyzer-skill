@@ -64,7 +64,75 @@ _TIME_KEYS = ("fetch_time", "data_time", "as_of")
 
 
 def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%dT%H:%M")
+    """当前**北京时间**（分钟精度）。
+
+    P2-6（2026-11-30 review §13.5-2）：``checked_at`` 与 ``is_trading_hours`` /
+    ``dev.clock.market_now`` 同一时区口径；用本机墙钟会让 UTC 主机上的
+    ``checked_at`` 与北京时间 ``fetch_time`` 差 8 小时，收盘后盘中价判级失真。
+    """
+    try:
+        from dev.clock import market_now
+
+        return market_now().strftime("%Y-%m-%dT%H:%M")
+    except Exception:
+        return datetime.now().strftime("%Y-%m-%dT%H:%M")
+
+
+def _market_tz():
+    """A 股市场时区（Asia/Shanghai, UTC+8）。"""
+    try:
+        from dev.clock import market_now
+
+        tz = market_now().tzinfo
+        if tz is not None:
+            return tz
+    except Exception:
+        pass
+    from datetime import timedelta, timezone
+
+    return timezone(timedelta(hours=8))
+
+
+def _market_wall(value: Any) -> datetime | None:
+    """把时间解析为**北京墙上钟**（naive）；不可解析返回 None（不臆测）。
+
+    naive 输入按北京墙上钟解释（data 层 ``fetch_time`` / 本模块 ``_now()`` 都是
+    naive 北京墙上钟）；带时区输入先换算到 UTC+8 再剥掉 tzinfo。
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed
+    return parsed.astimezone(_market_tz()).replace(tzinfo=None)
+
+
+# 收盘时刻（连续竞价 14:57-15:00 的收盘集合竞价在 15:00:00 结束）
+_MARKET_CLOSE_HOUR = 15
+
+
+def _intraday_price_after_close(data_time: Any, checked: Any) -> bool:
+    """收盘后是否仍拿着**当日盘中价**（P2-3/P1-9，2026-11-30 review §13.5-2）。
+
+    场景：14:50 写入缓存（TTL 900s）的盘中价，15:05 读取时缓存仍命中，
+    ``staleness_seconds=900`` 没超过 TTL → status=ok，报告把盘中价渲染成收盘价。
+    判据：数据时间与检查时间同为**北京时间同一天**，检查时间 >= 15:00，
+    而数据时间 < 15:00 → 该价是盘中快照，不能当收盘价，必须降级。
+    """
+    data_dt = _market_wall(data_time)
+    checked_dt = _market_wall(checked)
+    if data_dt is None or checked_dt is None:
+        return False
+    if data_dt.date() != checked_dt.date():
+        return False
+    close_dt = checked_dt.replace(hour=_MARKET_CLOSE_HOUR, minute=0, second=0, microsecond=0)
+    return checked_dt >= close_dt and data_dt < close_dt
 
 
 def _winner_provider(domain: str, code: str | None) -> str | None:
@@ -236,7 +304,13 @@ def envelope(
     checked_dt = _parse_time(checked_iso)
     resolved_time = data_time or _payload_time(data)
     staleness = _staleness_seconds(_parse_time(resolved_time), checked_dt)
-    stale = bool(staleness is not None and staleness_ttl and staleness > staleness_ttl)
+    # P2-3/P1-9（2026-11-30 review §13.5-2）：收盘后仍读到**当日盘中价**必须降级。
+    # 只判 quote 域（其它域没有"收盘价"语义），且沿用 staleness_ttl 的开关：
+    # 传 0/None 时只上报不判级（向后兼容），传正数（生产 quote.py 必传）时判级。
+    intraday_after_close = bool(
+        staleness_ttl and "quote" in required and _intraday_price_after_close(resolved_time, checked_iso)
+    )
+    stale = bool(staleness is not None and staleness_ttl and staleness > staleness_ttl) or intraday_after_close
 
     # P1-7：顶层行情若标记为最小源（THS K 线端点），即使有价也判 quote 域降级，
     # 并把 0 占位估值字段置 None；下游 scoring 不再把 0 当真实估值。
@@ -344,6 +418,7 @@ def envelope(
         "data_time": resolved_time,
         "staleness_seconds": staleness,
         "stale": stale,
+        "intraday_after_close": intraday_after_close,
         "conclusions_allowed": allowed,
         "checked_at": checked_iso,
     }
@@ -415,6 +490,27 @@ def quote_flags(rows: Iterable[Any], price_key: str = "price") -> tuple[tuple[st
     return (), ()
 
 
+def _normalize_codes(codes: Iterable[Any]) -> list[str]:
+    """请求侧代码归一化（去重保序）；归一化失败时保留原串，不阻断信封。"""
+    out: list[str] = []
+    for raw in codes:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        try:
+            from common import normalize_quote_code
+
+            code = normalize_quote_code(text)
+        except Exception as e:  # noqa: BLE001 - 归一化失败回退原文，但必须留日志
+            from common.exceptions import log_silent_fallback
+
+            log_silent_fallback("data_quality._normalize_requested_codes", e)
+            code = text
+        if code and code not in out:
+            out.append(code)
+    return out
+
+
 def envelope_rows(
     rows: Iterable[Any],
     *,
@@ -422,29 +518,96 @@ def envelope_rows(
     extra: Mapping[str, Any] | None = None,
     checked_at: str | None = None,
     staleness_ttl: int | None = None,
+    codes: Sequence[Any] | None = None,
+    requested_count: int | None = None,
 ) -> dict:
     """把 rows 包成 {rows, data_quality}，行情域按 quote_flags() 判级。
 
     ``staleness_ttl`` 同 :func:`envelope`：行的 ``fetch_time`` 超过该秒数即判陈旧，
     缓存命中拿到的"旧价"不会再被渲染成 ok（传 0/None 关闭）。
+
+    ``codes`` / ``requested_count``（P1-4，2026-11-30 review §13.5-2）：批量请求时
+    传入**请求侧代码**与请求总数。修复前信封只按 rows 判级、按"最近一次 fetch"
+    取降级链——失败标的（如 sh999999）的链会被贴到成功行上，``missing_rows``
+    恒为 0。传入后：
+
+    - 未返回的标的计入 ``missing_rows`` / ``missing_codes``（全缺 → failed，
+      部分缺 → degraded，``conclusions_allowed`` 随之为 False）；
+    - ``sources`` / ``sources_detail`` 只取**已返回标的**自己的链，逐标的明细见
+      ``sources_by_code`` / ``sources_detail_by_code``；
+    - ``winners`` 只取已返回标的的胜出源，逐标的见 ``winners_by_code``。
+
+    不传时行为与旧版完全一致（向后兼容）。
     """
     # P1-7：先把最小源的 0 占位估值置 None，再判级/输出，避免下游误用。
     row_list = neutralize_minimal_quotes(rows)
-    failed, degraded = quote_flags(row_list, price_key=price_key)
     dict_rows = [row for row in row_list if isinstance(row, Mapping)]
     bad = sum(1 for row in dict_rows if not usable_price(row.get(price_key)))
+    base_failed, base_degraded = quote_flags(row_list, price_key=price_key)
+
+    requested = _normalize_codes(codes) if codes else []
+    failed = base_failed
+    degraded = base_degraded
+    row_stats: Mapping[str, tuple[int, int]] | None = {"quote": (bad, len(dict_rows))} if dict_rows else None
+    events: Mapping[str, Sequence[str]] | None = None
+    chains_by_code: dict[str, list[dict]] = {}
+    present: list[str] = []
+    missing: list[str] = []
+
+    if requested:
+        returned = {str(row.get("code") or "") for row in dict_rows}
+        returned.discard("")
+        present = [code for code in requested if code in returned]
+        missing = [code for code in requested if code not in returned]
+        total = max(int(requested_count or len(requested)), len(requested))
+        missing_rows = min(len(missing) + bad, total)
+        if total and missing_rows >= total:
+            failed, degraded = ("quote",), ()
+        elif missing_rows or base_degraded:
+            failed, degraded = (), ("quote",)
+        else:
+            failed, degraded = (), ()
+        row_stats = {"quote": (missing_rows, total)}
+        # P1-4：按标的取链。成功行只归属自己的链；全部未返回时才展示失败标的的链。
+        chains_by_code = {code: _chain_events("quote", code) for code in requested}
+        attributed = present or requested
+        events = {"quote": _unique_providers(event for code in attributed for event in chains_by_code.get(code, []))}
+    elif requested_count:
+        total = max(int(requested_count), len(dict_rows))
+        missing_rows = min(max(0, total - len(dict_rows)) + bad, total)
+        if total and missing_rows >= total:
+            failed, degraded = ("quote",), ()
+        elif missing_rows:
+            failed, degraded = (), ("quote",)
+        row_stats = {"quote": (missing_rows, total)}
+
     payload: dict[str, Any] = dict(extra or {})
     payload["rows"] = row_list
-    return envelope(
+    out = envelope(
         payload,
         required=("quote",),
         field_map={"quote": ()},
         failed=failed,
         degraded=degraded,
-        row_stats={"quote": (bad, len(dict_rows))} if dict_rows else None,
+        row_stats=row_stats,
         checked_at=checked_at,
         staleness_ttl=staleness_ttl,
+        events=events,
     )
+    if requested:
+        d = out["data_quality"]
+        attributed = present or requested
+        detail = [event for code in attributed for event in chains_by_code.get(code, [])]
+        d["sources"] = {"quote": events["quote"]} if events and events.get("quote") else {}
+        d["sources_detail"] = {"quote": detail} if detail else {}
+        d["sources_by_code"] = {code: _unique_providers(chain) for code, chain in chains_by_code.items()}
+        d["sources_detail_by_code"] = {code: chain for code, chain in chains_by_code.items() if chain}
+        d["winners_by_code"] = {code: _winner_provider("quote", code) for code in requested}
+        present_winners = [w for w in (d["winners_by_code"].get(code) for code in present) if w]
+        d["winners"] = {"quote": present_winners[0]} if present_winners else {}
+        d["requested_codes"] = list(requested)
+        d["missing_codes"] = list(missing)
+    return out
 
 
 def render_header(data_quality: Mapping[str, Any] | None) -> str:
@@ -479,10 +642,16 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     data_time = dq.get("data_time")
     stale = dq.get("stale")
     age = dq.get("staleness_seconds")
+    close_stale = bool(dq.get("intraday_after_close"))
     # 只在数据确实比检查时刻旧一分钟以上时才展示，避免"数据 11:20:59 / 检查 11:20"的双时间噪音
     shown_time = str(data_time).split(".")[0] if data_time else ""
     stamp = f"数据 {shown_time}" if shown_time and (age or 0) >= 60 else ""
-    stale_note = f"数据陈旧 {age}s" if stale and age is not None else ""
+    if stale and close_stale:
+        stale_note = "收盘后仍为盘中价"
+    elif stale and age is not None:
+        stale_note = f"数据陈旧 {age}s"
+    else:
+        stale_note = ""
 
     if status == STATUS_OK and not missing and not degraded:
         winners = dq.get("winners") or {}

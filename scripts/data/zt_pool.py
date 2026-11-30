@@ -7,7 +7,6 @@
 """
 
 import logging
-from datetime import datetime
 from typing import Optional
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -49,10 +48,14 @@ def get_zt_pool(date: str = "") -> dict:
 
     try:
         url = "https://push2ex.eastmoney.com/getTopicZTPool"
+        # P2-6（2026-11-30 review §13.5-2）：默认"今日"按北京时间取日，
+        # 不能用本机墙钟——UTC 主机上北京凌晨会请求到错误的交易日。
+        from dev.clock import market_now
+
         params = {
             "ut": _EASTMONEY_UT,
             "dpt": "wz.ztzt",
-            "date": date or datetime.now().strftime("%Y%m%d"),
+            "date": date or market_now().strftime("%Y%m%d"),
         }
         data = _http_get_json(url, params=params)
         pool = data.get("data", {}).get("pool", [])

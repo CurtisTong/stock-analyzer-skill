@@ -156,15 +156,16 @@ def refresh_panel(date: str = "") -> Optional[dict]:
     """
     global _cache, _cache_ts
 
-    # v1.28.0：datetime 在函数体内是局部名（下方有 from datetime import datetime），
-    # 提前到函数开头导入，避免 UnboundLocalError。
-    from datetime import datetime
+    # P2-6（2026-11-30 review §13.5-2）："今天是哪个交易日"统一用北京时间
+    # （dev.clock.market_now），不能用本机墙钟——UTC 主机上北京 00:00-08:00
+    # 会取到前一天/后一天的池数据。
+    from dev.clock import market_now
 
     # 缓存语义统一（P2-1）：无论显式 date 还是默认当日，都按 date 为 key
     # 做 TTL 缓存——此前只有 date="" 写缓存，显式历史日走旁路，同一份数据
     # 的缓存行为按参数分叉。
     if not date:
-        date = datetime.now().strftime("%Y%m%d")
+        date = market_now().strftime("%Y%m%d")
     now = time.time()
     with _cache_lock:
         # 最后一次写入都已超过 TTL → 所有条目必然过期，先清空（兼容旧 _cache_ts 语义）
@@ -248,8 +249,9 @@ def refresh_panel(date: str = "") -> Optional[dict]:
     # 回填历史日期的快照时会把"今天的跌停家数"写进历史快照（存档数据被污染，
     # 且该文件是回测/IC 的数据源，后续接上赚钱效应因子即成真前视）。
     # 现在只有采集当日才取该字段；历史回填一律留 None（诚实缺失）。
+    # P2-6（2026-11-30 review §13.5-2）："当日"同样按北京时间判定。
     limit_down_count = None
-    _today = datetime.now().strftime("%Y%m%d")
+    _today = market_now().strftime("%Y%m%d")
     if date == _today:
         try:
             from market_breadth import get_limit_data

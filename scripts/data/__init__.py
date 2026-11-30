@@ -24,8 +24,20 @@ from .config import get_config
 
 
 def _now_iso() -> str:
-    """获取当前时间的 ISO 格式字符串。"""
-    return datetime.now().isoformat()
+    """获取当前时间的 ISO 格式字符串（**北京时间墙上钟**）。
+
+    时区口径与 ``dev.clock.market_now`` / ``is_trading_hours`` 统一
+    （2026-11-30 review §13.5-2 P2-6）：海外/CI 主机（UTC）上 ``datetime.now()``
+    会给出错日时间，而 ``fetch_time`` 是 ``data_quality`` 判陈旧、判"收盘后仍
+    读到盘中价"的唯一依据。输出保持 naive ISO 字符串（不带 +08:00），
+    向后兼容既有缓存与消费方。
+    """
+    try:
+        from dev.clock import market_now
+
+        return market_now().replace(tzinfo=None).isoformat()
+    except Exception:
+        return datetime.now().isoformat()
 
 
 def _stamp_fetch_time(result):
@@ -173,7 +185,9 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
             # 若缓存 to_dict()（已归一化）再读回会双重归一化：total_cap 1696.94 亿
             # -> /1e8 -> 1.7e-5 亿，amount 1.72e9 元 -> ×10000 -> 1.72e13 元。
             # 见 get_finance() 同款模式（缓存 result 而非 to_dict()）。
-            return _dict_to_quote(cached)
+            # P1-3：请求侧代码是权威身份，缓存命中也必须透传（否则 sh000001
+            # 会被缓存里的裸代码归一化成 sz000001）。
+            return _dict_to_quote(cached, code)
 
     result = _quote_manager.fetch(code)
     if result is None or not isinstance(result, dict):
@@ -184,7 +198,8 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
     # fetch_time 都是"数据取回时刻"，而不是"解析/读取时刻"。
     result = _stamp_fetch_time(result)
 
-    quote = _dict_to_quote(result)
+    # P1-3：以请求侧归一化代码为身份，fetcher 回包 code 只做校验/日志。
+    quote = _dict_to_quote(result, code)
 
     if use_cache and quote.has_basic_data():
         # 缓存 fetcher 原始 dict（未归一化），读取时由 _dict_to_quote 单次归一化，
@@ -201,24 +216,37 @@ _TENCENT_BATCH_THRESHOLD = 200
 
 
 def _get_quotes_tencent_batch(codes: list) -> dict:
-    """腾讯批量取行情，返回 {归一化 code: Quote}；失败返回空 dict（不抛）。"""
-    from common import normalize_quote_code
+    """腾讯批量取行情，返回 {**请求侧归一化 code**: Quote}；失败返回空 dict（不抛）。
+
+    P1-3（2026-11-30 review §13.5-2）：``fetch_many`` 的回包按**裸 6 位代码**索引，
+    且同一 6 位代码在沪深二义（sh000001 上证指数 / sz000001 平安银行）。这里必须
+    用"请求侧归一化代码"回填 key 与 Quote.code，否则批量路径会把指数行情挂到
+    平安银行身份上。
+    """
+    from common import normalize_quote_code, plain_code
 
     try:
         from fetchers.quote.tencent_quote import TencentQuoteFetcher
 
-        raw = TencentQuoteFetcher().fetch_many([normalize_quote_code(c) for c in codes])
+        normalized = [normalize_quote_code(c) for c in codes]
+        # 裸代码 -> 请求侧归一化代码（同一批内以首次出现为准；指数与个股混批时
+        # 6 位代码可能撞车，属于调用方输入错误，不在这里静默纠正）
+        requested_by_plain: dict[str, str] = {}
+        for requested in normalized:
+            requested_by_plain.setdefault(plain_code(requested), requested)
+        raw = TencentQuoteFetcher().fetch_many(normalized)
     except Exception as exc:
         from common.exceptions import log_silent_fallback
 
         log_silent_fallback("data._get_quotes_tencent_batch", exc)
         return {}
     out = {}
-    for code, d in raw.items():
+    for raw_code, d in raw.items():
+        requested = requested_by_plain.get(plain_code(raw_code)) or raw_code
         try:
             # P1（§4.3）：批量路径同样固化取数时刻（本路径不落盘，但 Quote.fetch_time
             # 必须与真实取数时刻一致，不能被解析时刻替代）。
-            out[normalize_quote_code(code)] = _dict_to_quote(_stamp_fetch_time(d))
+            out[normalize_quote_code(requested)] = _dict_to_quote(_stamp_fetch_time(d), requested)
         except Exception as exc:
             from common.exceptions import log_silent_fallback
 
@@ -556,11 +584,28 @@ def _resolve_industry(d: dict, quote_code: str) -> str:
         else:
             raw_code = normalized
         return fetch_industry(raw_code) or ""
-    except Exception:
+    except Exception as e:  # noqa: BLE001 - 行业补全失败可回退空串，但必须留日志
+        from common.exceptions import log_silent_fallback
+
+        log_silent_fallback("data._resolve_industry", e)
         return ""
 
 
-def _dict_to_quote(d: dict) -> Quote:
+def _log_quote_code_mismatch(requested_code: str, returned_code: str) -> None:
+    """fetcher 回包 code 与请求不一致时留痕（身份仍以请求侧为准，P1-3）。"""
+    try:
+        requested = _normalize_quote_code(requested_code)
+        returned = _normalize_quote_code(returned_code)
+    except Exception as e:  # noqa: BLE001 - 仅日志辅助，归一化失败不应影响主流程
+        from common.exceptions import log_silent_fallback
+
+        log_silent_fallback("data._log_quote_code_mismatch", e)
+        return
+    if requested and returned and requested != returned:
+        logger.debug("行情 code 与请求不一致（以请求为准）: 请求=%s 返回=%s", requested, returned)
+
+
+def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
     """将 fetcher 返回的原始 dict 转为 Quote。
 
     volume/amount 归一化在此统一进行（单一真相源）：各 quote fetcher 保留
@@ -568,17 +613,29 @@ def _dict_to_quote(d: dict) -> Quote:
 
     name 字段统一调用 repair_tencent_name() 容错编码错位（GBK→UTF-8
     静默替换导致的乱码）。此层为最后兜底，任何 fetcher 返回的乱码均会被修正。
+
+    Args:
+        d: fetcher 原始 dict。
+        requested_code: 请求侧代码（P1-3，2026-11-30 review §13.5-2）。非空时以它
+            为 Quote 身份：fetcher 回包的 ``code`` 只作校验/日志。修复前用回包裸
+            代码再归一化，``sh000001`` 会被数字段猜成 ``sz000001``（与平安银行
+            同键）、``sz399001`` 直接丢前缀成 ``399001``。
     """
     from common.parsers import repair_tencent_name  # 延迟导入避免循环依赖
 
     to_float, to_int = _get_common_helpers()
     source = d.get("source", "")
-    quote_code = d.get("code", "")
+    raw_code = str(d.get("code") or "")
+    if requested_code:
+        _log_quote_code_mismatch(str(requested_code), raw_code)
+        quote_code = _normalize_quote_code(str(requested_code))
+    else:
+        quote_code = _normalize_quote_code(raw_code)
     # P1-7：最小数据源标记必须透传，否则 THS 的 0 占位估值会被当真实值。
     # 最小源未显式给 is_realtime 时按非实时处理（K 线端点天然非实时）。
     is_minimal = bool(d.get("is_minimal", False))
     return Quote(
-        code=_normalize_quote_code(quote_code),
+        code=quote_code,
         name=repair_tencent_name(d.get("name", "")),
         price=to_float(d.get("price")),
         prev_close=to_float(d.get("prev_close")),
@@ -593,16 +650,8 @@ def _dict_to_quote(d: dict) -> Quote:
         pe=to_float(d.get("pe")),
         pe_type=d.get("pe_type", ""),
         pb=to_float(d.get("pb")),
-        total_cap=_normalize_cap(
-            to_float(d.get("total_cap")),
-            source,
-            _normalize_quote_code(d.get("code", "")),
-        ),
-        circulating_cap=_normalize_cap(
-            to_float(d.get("circulating_cap")),
-            source,
-            _normalize_quote_code(d.get("code", "")),
-        ),
+        total_cap=_normalize_cap(to_float(d.get("total_cap")), source, quote_code),
+        circulating_cap=_normalize_cap(to_float(d.get("circulating_cap")), source, quote_code),
         source=source,
         # P1（2026-11-27 review §4.3）：fetch_time 由上层 _stamp_fetch_time() 固化；
         # 此处的 `or _now_iso()` 只兜底"未经 data 层取数"的直接构造方（如手工 dict）。

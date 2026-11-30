@@ -83,10 +83,19 @@ def main():
 
         缓存命中路径不经过 DataFetcherManager，既没有降级链也没有胜出源，
         只有行上的 fetch_time 能说明"这个价有多旧"——不判它就会把旧价渲染成 ok。
+
+        P1-4（2026-11-30 review §13.5-2）：把**请求侧代码**与总数透传给信封，
+        让"未返回标的"计入 missing_rows、降级链按标的归属；否则失败标的
+        （如 sh999999）的链会被贴到成功行上，missing_rows 恒 0。
         """
         from data.config import get_quote_cache_ttl
 
-        return dq.envelope_rows(records, staleness_ttl=get_quote_cache_ttl())
+        return dq.envelope_rows(
+            records,
+            staleness_ttl=get_quote_cache_ttl(),
+            codes=codes,
+            requested_count=len(codes),
+        )
 
     # P0-5：无数据不再是「打印 (无数据) + exit 0」——JSON 模式给合法错误对象，
     # 两种模式都以非 0 退出，下游才能区分"没取到"与"取到了空"。
