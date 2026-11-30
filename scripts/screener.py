@@ -19,7 +19,7 @@ import argparse
 import json
 
 from common import normalize_quote_code
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data.helpers import fetch_finance_first
 from strategies import (
     STRATEGIES,  # noqa: F401 — re-export（向后兼容：测试通过 screener.STRATEGIES 访问）
@@ -711,6 +711,17 @@ def _run_main(args):
             return
 
     rows = rows_partial
+
+    # P1-21（2026-11-30 审查）：无数据/全部失败不得 rc0 假绿。
+    # 空结果此前在 -j 下输出裸 `[]` + exit 0，调度/LLM 无法区分
+    # "跑完了没选到" 与 "根本没跑成"（无限代码/取数全失败）。
+    # 宏观 RED 主动暂停（halted）属于合法业务结论，保留原行为。
+    if not rows and not halted:
+        emit_error(
+            "选股结果为空：股票池无效、全部标的取数失败或已被过滤（可用 --codes 指定有效代码）",
+            args.json_output,
+            code="no_data",
+        )
 
     if args.json_output:
         _emit_json_with_validation(rows, args.strategy, envelope=getattr(args, "json_envelope", False))

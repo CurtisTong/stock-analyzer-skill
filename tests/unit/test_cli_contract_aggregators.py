@@ -1,0 +1,419 @@
+"""2026-11-30 审查 §6.1 P1-21/P1-22、§6.3 P1-15 回归测试。
+
+聚合型 CLI 的机器可读契约此前双向失效：
+- 面一（失败）：`screener/announcements/events/chip/chip_dist/industry_beta`
+  无数据/全失败仍 rc0（有的还输出"无重大事件"假结论）；`backtest`
+  的 `--all/--walk-forward/--optimize` 全失败仍 rc0，optimize 还把
+  `best_sharpe=-999` 当成功。
+- 面二（成功）：`factor_ic/multi_stock_backtest/backtest --benchmark`
+  的 `-j` stdout 混入中文进度或整段 markdown，`json.loads(stdout)` 必炸。
+
+测试策略：
+1. 子进程端到端驱动（与 tests/unit/test_fix_cli_contract_p2026.py 同风格）：
+   无数据路径断言 `exit != 0` + stdout 是合法 JSON 且含 error；
+   成功路径用有效代码断言 stdout 整体可 `json.loads`（网络不可用时退化为
+   断言失败路径仍是纯 JSON 并 skip，避免环境把契约测试变成假绿）。
+2. events 的「取数失败 vs 确实无事件」用离线 monkeypatch 覆盖数据层与输出层。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+PY = sys.executable
+
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def _run(script: str, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    """在仓库根目录跑脚本（显式 argv，捕获 stdout/stderr）。"""
+    return subprocess.run(
+        [PY, str(ROOT / "scripts" / script), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=str(ROOT),
+    )
+
+
+# ═══════════════════════════════════════════════════════════════
+# 面一：无数据/全失败 → 合法 JSON（含 error/error_code）+ 非 0 退出
+# ═══════════════════════════════════════════════════════════════
+
+FAILURE_CASES = [
+    pytest.param(
+        "screener.py",
+        ("-j", "--codes", "sh999999", "--strategy", "balanced"),
+        id="screener-empty-result",
+    ),
+    pytest.param("announcements.py", ("-j", "sh999999"), id="announcements-invalid-code"),
+    pytest.param("events.py", ("-j", "sh999999"), id="events-invalid-code"),
+    pytest.param("chip.py", ("-j", "sh999999"), id="chip-invalid-code"),
+    pytest.param("chip_dist.py", ("-j", "sh999999"), id="chip_dist-invalid-code"),
+    pytest.param("industry_beta.py", ("-j", "sh999999"), id="industry_beta-invalid-code"),
+    pytest.param(
+        "backtest.py",
+        ("-j", "--codes", "sh999999", "--all", "--days", "10", "--rounds", "2"),
+        id="backtest-all-no-result",
+    ),
+    pytest.param(
+        "backtest.py",
+        ("-j", "--codes", "sh999999", "--walk-forward", "--n-windows", "2", "--train-days", "20", "--test-days", "10"),
+        id="backtest-walk-forward-no-result",
+    ),
+    pytest.param(
+        "backtest.py",
+        ("-j", "--codes", "sh999999", "--optimize", "--days", "10", "--no-validate"),
+        id="backtest-optimize-no-result",
+    ),
+    pytest.param(
+        "factor_ic.py",
+        ("-j", "--codes", "sh999999", "--days", "10", "--rounds", "2"),
+        id="factor_ic-no-result",
+    ),
+    pytest.param(
+        "multi_stock_backtest.py",
+        ("-j", "--codes", "sh999999", "--strategies", "balanced", "--total-days", "10"),
+        id="multi_stock_backtest-no-result",
+    ),
+]
+
+
+@pytest.mark.parametrize("script,args", FAILURE_CASES)
+def test_aggregator_no_data_emits_json_error_and_nonzero(script, args):
+    """无数据/全失败必须是「JSON error + exit != 0」，不能 rc0 + 空结构。"""
+    cp = _run(script, *args)
+    assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；stdout={cp.stdout[:300]}"
+    payload = json.loads(cp.stdout)  # 失败时 stdout 必须是合法 JSON
+    assert payload.get("error"), f"{script} 缺少 error 字段: {payload}"
+    assert payload.get("error_code") in ("no_data", "compute_failed"), payload
+
+
+# ═══════════════════════════════════════════════════════════════
+# 面二：-j 成功 stdout 纯 JSON（进度/markdown 全部走 stderr）
+# ═══════════════════════════════════════════════════════════════
+
+SUCCESS_CASES = [
+    pytest.param(
+        "factor_ic.py",
+        ("-j", "--codes", "sh600519", "--days", "20", "--rounds", "2", "--top", "1"),
+        ("strategy", "ic", "samples"),
+        id="factor_ic-valid-code",
+    ),
+    pytest.param(
+        "multi_stock_backtest.py",
+        ("-j", "--codes", "sh600519", "--strategies", "balanced", "--total-days", "20", "--top", "1"),
+        ("has_result", "strategies", "benchmarks"),
+        id="multi_stock_backtest-valid-code",
+    ),
+    pytest.param(
+        "backtest.py",
+        ("-j", "--codes", "sh600519", "--days", "20", "--rounds", "2", "--benchmark", "sh000300"),
+        ("strategy", "data_quality"),
+        id="backtest-benchmark-valid-code",
+    ),
+]
+
+
+@pytest.mark.parametrize("script,args,required_keys", SUCCESS_CASES)
+def test_json_mode_stdout_is_pure_json(script, args, required_keys):
+    """`-j` 成功时 stdout 整体可直接 json.loads（不得混入进度/markdown）。"""
+    cp = _run(script, *args)
+    assert cp.stdout.strip(), f"{script} stdout 为空；stderr={cp.stderr[-400:]}"
+    # 整体可解析 = 没有进度/正文污染；解析失败时把 stdout 前 200 字打进断言便于定位
+    try:
+        payload = json.loads(cp.stdout)
+    except json.JSONDecodeError as exc:  # pragma: no cover - 失败时给证据
+        pytest.fail(f"{script} stdout 不是纯 JSON（{exc}）；stdout 前 200 字: {cp.stdout[:200]}")
+
+    if cp.returncode != 0:
+        # 网络/数据源不可用：成功路径未覆盖，但失败路径也必须是纯 JSON（契约仍成立）
+        assert payload.get("error"), f"{script} 失败但 stdout 无 error: {payload}"
+        pytest.skip(f"{script} 联网成功路径暂不可用（环境数据源失败），已断言失败路径纯 JSON")
+
+    for key in required_keys:
+        assert key in payload, f"{script} 缺少字段 {key}: {list(payload)[:8]}"
+
+
+# ═══════════════════════════════════════════════════════════════
+# events：区分「取数失败/标的无效」与「确实无事件」（离线）
+# ═══════════════════════════════════════════════════════════════
+
+
+def _fake_fetcher(name: str = "event_mock", result=None, exc: Exception | None = None):
+    """构造最小 event fetcher stub（供 fetch_with_breaker 属性访问）。"""
+    f = SimpleNamespace()
+    f.name = name
+    f.provider = "mock"
+    f.is_available = lambda: True
+    f.on_failure = lambda: None
+    f.on_success = lambda: None
+
+    def _fetch(*args, **kwargs):
+        if exc is not None:
+            raise exc
+        return result
+
+    f.fetch = _fetch
+    return f
+
+
+class _StaticRegistry:
+    def __init__(self, fetchers):
+        self._fetchers = fetchers
+
+    def get_all(self):
+        return self._fetchers
+
+
+def _patch_event_fetchers(monkeypatch, fetchers):
+    """替换 event 注册表（保留真实 fetch_with_breaker，异常/指标路径与生产一致）。"""
+    import data.event as event_mod
+
+    monkeypatch.setattr(event_mod, "_registry", _StaticRegistry(fetchers))
+    return event_mod
+
+
+class TestEventsFetchFailureVsNoEvents:
+    """P1-15：取数失败 ≠ 确实无事件。"""
+
+    def test_all_fetchers_failed_is_failed_not_no_events(self, monkeypatch):
+        fetchers = [
+            _fake_fetcher("f1", exc=ConnectionError("boom")),
+            _fake_fetcher("f2", exc=TimeoutError("timeout")),
+        ]
+        event_mod = _patch_event_fetchers(monkeypatch, fetchers)
+        result = event_mod.get_events("sh600519")
+        assert result["data_quality"]["status"] == "failed"
+        assert result["data_quality"]["conclusions_allowed"] is False
+        assert len(result["data_quality"]["failed_domains"]) == 2
+        assert "无重大事件" not in result["summary"]
+
+    def test_partial_failure_is_degraded_and_no_no_event_claim(self, monkeypatch):
+        fetchers = [
+            _fake_fetcher("ok", result={"type": "earnings", "items": []}),
+            _fake_fetcher("bad", exc=ConnectionError("boom")),
+        ]
+        event_mod = _patch_event_fetchers(monkeypatch, fetchers)
+        result = event_mod.get_events("sh600519")
+        assert result["data_quality"]["status"] == "degraded"
+        assert result["data_quality"]["failed_domains"] == ["bad"]
+        assert "无重大事件" not in result["summary"]
+        assert "无法下" in result["summary"] or "取数失败" in result["summary"]
+
+    def test_valid_code_no_events_stays_ok(self, monkeypatch):
+        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        event_mod = _patch_event_fetchers(monkeypatch, fetchers)
+        monkeypatch.setattr(event_mod, "_code_has_quote", lambda code: True)
+        result = event_mod.get_events("sh600519", probe_invalid_code=True)
+        assert result["data_quality"]["status"] == "ok"
+        assert "无重大事件" in result["summary"]
+
+    def test_invalid_code_marked_failed(self, monkeypatch):
+        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        event_mod = _patch_event_fetchers(monkeypatch, fetchers)
+        monkeypatch.setattr(event_mod, "_code_has_quote", lambda code: False)
+        result = event_mod.get_events("sh999999", probe_invalid_code=True)
+        assert result["data_quality"]["status"] == "failed"
+        assert "event.invalid_code" in result["data_quality"]["failed_domains"]
+        assert "无重大事件" not in result["summary"]
+
+    def test_probe_skipped_by_default_for_batch_consumers(self, monkeypatch):
+        """内部批量调用方（事件因子）不传 probe 时不得逐票探测行情。"""
+        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        event_mod = _patch_event_fetchers(monkeypatch, fetchers)
+        called = {"n": 0}
+
+        def _probe(code):
+            called["n"] += 1
+            return False
+
+        monkeypatch.setattr(event_mod, "_code_has_quote", _probe)
+        result = event_mod.get_events("sh600519")
+        assert called["n"] == 0
+        assert result["data_quality"]["status"] == "ok"
+
+
+class TestEventsCliContract:
+    """events.py CLI：失败 JSON + exit 1；degraded 输出 data_quality 且不改写摘要。"""
+
+    def _run_main(self, monkeypatch, capsys, payload):
+        import events
+
+        monkeypatch.setattr(events, "get_events", lambda code, days, **kw: payload)
+        monkeypatch.setattr(sys, "argv", ["events.py", "-j", "sh999999"])
+        code = 0
+        try:
+            events.main()
+        except SystemExit as exc:
+            code = exc.code
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    def test_failed_status_emits_json_error_and_exit1(self, monkeypatch, capsys):
+        payload = {
+            "code": "sh999999",
+            "query_days": 30,
+            "earnings": [],
+            "lockup": [],
+            "dividend": [],
+            "shareholder": [],
+            "violation": [],
+            "forecast": [],
+            "summary": "事件取数失败（2 个数据域失败），无法判断是否有重大事件",
+            "data_quality": {
+                "status": "failed",
+                "failed_domains": ["f1", "f2"],
+                "total_fetchers": 2,
+                "failed_count": 2,
+                "conclusions_allowed": False,
+            },
+        }
+        code, out, _err = self._run_main(monkeypatch, capsys, payload)
+        assert code == 1
+        result = json.loads(out)
+        assert result["error_code"] == "no_data"
+        assert result["error"]
+
+    def test_degraded_status_outputs_data_quality_without_no_event_claim(self, monkeypatch, capsys):
+        payload = {
+            "code": "sh600519",
+            "query_days": 30,
+            "earnings": [],
+            "lockup": [],
+            "dividend": [],
+            "shareholder": [],
+            "violation": [],
+            "forecast": [],
+            "summary": "部分事件数据域取数失败，无法判断是否有重大事件",
+            "data_quality": {
+                "status": "degraded",
+                "failed_domains": ["f1"],
+                "total_fetchers": 2,
+                "failed_count": 1,
+                "conclusions_allowed": False,
+            },
+        }
+        code, out, _err = self._run_main(monkeypatch, capsys, payload)
+        assert code == 0
+        result = json.loads(out)
+        assert result["data_quality"]["status"] == "degraded"
+        assert result["data_quality"]["failed_domains"] == ["f1"]
+        assert "无重大事件" not in result["summary"]
+
+
+# ═══════════════════════════════════════════════════════════════
+# 输出层离线断言（不依赖网络）
+# ═══════════════════════════════════════════════════════════════
+
+
+class TestBacktestPayloadHasResult:
+    """P1-21：optimize 的 best_sharpe=-999 不得判成功。"""
+
+    def test_optimize_sentinel_is_failure(self):
+        from backtest.cli import _payload_has_result
+
+        assert not _payload_has_result(
+            {"strategy": "balanced", "best_sharpe": -999, "all_results": [], "best_weights": {"quality": 0.28}}
+        )
+
+    def test_optimize_with_trials_is_success(self):
+        from backtest.cli import _payload_has_result
+
+        assert _payload_has_result(
+            {"strategy": "balanced", "best_sharpe": 1.2, "all_results": [{"sharpe": 1.2}], "best_weights": {}}
+        )
+
+    def test_walk_forward_requires_valid_window(self):
+        from backtest.cli import _payload_has_result
+
+        assert not _payload_has_result({"n_valid_windows": 0, "oos_total_return_pct": 0.0, "errors": ["x"]})
+        assert _payload_has_result({"n_valid_windows": 2, "oos_total_return_pct": 3.5})
+
+
+class TestIndustryBetaMainContract:
+    """industry_beta 的判空分支必须可达（beta=None 的 truthy dict）。"""
+
+    def test_beta_none_exits_nonzero_with_json_error(self, monkeypatch, capsys):
+        import industry_beta
+
+        monkeypatch.setattr(
+            industry_beta,
+            "compute_beta",
+            lambda *a, **k: {"stock_code": "sh999999", "beta": None, "n_observations": 0},
+        )
+        monkeypatch.setattr(sys, "argv", ["industry_beta.py", "-j", "sh999999"])
+        code = 0
+        try:
+            industry_beta.main()
+        except SystemExit as exc:
+            code = exc.code
+        out = capsys.readouterr().out
+        assert code == 1
+        payload = json.loads(out)
+        assert payload["error_code"] == "compute_failed"
+
+
+class TestAnnouncementsMainContract:
+    def test_empty_data_exits_nonzero_with_json_error(self, monkeypatch, capsys):
+        import announcements
+
+        announcements._LAST_DEGRADED["reason"] = None
+        monkeypatch.setattr(announcements, "fetch_announcements", lambda code, **kw: [])
+        monkeypatch.setattr(sys, "argv", ["announcements.py", "-j", "sh999999"])
+        code = 0
+        try:
+            announcements.main()
+        except SystemExit as exc:
+            code = exc.code
+        out = capsys.readouterr().out
+        assert code == 1
+        payload = json.loads(out)
+        assert payload["error_code"] == "no_data"
+
+
+class TestChipMainContract:
+    def test_all_domains_empty_exits_nonzero_with_json_error(self, monkeypatch, capsys):
+        import chip
+
+        monkeypatch.setattr(chip, "get_margin", lambda code, **kw: [])
+        monkeypatch.setattr(chip, "get_holders", lambda code, **kw: [])
+        monkeypatch.setattr(chip, "get_top_holders", lambda code, **kw: [])
+        monkeypatch.setattr(sys, "argv", ["chip.py", "-j", "sh999999"])
+        code = 0
+        try:
+            chip.main()
+        except SystemExit as exc:
+            code = exc.code
+        out = capsys.readouterr().out
+        assert code == 1
+        payload = json.loads(out)
+        assert payload["error_code"] == "no_data"
+
+
+class TestChipDistMainContract:
+    def test_chip_none_exits_nonzero_with_json_error(self, monkeypatch, capsys):
+        import chip_dist
+
+        monkeypatch.setattr(
+            chip_dist,
+            "analyze_one",
+            lambda code, window, bins: {"meta": {"code": code, "error": "无 K 线数据"}, "chip": None},
+        )
+        monkeypatch.setattr(sys, "argv", ["chip_dist.py", "-j", "sh999999"])
+        code = 0
+        try:
+            chip_dist.main()
+        except SystemExit as exc:
+            code = exc.code
+        out = capsys.readouterr().out
+        assert code == 1
+        payload = json.loads(out)
+        assert payload["error_code"] == "no_data"

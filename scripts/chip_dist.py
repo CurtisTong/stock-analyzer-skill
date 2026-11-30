@@ -32,7 +32,7 @@ import unicodedata  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 from common import err  # noqa: E402
-from common.cli_base import create_parser, handle_errors  # noqa: E402
+from common.cli_base import create_parser, emit_error, handle_errors  # noqa: E402
 from data.chip_dist import DEFAULT_BINS, DEFAULT_WINDOW, get_chip_distribution  # noqa: E402
 
 _SORT_KEYS = {
@@ -52,9 +52,22 @@ def _num(value, spec: str = "", dash: str = "-") -> str:
 
 
 def analyze_one(code: str, window: int, bins: int) -> dict:
-    """计算单只标的的成本分布，返回 {meta, chip}。"""
-    chip, meta = get_chip_distribution(code, window=window, bins=bins)
-    return {"meta": meta, "chip": chip}
+    """计算单只标的的成本分布，返回 {meta, chip}。
+
+    P1-21（2026-11-30 审查）：异常统一收敛成 meta.error + chip=None，
+    由 main 以 error JSON + 非 0 退出，避免 traceback/空 stdout。
+    """
+    try:
+        chip, meta = get_chip_distribution(code, window=window, bins=bins)
+        return {"meta": meta, "chip": chip}
+    except Exception as exc:  # noqa: BLE001 - 取数/计算异常统一转契约
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("chip_dist.analyze_one", exc)
+        return {
+            "meta": {"code": code, "as_of": "", "adjust": "", "degraded": [], "notes": [], "error": str(exc)},
+            "chip": None,
+        }
 
 
 def _resolve_codes(args) -> list:
@@ -233,14 +246,29 @@ def main():
 
     if len(codes) == 1:
         one = analyze_one(codes[0], args.window, args.bins)
+        # P1-21（2026-11-30 审查）：单股取数失败（无效代码/无 K 线）必须非 0 退出，
+        # 不得输出 chip:null + rc0 假绿。meta.error 携带失败原因。
+        if one.get("chip") is None:
+            emit_error(
+                f"成本分布计算失败：{(one.get('meta') or {}).get('error') or '数据不足'}",
+                args.json_output,
+                code="no_data",
+            )
         if args.json_output:
             print(json.dumps(one, ensure_ascii=False, indent=2, default=str))
         else:
             print(render_single(one))
         return
 
-    items = [_flat(analyze_one(c, args.window, args.bins)) for c in codes]
-    items = _apply_filters(items, args)
+    raw_items = [_flat(analyze_one(c, args.window, args.bins)) for c in codes]
+    # 批量：全部标的取数失败同样是非 0 失败（部分失败仍输出 failed 计数，保持可选股语义）
+    if raw_items and all(it.get("error") for it in raw_items):
+        emit_error(
+            f"成本分布计算失败：全部 {len(raw_items)} 只标的取数失败（代码无效或数据源不可用）",
+            args.json_output,
+            code="no_data",
+        )
+    items = _apply_filters(raw_items, args)
     items.sort(key=_SORT_KEYS[args.sort])
     if args.limit and args.limit > 0:
         items = items[: args.limit]

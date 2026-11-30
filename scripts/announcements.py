@@ -16,7 +16,7 @@ import sys
 import json
 import argparse
 from datetime import datetime, timedelta
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from common import http_get, err, DataError, cache_key_for_stock, cache_get, cache_set
 from common.utils import plain_code
 
@@ -226,6 +226,37 @@ def _emit_json(data: list, envelope: bool) -> None:
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _fail_if_no_data(data: list, args, label: str) -> None:
+    """P1-21（2026-11-30 审查）：无数据/取数失败必须非 0 退出，不得 rc0 空数组假绿。
+
+    - 解析失败（_LAST_DEGRADED 有值）→ compute_failed
+    - 请求成功但返回空（代码无效/接口无返回）→ no_data
+    文本模式同样以非 0 退出（错误信息走 stderr），保持"失败可被脚本识别"。
+    """
+    if data:
+        return
+    reason = _LAST_DEGRADED.get("reason")
+    if reason:
+        emit_error(f"{label}取数失败：{reason}（数据源返回无法解析）", args.json_output, code="compute_failed")
+    emit_error(
+        f"未获取到 {args.code} 的{label}数据（代码无效或数据源无返回）",
+        args.json_output,
+        code="no_data",
+    )
+
+
+def _fetch_or_fail(fetcher, args, label: str) -> list:
+    """取数异常 → 统一失败出口（JSON error + exit 1），避免 traceback/空 stdout。"""
+    try:
+        return fetcher(args.code)
+    except Exception as exc:  # noqa: BLE001 - 网络/解析异常统一转契约
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("announcements._fetch_or_fail", exc)
+        emit_error(f"{label}取数失败：{exc}", args.json_output, code="compute_failed")
+        return []  # 不可达，emit_error 已退出
+
+
 def _header() -> str:
     from common import data_quality as dq
 
@@ -253,7 +284,8 @@ def main():
         err("用法: announcements.py <代码> [announcements|reports] [-j|--json]")
 
     if args.mode == "reports":
-        data = fetch_reports(args.code)
+        data = _fetch_or_fail(fetch_reports, args, "研报")
+        _fail_if_no_data(data, args, "研报")
         if args.json_output:
             _emit_json(data, args.json_envelope)
         else:
@@ -261,7 +293,8 @@ def main():
             print(f"\n=== 研报 {args.code} ===")
             print(render_reports(data))
     else:
-        data = fetch_announcements(args.code)
+        data = _fetch_or_fail(fetch_announcements, args, "公告")
+        _fail_if_no_data(data, args, "公告")
         if args.json_output:
             _emit_json(data, args.json_envelope)
         else:

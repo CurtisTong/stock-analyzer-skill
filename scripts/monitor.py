@@ -4,7 +4,8 @@
 用法:
   python3 scripts/monitor.py              # 完整健康检查
   python3 scripts/monitor.py --cache      # 缓存状态
-  python3 scripts/monitor.py --sources    # 数据源状态（含健康度矩阵）
+  python3 scripts/monitor.py --sources    # 数据源配置状态（enabled+熔断；**不探活**）
+  python3 scripts/monitor.py --probe      # 真实探活：quote/kline/finance 各打一次真实请求
   python3 scripts/monitor.py --cleanup    # 清理过期缓存
   python3 scripts/monitor.py --json   # 输出结构化 JSON 日志
   python3 scripts/monitor.py -j       # 同上（-j/--json/--log-json 等价）
@@ -19,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import CACHE_DIR, cache_cleanup
+from common.exceptions.silent_fallback import log_silent_fallback
 
 
 def check_cache_status() -> dict:
@@ -80,8 +82,84 @@ def check_sources() -> dict:
     return result
 
 
+def check_probe() -> dict:
+    """真实探活：对 quote / kline / finance 各打一次真实取数，返回可用性与耗时。
+
+    2026-11-30 review §6.1 P1-2：``--sources`` 只读 `enabled + 熔断器状态`
+    （新进程恒 CLOSED），腾讯 K 线恒 501、akshare 恒 AttributeError 时仍全绿，
+    而 `skills/_shared/references/guardrails.md` 却指示 LLM 用它"探活"。
+    本函数是**唯一**回答"这个源现在能不能出数"的入口（显式 --probe 才走网络）。
+    """
+    import time
+
+    results: dict = {}
+    from finance import fetch as fetch_finance
+    from kline import fetch as fetch_kline
+    from quote import fetch_batch
+
+    steps = {
+        "quote": lambda: fetch_batch(["sh600519"], use_cache=False),
+        "kline": lambda: fetch_kline("sh600519", 240, 5, use_cache=False),
+        "finance": lambda: fetch_finance("sh600519", use_cache=False),
+    }
+    for domain, fn in steps.items():
+        started = time.time()
+        try:
+            payload = fn()
+            rows = len(payload) if isinstance(payload, (list, tuple)) else (1 if payload else 0)
+            source = ""
+            if isinstance(payload, (list, tuple)) and payload:
+                first = payload[0]
+                if isinstance(first, dict):
+                    source = str(first.get("source") or "")
+                elif isinstance(first, (list, tuple)) and first:
+                    source = str(getattr(first[0], "source", "") or "")
+                else:
+                    source = str(getattr(first, "source", "") or "")
+            results[domain] = {
+                "ok": rows > 0,
+                "elapsed_s": round(time.time() - started, 2),
+                "rows": rows,
+                "source": source,
+                "error": "" if rows > 0 else "empty（无数据）",
+            }
+        except Exception as e:  # noqa: BLE001 - 探活需报告任意失败原因
+            log_silent_fallback(f"monitor.check_probe.{domain}", e)
+            results[domain] = {
+                "ok": False,
+                "elapsed_s": round(time.time() - started, 2),
+                "rows": 0,
+                "source": "",
+                "error": f"{type(e).__name__}: {e}"[:240],
+            }
+    ok_count = sum(1 for v in results.values() if v["ok"])
+    return {
+        "probed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "domains": results,
+        "summary": {"total": len(results), "ok": ok_count, "failed": len(results) - ok_count},
+    }
+
+
+def format_probe(report: dict) -> str:
+    """格式化真实探活结果。"""
+    lines = [f"🔎 真实探活（{report['probed_at']}）"]
+    lines.append("=" * 64)
+    lines.append(f"  {'数据域':<10}{'结果':<8}{'耗时':<10}{'数据源':<12}说明")
+    lines.append("-" * 64)
+    for domain, info in report["domains"].items():
+        status = "✅ ok" if info["ok"] else "❌ 失败"
+        note = f"{info['rows']} 行" if info["ok"] else info["error"]
+        lines.append(f"  {domain:<10}{status:<8}{info['elapsed_s']:<10}{info['source']:<12}{note}")
+    summary = report["summary"]
+    lines.append("-" * 64)
+    lines.append(f"  合计: {summary['ok']}/{summary['total']} 可用，{summary['failed']} 失败")
+    if summary["failed"]:
+        lines.append("  ⚠️ 存在不可用数据域：依赖该域的分析会降级，请按错误原因换源或稍后重试")
+    return "\n".join(lines)
+
+
 def format_sources_table(sources: dict) -> str:
-    """格式化数据源健康度矩阵为人类可读表格。"""
+    """格式化数据源表格（配置状态，不探活）。"""
     lines = []
     for domain, fetchers in sources.items():
         lines.append(f"=== {domain} 数据源 ===")
@@ -194,7 +272,8 @@ def run_health_check(log_json: bool = False) -> None:
             for prefix, count in sorted(cache_info["by_prefix"].items()):
                 print(f"    {prefix}: {count} 个")
 
-        print(f"\n--- 数据源状态 ({available_fetchers}/{total_fetchers} 可用) ---")
+        print(f"\n--- 数据源配置状态（{available_fetchers}/{total_fetchers} enabled 且未熔断）---")
+        print("    ⚠️ 这是配置状态，不代表端点可用；真实探活用 `python3 scripts/monitor.py --probe`")
         print(format_sources_table(sources_info))
 
         print("--- 风控面冷却 ---")
@@ -226,7 +305,12 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(description="数据源健康检查和缓存监控")
     parser.add_argument("--cache", action="store_true", help="显示缓存状态")
-    parser.add_argument("--sources", action="store_true", help="显示数据源状态（含健康度矩阵）")
+    parser.add_argument(
+        "--sources",
+        action="store_true",
+        help="显示数据源配置状态（enabled+熔断，不探活；探活用 --probe）",
+    )
+    parser.add_argument("--probe", action="store_true", help="真实探活 quote/kline/finance（真实网络请求）")
     parser.add_argument("--cleanup", action="store_true", help="清理过期缓存")
     parser.add_argument(
         "-j",
@@ -259,6 +343,12 @@ def main() -> None:
                 print("\n按类型分布:")
                 for prefix, count in sorted(cache_info["by_prefix"].items()):
                     print(f"  {prefix}: {count} 个")
+    elif args.probe:
+        report = check_probe()
+        if args.log_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_probe(report))
     elif args.sources:
         sources_info = check_sources()
         if args.log_json:

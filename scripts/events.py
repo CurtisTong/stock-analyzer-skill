@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data.event import get_events
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from common import normalize_quote_code
 
 
@@ -94,8 +94,15 @@ def format_events_text(events: dict) -> str:
             "forecast",
         ]
     )
+    fetch_status = (events.get("data_quality") or {}).get("status", "ok")
     if not has_events:
-        lines.append(f"近 {events['query_days']} 日无重大事件")
+        # P1-15（2026-11-30 审查）：取数失败/标的无效不得渲染成"无重大事件"。
+        if fetch_status == "failed":
+            lines.append("❌ 事件取数失败，无法判断是否有重大事件")
+        elif fetch_status == "degraded":
+            lines.append("⚠️ 部分事件数据域取数失败，无法判断是否有重大事件")
+        else:
+            lines.append(f"近 {events['query_days']} 日无重大事件")
 
     lines.append(f"\n🎯 {events['summary']}")
     return "\n".join(lines)
@@ -108,12 +115,17 @@ _LAST_DEGRADED: dict = {"reason": None}
 def _data_quality_payload(events: dict) -> dict:
     from common import data_quality as dq
 
+    quality = events.get("data_quality") or {}
+    status = quality.get("status", "ok")
     reason = _LAST_DEGRADED.get("reason")
+    failed = ("event",) if (reason or status == "failed") else ()
+    degraded = ("event",) if status == "degraded" else ()
     return dq.envelope(
         {"events": events},
         required=("event",),
         field_map={"event": ()},
-        failed=("event",) if reason else (),
+        failed=failed,
+        degraded=degraded,
     )
 
 
@@ -130,7 +142,21 @@ def main():
     args.code = normalize_quote_code(args.code)
 
     _LAST_DEGRADED["reason"] = None
-    events = get_events(args.code, args.days)
+    events = get_events(args.code, args.days, probe_invalid_code=True)
+
+    fetch_quality = events.get("data_quality") or {}
+    fetch_status = fetch_quality.get("status", "ok")
+    # P1-15：全失败/标的无效 → 失败契约（JSON + 非 0），不得输出"无重大事件"假绿。
+    if fetch_status == "failed":
+        failed_domains = fetch_quality.get("failed_domains") or []
+        detail = ", ".join(str(d) for d in failed_domains) or "全部数据域失败"
+        emit_error(
+            f"事件取数失败：{args.code} 无有效事件数据（{detail}）",
+            args.json_output,
+            code="no_data",
+        )
+    if fetch_status == "degraded":
+        _LAST_DEGRADED["reason"] = "events.partial"
 
     from common import data_quality as dq
 

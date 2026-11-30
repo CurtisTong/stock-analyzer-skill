@@ -24,7 +24,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.cli_base import create_parser, handle_errors  # noqa: E402
+from common.cli_base import create_parser, emit_error, handle_errors  # noqa: E402
+
+
+def _progress(args, *parts, **kwargs):
+    """进度/提示输出：`-j` 模式写 stderr（stdout 只能是 JSON），文本模式写 stdout。"""
+    stream = sys.stderr if getattr(args, "json_output", False) else sys.stdout
+    kwargs.setdefault("flush", True)
+    print(*parts, file=stream, **kwargs)
 
 
 def _load_universe(count: int = 20):
@@ -42,17 +49,16 @@ def cmd_evaluate(args):
     load_ic()  # 刷新 IC 健康状态（缺失/全 0/过期 → stale）
     _st = ic_status()
     if _st["stale"]:
-        print(
+        _progress(
+            args,
             f"⚠️ 现有 IC 不可用（reason={_st['reason']}）：" "本次不调整权重，评估结果需 --save 才会写入",
-            flush=True,
         )
 
     codes = [c.strip() for c in args.codes.split(",")] if args.codes else _load_universe(args.universe)
     if not codes:
-        print("❌ 无可用股票池", file=sys.stderr)
-        return 1
+        emit_error("无可用股票池", args.json_output, code="no_data")
 
-    print(f"回测 {args.strategy}（{len(codes)} 只，{args.days} 日）...", flush=True)
+    _progress(args, f"回测 {args.strategy}（{len(codes)} 只，{args.days} 日）...")
     report = run_backtest(
         args.strategy,
         codes,
@@ -62,13 +68,11 @@ def cmd_evaluate(args):
         benchmark=args.benchmark or None,
     )
     if "error" in report:
-        print(f"❌ 回测失败: {report['error']}", file=sys.stderr)
-        return 1
+        emit_error(f"回测失败: {report['error']}", args.json_output, code="compute_failed")
 
     selections = report.get("selections") or []
     if not selections:
-        print("❌ 回测无选股明细", file=sys.stderr)
-        return 1
+        emit_error("回测无选股明细", args.json_output, code="no_data")
 
     ic_all = compute_all_factor_ic(selections)
     ic_by_regime = compute_ic_by_regime(selections)

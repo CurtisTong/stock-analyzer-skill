@@ -18,6 +18,8 @@
 """
 
 import argparse
+import json
+import sys
 from common.cli_base import create_parser, handle_errors
 from datetime import datetime
 from pathlib import Path
@@ -330,6 +332,81 @@ def format_report(
     return "\n".join(lines)
 
 
+def _has_valid_result(entry: dict) -> bool:
+    """单条回测结果是否真的产出了指标（无 error 且 total_return_pct 非 None）。
+
+    run_backtest 在 K 线不足时会返回 metrics 全为 None 的 dict 而非 error 键，
+    只看 `"error" not in entry` 会把"没跑成"当成功（P1-21 同类假绿）。
+    """
+    if "error" in entry:
+        return False
+    result = entry.get("result") or {}
+    if result.get("error"):
+        return False
+    return result.get("total_return_pct") is not None
+
+
+def build_json_summary(
+    strategy_results: list[dict],
+    benchmark_results: list[dict],
+    codes: list[str],
+    *,
+    total_days: int = 60,
+    holding_days: int = 5,
+    top_n: int = 5,
+) -> dict:
+    """`-j` 模式的 JSON 摘要（P1-22：stdout 只能是 JSON，markdown 走 stderr）。
+
+    只保留可机器消费的指标字段，不内嵌 markdown 正文；`has_result` 为 False
+    表示全部策略回测失败（调用方据此以非 0 退出，不得 rc0 假绿）。
+    """
+    strategies = []
+    for entry in strategy_results:
+        row = {
+            "strategy": entry.get("strategy"),
+            "codes_count": entry.get("codes_count"),
+            "effective_universe_size": entry.get("effective_universe_size"),
+        }
+        if "error" in entry:
+            row["error"] = entry["error"]
+        else:
+            r = entry.get("result") or {}
+            for key in (
+                "total_return_pct",
+                "avg_return_pct",
+                "win_rate_pct",
+                "sharpe_ratio",
+                "max_drawdown_pct",
+                "alpha",
+            ):
+                row[key] = r.get(key)
+            if not _has_valid_result(entry):
+                row["error"] = "回测无有效结果（K 线不足或取数失败）"
+        strategies.append(row)
+
+    benchmarks = []
+    for entry in benchmark_results:
+        row = {"benchmark": entry.get("benchmark"), "code": entry.get("code")}
+        if "error" in entry:
+            row["error"] = entry["error"]
+        else:
+            r = entry.get("result") or {}
+            for key in ("total_return_pct", "avg_return_pct", "sharpe_ratio", "max_drawdown_pct"):
+                row[key] = r.get(key)
+        benchmarks.append(row)
+
+    return {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "codes_count": len(codes),
+        "total_days": total_days,
+        "holding_days": holding_days,
+        "top_n": top_n,
+        "has_result": any(_has_valid_result(entry) for entry in strategy_results),
+        "strategies": strategies,
+        "benchmarks": benchmarks,
+    }
+
+
 def main() -> None:
     parser = create_parser(description="外样本多股票回测 + 基准对比")
     parser.add_argument("--codes", help="逗号分隔股票代码列表（默认 50 只跨板块）")
@@ -358,17 +435,26 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # P1-22（2026-11-30 审查）：`-j` 成功时 stdout 只能是 JSON。
+    # 进度与 markdown 正文在 JSON 模式下一律写 stderr。
+    json_mode = bool(args.json_output)
+
+    def _progress(*parts, **kwargs):
+        stream = sys.stderr if json_mode else sys.stdout
+        kwargs.setdefault("flush", True)
+        print(*parts, file=stream, **kwargs)
+
     codes = load_codes(args.codes, args.pool_type)
     strategies = [s.strip() for s in args.strategies.split(",") if s.strip()]
 
-    print(f"📊 股票池: {len(codes)} 只")
-    print(f"🎯 策略: {', '.join(strategies)}")
-    print(f"⏱️  回测窗口: {args.total_days} 日 / 持有 {args.holding_days} 日 / top {args.top}")
-    print()
+    _progress(f"📊 股票池: {len(codes)} 只")
+    _progress(f"🎯 策略: {', '.join(strategies)}")
+    _progress(f"⏱️  回测窗口: {args.total_days} 日 / 持有 {args.holding_days} 日 / top {args.top}")
+    _progress()
 
     strategy_results = []
     for sname in strategies:
-        print(f"⏳ 跑策略 {sname} ...")
+        _progress(f"⏳ 跑策略 {sname} ...")
         result = run_one_strategy(
             sname,
             codes,
@@ -378,21 +464,21 @@ def main() -> None:
         )
         strategy_results.append(result)
         if "error" in result:
-            print(f"   ❌ {result['error']}")
+            _progress(f"   ❌ {result['error']}")
         else:
             r = result["result"]
-            print(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%, 胜率 {r.get('win_rate_pct', 0):.1f}%")
+            _progress(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%, 胜率 {r.get('win_rate_pct', 0):.1f}%")
 
     benchmark_results = []
     for code, name in BENCHMARKS:
-        print(f"⏳ 跑基准 {name}({code}) ...")
+        _progress(f"⏳ 跑基准 {name}({code}) ...")
         result = run_benchmark(code, name, total_days=args.total_days, holding_days=args.holding_days)
         benchmark_results.append(result)
         if "error" in result:
-            print(f"   ❌ {result['error']}")
+            _progress(f"   ❌ {result['error']}")
         else:
             r = result["result"]
-            print(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%")
+            _progress(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%")
 
     report = format_report(
         strategy_results,
@@ -402,13 +488,36 @@ def main() -> None:
         holding_days=args.holding_days,
     )
 
+    summary = build_json_summary(
+        strategy_results,
+        benchmark_results,
+        codes,
+        total_days=args.total_days,
+        holding_days=args.holding_days,
+        top_n=args.top,
+    )
+
     if args.output:
         out_path = PKG_ROOT / args.output
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(report, encoding="utf-8")
-        print(f"\n📝 报告已写入: {args.output}")
+        _progress(f"\n📝 报告已写入: {args.output}")
+    elif json_mode:
+        # markdown 是给人看的正文，JSON 模式下不占 stdout
+        print("\n" + report, file=sys.stderr)
     else:
         print("\n" + report)
+
+    if json_mode:
+        if not summary["has_result"]:
+            summary["error"] = "多股票回测无有效结果（全部策略回测失败或 K 线不足）"
+            summary["error_code"] = "no_data"
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if not summary["has_result"]:
+            sys.exit(1)
+    elif not summary["has_result"]:
+        print("❌ 多股票回测无有效结果（全部策略回测失败或 K 线不足）", file=sys.stderr)
+        sys.exit(1)
 
     if args.update_validation:
         _update_validation(

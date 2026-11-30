@@ -238,9 +238,13 @@ class TestEventGetEvents:
         return fets
 
     def test_no_fetchers_empty_summary(self, monkeypatch):
+        """无可用 fetcher = 数据域整体失败，不得渲染成"无重大事件"（P1-15）。"""
         monkeypatch.setattr(event._registry, "get_all", lambda: [])
         r = event.get_events("sh600519")
-        assert r["summary"] == "近 30 日无重大事件"
+        assert r["summary"] != "近 30 日无重大事件"
+        assert "取数失败" in r["summary"]
+        assert r["data_quality"]["status"] == "failed"
+        assert r["data_quality"]["conclusions_allowed"] is False
         assert r["code"] == "sh600519"
 
     def test_aggregates_types_and_summary(self, monkeypatch):
@@ -304,12 +308,15 @@ class TestEventGetEvents:
         assert "📋 业绩预告(预增): 2026-08-03" in r["summary"]
 
     def test_fetcher_exception_skipped(self, monkeypatch):
+        """唯一 fetcher 抛异常 = 取数失败，不得渲染成"无重大事件"（P1-15）。"""
         fets = self._fets(earnings={"type": "earnings", "items": []})
         fets[0].fetch = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("boom"))
         monkeypatch.setattr(event._registry, "get_all", lambda: fets)
         r = event.get_events("sh600519")
         assert r["earnings"] == []
-        assert r["summary"] == "近 30 日无重大事件"
+        assert "无重大事件" not in r["summary"]
+        assert r["data_quality"]["status"] == "failed"
+        assert r["data_quality"]["failed_domains"]
 
     def test_fetcher_without_items_ignored(self, monkeypatch):
         fets = self._fets(earnings={"type": "earnings", "items": []})

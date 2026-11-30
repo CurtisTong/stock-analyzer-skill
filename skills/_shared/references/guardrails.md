@@ -140,7 +140,7 @@
 
 4. **遇到接口被风控 (HTTP 000 / Empty reply)** 不要反复试错
    - 立即切换到封装好的备选接口（如 `sector_summary.py --source ths`）
-   - 或调用 `scripts/monitor.py --sources --json` 查看数据源健康度矩阵
+   - 或调用 `scripts/monitor.py --probe --json` 真实探活（`--sources` 只是配置状态，不探活）
 
 ## 八、整体任务超时（v1.20.1 新增）
 
@@ -156,4 +156,4 @@
 
 - 启动后台 screener 任务前应主动告知"预计耗时 60-600s"
 - 任务超时后不要"继续等待", 应立即 `TaskStop` 释放资源
-- 如果数据源持续超时, 先 `python3 scripts/monitor.py --sources --json` 探活
+- 如果数据源持续超时, 先 `python3 scripts/monitor.py --probe --json` 探活（`--sources` 只显示配置状态，不代表端点可用）

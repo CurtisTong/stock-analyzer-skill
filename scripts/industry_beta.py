@@ -341,8 +341,15 @@ def main():
     args = parser.parse_args()
 
     result = compute_beta(args.stock_code, index_code=args.index, window=args.window)
-    if not result:
-        emit_error("Beta 计算失败（K 线不足或基准指数不可用）", args.json_output, code="compute_failed")
+    # P1-21（2026-11-30 审查）：compute_beta 在 K 线缺失/观测不足时返回的是
+    # **truthy dict**（beta=None），旧 `if not result` 判空分支不可达 →
+    # `-j sh999999` 输出 {"beta": null} + exit 0。按 beta 是否为 None 判定失败。
+    if not result or result.get("beta") is None:
+        emit_error(
+            "Beta 计算失败（K 线不足或基准指数不可用）",
+            args.json_output,
+            code="compute_failed",
+        )
 
     if args.json_output:
         import json

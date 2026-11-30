@@ -393,9 +393,13 @@ def _payload_has_result(payload: dict) -> bool:
     # walk-forward：有有效窗口且给出 OOS 收益即算成功
     if payload.get("n_valid_windows"):
         return payload.get("oos_total_return_pct") is not None
-    # optimize：有最优夏普且试验列表非空
+    # optimize：有最优夏普且试验列表非空。
+    # P1-21（2026-11-30 审查）：best_sharpe=-999 是"没有任何有效试验"的哨兵值，
+    # 旧实现只判 `is not None` 就返回 True，把全失败当成功（还会输出 -999）。
     if payload.get("best_sharpe") is not None:
-        return bool(payload.get("all_results") or payload.get("best_weights"))
+        if payload.get("best_sharpe") == -999:
+            return False
+        return bool(payload.get("all_results"))
     return False
 
 
@@ -571,8 +575,15 @@ def main():
         )
         wf_result = run_walk_forward(config)
         d = wf_result.to_dict()
+        has_result = _payload_has_result(d)
         if args.json:
-            print(json.dumps(_with_data_quality(d), ensure_ascii=False, indent=2))
+            payload = _with_data_quality(d)
+            if not has_result:
+                payload["error"] = "Walk-forward 回测无有效窗口（全部窗口数据不足/取数失败）"
+                payload["error_code"] = "no_data"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if not has_result:
+                sys.exit(1)
         else:
             print(f"\n{'指标':<20} {'OOS':>10} {'IS(参考)':>10}")
             print("-" * 42)
@@ -600,12 +611,23 @@ def main():
                     "is_degraded": any(w.get("status") != "ok" for w in wf_result.windows),
                 }
             )
+            # P1-21：全窗口失败（无有效 OOS 结果）必须非 0 退出，不得 rc0 假绿。
+            if not has_result:
+                print("❌ Walk-forward 回测无有效窗口（全部窗口数据不足/取数失败）", file=sys.stderr)
+                sys.exit(1)
 
     elif args.optimize:
         _progress(f"\n🔧 优化策略权重: {args.strategy}")
         result = optimize_weights(codes, args.strategy, args.top, args.days, validate=args.validate, **cost_kwargs)
+        has_result = _payload_has_result(result)
         if args.json:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            payload = _with_data_quality(result)
+            if not has_result:
+                payload["error"] = "权重优化无有效试验（全部回测失败或 K 线不足），best_sharpe=-999 不是成功结果"
+                payload["error_code"] = "no_data"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if not has_result:
+                sys.exit(1)
         else:
             print(f"\n最优权重: {result['best_weights']}")
             print(f"最优夏普: {result['best_sharpe']:.3f}")
@@ -642,6 +664,10 @@ def main():
                     "data_sources": ["K线(多源聚合)"],
                 }
             )
+            # P1-21：无有效试验（best_sharpe=-999）不是成功，必须非 0 退出。
+            if not has_result:
+                print("❌ 权重优化无有效试验（全部回测失败或 K 线不足）", file=sys.stderr)
+                sys.exit(1)
 
     elif args.all:
         _progress(
@@ -663,7 +689,17 @@ def main():
             scenarios=scenarios,
             **cost_kwargs,
         )
+        # P1-21：全部策略都失败（无 total_return_pct/error 占满）不得 rc0 假绿。
+        valid_reports = [r for r in results.values() if isinstance(r, dict) and _payload_has_result(r)]
         if args.json:
+            if not valid_reports:
+                payload = {
+                    "error": "策略比较无有效结果（全部策略回测失败或 K 线不足）",
+                    "error_code": "no_data",
+                    "strategies": results,
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                sys.exit(1)
             print(json.dumps(results, ensure_ascii=False, indent=2))
         else:
             header = (
@@ -706,13 +742,18 @@ def main():
             # 报告尾行：时间戳 + 数据源
             any_meta = next((r.get("meta") for r in results.values() if r.get("meta")), None)
             _print_report_meta(any_meta)
+            # P1-21：全部策略失败时文本模式同样以非 0 退出
+            if not valid_reports:
+                print("❌ 策略比较无有效结果（全部策略回测失败或 K 线不足）", file=sys.stderr)
+                sys.exit(1)
 
     else:
         _progress(
             f"\n📈 回测策略: {args.strategy} (top={args.top}, days={args.days}, rounds={args.rounds})",
         )
         if benchmarks:
-            print(f"   基准: {', '.join(benchmarks)}")
+            # P1-22：进度行在 JSON 模式必须走 stderr（_progress 已按模式分流）
+            _progress(f"   基准: {', '.join(benchmarks)}")
         report = run_backtest(
             args.strategy,
             codes,

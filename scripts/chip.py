@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data.chip import get_margin, get_holders, get_top_holders
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from common import normalize_quote_code
 from typing import Any
 
@@ -163,6 +163,16 @@ def main():
 
     if args.top_holders or show_all:
         result["top_holders"] = get_top_holders(args.code)
+
+    # P1-21（2026-11-30 审查）：请求的数据域全部为空 → 无效代码/取数失败，
+    # 必须非 0 退出，不得输出空结构 + rc0 假绿。部分域为空仍按原样输出。
+    requested = [key for key in ("margin", "holders", "top_holders") if key in result]
+    if requested and not any(result.get(key) for key in requested):
+        emit_error(
+            f"未获取到 {args.code} 的资金面数据（代码无效或数据源取数失败）",
+            args.json_output,
+            code="no_data",
+        )
 
     # JSON 输出
     if args.json_output:
