@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from experts import list_active_experts  # noqa: E402
 from experts.scoring import score_expert_precise  # noqa: E402
+from experts.types import ABSTAIN  # noqa: E402
 from common.exceptions.silent_fallback import log_silent_fallback
 
 TREND_MAP = {
@@ -60,6 +61,100 @@ def fetch_json(cmd: list[str], timeout: int = 60) -> dict:
         return {"error": f"non-json output: {r.stdout[:200]}"}
 
 
+# 核心数据域：任一为空/报错都不该被当成"真实数据"打分。
+# docs/code-review-2026-11-30.md §5 P0-2：子进程解释器不可用时这些域全是
+# error dict，旧实现仍让专家在空数据上打分；现在由 assess_data_quality()
+# 统一判定，全部失败则全体弃权并在 stderr 显式说明原因。
+CORE_DATA_DOMAINS = ("quote", "finance", "tech")
+
+
+def _payload_unavailable(payload: object) -> bool:
+    """fetch_json 结果是否不可用：None / 空容器 / 含 error 键。"""
+    if payload is None:
+        return True
+    if isinstance(payload, dict):
+        return bool(payload.get("error")) or len(payload) == 0
+    if isinstance(payload, (list, tuple)):
+        return len(payload) == 0
+    return True
+
+
+def _finance_unavailable(raw_meta: dict) -> bool:
+    """财务域不可用判定：响应失败，或 {code: [records]} 里没有任何记录。"""
+    resp = raw_meta.get("finance_raw")
+    if _payload_unavailable(resp):
+        return True
+    if not isinstance(resp, dict):
+        return True
+    return not any(isinstance(records, list) and records for records in resp.values())
+
+
+def assess_data_quality(raw_meta: dict) -> dict:
+    """核心数据域可用性信封（P0-2 数据守卫）。
+
+    Returns:
+        {
+            "status": "ok"|"partial"|"failed",
+            "required": [...],
+            "failed_domains": [...],
+            "missing_domains": [...],
+            "conclusions_allowed": bool,
+            "source": "experts_cli",
+        }
+    """
+    failed: list[str] = []
+    if _payload_unavailable(raw_meta.get("quote")):
+        failed.append("quote")
+    if _finance_unavailable(raw_meta):
+        failed.append("finance")
+    if _payload_unavailable(raw_meta.get("tech")):
+        failed.append("tech")
+
+    if len(failed) == len(CORE_DATA_DOMAINS):
+        status = "failed"
+    elif failed:
+        status = "partial"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "required": list(CORE_DATA_DOMAINS),
+        "failed_domains": failed,
+        "missing_domains": list(failed),
+        "conclusions_allowed": status == "ok",
+        "source": "experts_cli",
+    }
+
+
+def _abstain_results(profiles: list, reason: str) -> list[dict]:
+    """核心数据全失败时的弃权结果（不调用评分链路）。"""
+    return [
+        {
+            "name": p.name,
+            "group": p.group,
+            "score": None,
+            "direction": ABSTAIN,
+            "abstain": True,
+            "abstain_reason": reason,
+            "method": "data_unavailable",
+            "dim_scores": {},
+        }
+        for p in profiles
+    ]
+
+
+def _warn_data_failure(code: str, data_quality: dict, total: int) -> str:
+    """把核心域失败原因打到 stderr（一行），返回原因文案。"""
+    failed = "、".join(data_quality.get("failed_domains") or [])
+    if data_quality.get("status") == "failed":
+        reason = f"核心数据域全部失败（{failed}），{total}/{total} 位专家弃权，不产出评分/结论"
+        print(f"⚠ experts_cli: {code.upper()} {reason}；见 raw_meta.*.error", file=sys.stderr)
+    else:
+        reason = f"部分核心数据域失败（{failed}），保留打分但结论强度下调"
+        print(f"⚠ experts_cli: {code.upper()} {reason}", file=sys.stderr)
+    return reason
+
+
 def build_stock_data(code: str) -> tuple[dict, dict]:
     """从 quote/finance/kline/market_anchor 构造 score_expert_precise 入参。
 
@@ -72,7 +167,7 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
     raw_meta: dict = {"code": code_upper}
 
     # 1. 行情
-    quote_resp = fetch_json(["python3", "scripts/quote.py", code_lower, "-j"])
+    quote_resp = fetch_json([sys.executable, "scripts/quote.py", code_lower, "-j"])
     raw_meta["quote"] = quote_resp
     quote = {}
     if isinstance(quote_resp, list) and quote_resp:
@@ -81,7 +176,7 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
         quote = quote_resp
 
     # 2. 财务（取最近 1 期作为代表）
-    fin_resp = fetch_json(["python3", "scripts/finance.py", "-c", code_lower, "-j"])
+    fin_resp = fetch_json([sys.executable, "scripts/finance.py", "-c", code_lower, "-j"])
     raw_meta["finance_raw"] = fin_resp
     fin = {}
     if isinstance(fin_resp, dict) and code_upper in fin_resp:
@@ -91,7 +186,7 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
 
     # 3. 技术面：取完整 JSON（含 MA/MACD/KDJ/RSI/缠论等所有数值），
     # 报告模板需要这些数值填占位。--quick 只用于终端人读，不进 stock_data。
-    tech = fetch_json(["python3", "scripts/technical.py", code_lower, "-j"])
+    tech = fetch_json([sys.executable, "scripts/technical.py", code_lower, "-j"])
     raw_meta["tech"] = tech  # 保留完整 JSON，报告引用 raw_meta.tech 填占位
     trend = 0
     rsi: float = 50
@@ -134,7 +229,7 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
             macd_signal = -1
 
     # 4. 市场特征（从 market_anchor）
-    ma = fetch_json(["python3", "scripts/market_anchor.py", code_lower, "--no-sector", "-j"])
+    ma = fetch_json([sys.executable, "scripts/market_anchor.py", code_lower, "--no-sector", "-j"])
     raw_meta["market_anchor"] = ma
     breadth = (ma.get("breadth") or {}) if isinstance(ma, dict) and not ma.get("error") else {}
 
@@ -234,6 +329,20 @@ def run_for_stock(code: str, group_filter: str | None = None) -> dict:
     elif group_filter == "short":
         profiles = [p for p in profiles if p.group == "short_term"]
 
+    # ── P0-2 数据守卫：核心域全失败 → 全体弃权，禁止在空数据上打分 ──
+    data_quality = assess_data_quality(raw_meta)
+    if data_quality["status"] == "failed":
+        reason = _warn_data_failure(code, data_quality, len(profiles))
+        return {
+            "code": code.upper(),
+            "stock_data": stock_data,
+            "expert_results": _abstain_results(profiles, reason),
+            "composite_score": None,
+            "abstained": len(profiles),
+            "data_quality": data_quality,
+            "raw_meta": raw_meta,
+        }
+
     expert_results = []
     for p in profiles:
         res = score_expert_precise(p, stock_data)
@@ -250,15 +359,19 @@ def run_for_stock(code: str, group_filter: str | None = None) -> dict:
             }
         )
 
-    # 弃权专家（score=None）不参与综合分——与 vote_engine 的投票基数口径一致
+    # 弃权专家（score=None）不参与综合分——与 vote_engine 的投票基数口径一致。
+    # 全部弃权时不给 50 兜底（那是把"无信息"伪装成"中性票"）。
     scored = [r["score"] for r in expert_results if r["score"] is not None]
-    composite = sum(scored) / len(scored) if scored else 50
+    composite = round(sum(scored) / len(scored), 1) if scored else None
+    if data_quality["status"] == "partial":
+        _warn_data_failure(code, data_quality, len(profiles))
     return {
         "code": code.upper(),
         "stock_data": stock_data,
         "expert_results": expert_results,
-        "composite_score": round(composite, 1),
+        "composite_score": composite,
         "abstained": len(expert_results) - len(scored),
+        "data_quality": data_quality,
         # 保留完整 raw_meta（含 technical 完整 JSON），
         # 报告作者引用 raw_meta.tech.features.ma_system 等填模板占位。
         "raw_meta": raw_meta,
@@ -284,9 +397,16 @@ def render_table(results: list[dict]) -> str:
     ]
     lines.append("| " + " | ".join(headers) + " |")
     lines.append("|" + "|".join(["---"] * len(headers)) + "|")
-    by_code = {r["code"]: {e["name"]: e for e in r["expert_results"]} for r in results}
-    for r in sorted(results, key=lambda x: -x["composite_score"]):
-        row = [r["code"], f"{r['composite_score']:.1f}"]
+    by_code = {r["code"]: {e["name"]: e for e in r.get("expert_results") or []} for r in results}
+
+    def _sort_key(item: dict) -> float:
+        composite = item.get("composite_score")
+        # 核心数据全失败时 composite=None（全弃权），排在最后而不是崩在 -None
+        return -(composite if composite is not None else -1.0)
+
+    for r in sorted(results, key=_sort_key):
+        composite = r.get("composite_score")
+        row = [r["code"], f"{composite:.1f}" if composite is not None else "无分（弃权）"]
         for name in [
             "lynch",
             "soros",
@@ -338,6 +458,20 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
     elif group_filter == "short":
         profiles = [p for p in profiles if p.group == "short_term"]
 
+    # P0-2 数据守卫：核心域全失败时不得进入投票/落库（空数据上的"决策"不可信）。
+    data_quality = assess_data_quality(raw_meta)
+    if data_quality["status"] == "failed":
+        reason = _warn_data_failure(code, data_quality, len(profiles))
+        return {
+            "code": code.upper(),
+            "error": reason,
+            "data_quality": data_quality,
+            "stock_data": stock_data,
+            "expert_results": _abstain_results(profiles, reason),
+            "abstained": len(profiles),
+            "composite_score": None,
+        }
+
     expert_results = []
     for p in profiles:
         res = score_expert_precise(p, stock_data)
@@ -377,6 +511,9 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
     )
     result["code"] = code.upper()
     result["stock_data"] = stock_data
+    result["data_quality"] = data_quality
+    if data_quality["status"] == "partial":
+        _warn_data_failure(code, data_quality, len(profiles))
     return result
 
 
@@ -391,12 +528,18 @@ def render_reasoning(code: str, group_filter: str | None = None) -> str:
     from experts.scoring import format_generic_reasoning, score_expert_with_reasoning
 
     _ensure_loaded()
-    stock_data, _ = build_stock_data(code)
+    stock_data, raw_meta = build_stock_data(code)
     profiles = list_active_experts()
     if group_filter == "long":
         profiles = [p for p in profiles if p.group == "long_term"]
     elif group_filter == "short":
         profiles = [p for p in profiles if p.group == "short_term"]
+
+    # P0-2：核心数据全失败时不得产出"推理分"，显式弃权（与 run_for_stock 同口径）。
+    data_quality = assess_data_quality(raw_meta)
+    if data_quality["status"] == "failed":
+        reason = _warn_data_failure(code, data_quality, len(profiles))
+        return f"⚠ {code.upper()} {reason}；不产出专家推理分（见 raw_meta.*.error）"
 
     blocks = []
     for p in profiles:
@@ -478,6 +621,12 @@ def main() -> int:
     # 终端表格输出
     print(f"\n# 量化评分 · {'长线5' if args.long else ('短线3' if args.short else '全部8')}")
     print(render_table(out))
+    # 数据质量显式展示（P0-2）：全部失败时已打 stderr，这里在正文标 partial/失败域
+    for r in out:
+        quality = r.get("data_quality") or {}
+        if quality.get("status") in ("partial", "failed"):
+            failed = "、".join(quality.get("failed_domains") or [])
+            print(f"# 数据质量: {quality['status']}（失败域: {failed}）")
     print("\n# 方向标签说明：多=看多，空=看空，中=中性")
     print("# 注意：此为量化基线，debate 模式应与 LLM 推理分对比，差异 >15 须说明原因。\n")
     return 0
