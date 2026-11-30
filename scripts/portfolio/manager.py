@@ -753,8 +753,19 @@ class PortfolioManager:
         return _hr(self, quotes=quotes, **kwargs)
 
     def _fetch_live_quotes_or_none(self):
-        """批量拉取持仓实时行情；失败返回 None（委托底层降级），不抛异常。"""
-        codes = [p["code"] for p in self.get_positions()]
+        """批量拉取持仓 **+ 自选** 实时行情；失败返回 None（委托底层降级），不抛异常。
+
+        review P1-13（2026-11-30）：原实现 codes 只取 positions，自选股永远拿不到
+        行情——health 的 `--full` 自选表恒显示 0.0 元 / 距买点 -100% / "可能停牌"。
+        自选与持仓共用同一批量入口，一次请求取全，避免两次拉取与限流。
+        """
+        codes: list[str] = []
+        seen: set[str] = set()
+        for item in self.get_positions() + self.get_watchlist():
+            code = (item or {}).get("code", "")
+            if code and code not in seen:
+                seen.add(code)
+                codes.append(code)
         if not codes:
             return None
         try:

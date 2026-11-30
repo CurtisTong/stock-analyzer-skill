@@ -150,3 +150,31 @@ class TestSyncBreakers:
         active = sync_breakers(losing)
         assert active
         assert load_state()["breakers"]
+
+
+class TestSyncBreakersEquityBasis:
+    """P1-11（2026-11-30）：无初始权益时不落盘回撤熔断，避免利润曲线的假熔断。"""
+
+    def test_no_drawdown_breaker_without_initial_capital(self, state_file):
+        from portfolio.guardrails import clear_breakers, load_state, sync_breakers
+
+        clear_breakers()
+        trades = [
+            {"code": "A", "profit": 1960, "sell_date": "2026-11-01", "reason": "manual"},
+            {"code": "B", "profit": -5000, "sell_date": "2026-11-02", "reason": "manual"},
+        ]
+        # 利润曲线口径：[1960, -3040] → 回撤 255%，属假回撤，不得落盘
+        active = sync_breakers(trades, initial_capital=None)
+        assert all(b["kind"] != "drawdown" for b in active)
+        assert all(b["kind"] != "drawdown" for b in load_state()["breakers"])
+
+    def test_drawdown_breaker_written_with_initial_capital(self, state_file):
+        from portfolio.guardrails import clear_breakers, load_state, sync_breakers
+
+        clear_breakers()
+        trades = [
+            {"code": "A", "profit": -50000, "sell_date": "2026-11-01", "reason": "manual"},
+        ]
+        active = sync_breakers(trades, initial_capital=100000)
+        assert any(b["kind"] == "drawdown" for b in active)
+        assert any(b["kind"] == "drawdown" for b in load_state()["breakers"])

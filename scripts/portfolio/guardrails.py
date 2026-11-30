@@ -224,6 +224,7 @@ def check_protections(
     cooldown_codes: Optional[list[str]] = None,
     initial_capital: Optional[float] = None,
     position_cost: Optional[float] = None,
+    drawdown_enabled: bool = True,
 ) -> dict:
     """聚合三件套检查（供 portfolio health 渲染）。
 
@@ -237,6 +238,11 @@ def check_protections(
             review P1（2026-11-27）：原实现用 initial_capital × pct 折算浮亏金额，
             而 pct 是"相对持仓成本"的比例——持仓只占总资产一半时浮亏会被放大 2 倍，
             报告端因此误报"回撤熔断已触发"（与写盘路径不一致）。
+        drawdown_enabled: 是否启用回撤熔断检查。review P1-11（2026-11-30）：
+            报告侧拿不到 total_assets 时，权益曲线退化为"累计清仓利润 + 浮亏"，
+            一笔盈利清仓 + 当前浮亏就会算出 260% 的假回撤并建议暂停加仓。
+            调用方在权益口径不可用时应传 False——此时 drawdown 恒为 None，
+            连亏/冷却期两种保护不受影响（纯函数语义保持不变）。
 
     Returns:
         {"drawdown": ..., "losses": ..., "cooldowns": {...},
@@ -246,14 +252,19 @@ def check_protections(
 
     # 回撤：权益曲线（初始资金 + 累计清仓利润 + 当前持仓浮动盈亏）。
     # P0-3：曲线首点必须是交易前的初始权益（见 build_equity_curve）。
-    pnl_amount: Optional[float] = None
-    if position_pnl_pct is not None:
-        base = position_cost if position_cost else initial_capital
-        if base:
-            pnl_amount = float(base) * float(position_pnl_pct) / 100.0
-    equity = build_equity_curve(trades, initial_capital, pnl_amount)
-    dd = check_max_drawdown(equity) if equity else None
-    result["drawdown"] = dd
+    if drawdown_enabled:
+        pnl_amount: Optional[float] = None
+        if position_pnl_pct is not None:
+            base = position_cost if position_cost else initial_capital
+            if base:
+                pnl_amount = float(base) * float(position_pnl_pct) / 100.0
+        equity = build_equity_curve(trades, initial_capital, pnl_amount)
+        dd = check_max_drawdown(equity) if equity else None
+        result["drawdown"] = dd
+    else:
+        # 权益口径不可用：显式置空，由报告侧输出"缺少 total_assets，无法计算权益回撤"
+        result["drawdown"] = None
+        result["drawdown_unavailable"] = "missing_equity_basis"
     if position_pnl_pct is not None:
         result["position_pnl_pct"] = round(position_pnl_pct, 2)
 
@@ -412,6 +423,11 @@ def sync_breakers(
     check_protections 是纯读检查；熔断状态的落盘由本函数显式触发，
     避免"检查即写盘"的隐式副作用（会污染数据文件、让检查不可重入）。
 
+    review P1-11（2026-11-30）：**没有 ``initial_capital`` 时不落盘回撤熔断**。
+    缺 total_assets 时权益曲线退化为"累计清仓利润"，一笔盈利清仓后回撤可被
+    放大到数百个百分点，写侧落盘的假熔断会硬阻止后续加仓（报告侧已同步禁用）。
+    连亏熔断不依赖权益口径，仍然照常落盘。
+
     Args:
         trades: 交易记录
         initial_capital: 账户初始资金（回撤按权益口径）
@@ -424,8 +440,11 @@ def sync_breakers(
         return []
     # P0-3：与 check_protections 共用同一曲线构造（含 t0 初始权益点），
     # 否则"检查说触发了、落盘说没触发"两套口径会继续分叉。
-    equity = build_equity_curve(trades, initial_capital)
-    dd = check_max_drawdown(equity) if equity else None
+    # P1-11：无 initial_capital 时曲线是利润口径，不代表账户权益——不据此落盘熔断。
+    dd = None
+    if initial_capital:
+        equity = build_equity_curve(trades, initial_capital)
+        dd = check_max_drawdown(equity) if equity else None
     # review P1-25：连亏判定同时看绝对 profit 与 profit_pct——
     # 清仓链路未喂卖价时两者恒 0 会让 sync_breakers 永不落盘熔断。
     # check_consecutive_losses 内部已改为双信号判定，这里保持单一事实源。

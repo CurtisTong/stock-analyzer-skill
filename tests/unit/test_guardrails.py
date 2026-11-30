@@ -194,3 +194,31 @@ class TestDrawdownOnEquityBasis:
         r = check_max_drawdown([1_001_000.0, 1_000_800.0])
         assert r["drawdown_pct"] == pytest.approx(0.02, abs=0.01)
         assert r["triggered"] is False
+
+
+class TestDrawdownDisabledWithoutEquityBasis:
+    """P1-11（2026-11-30）：权益口径不可用时 drawdown 必须置 None，其它保护不受影响。"""
+
+    def test_drawdown_disabled_but_losses_trigger(self):
+        trades = [
+            _trade("A", 1960, 19.6, "2026-09-01"),  # 一笔盈利清仓
+            _trade("B", -50, -3.0, "2026-10-01"),
+            _trade("C", -80, -4.0, "2026-10-05"),
+            _trade("D", -120, -6.0, "2026-10-10"),
+        ]
+        r = check_protections(trades, drawdown_enabled=False)
+        assert r["drawdown"] is None
+        assert r["drawdown_unavailable"] == "missing_equity_basis"
+        # 连亏熔断不依赖权益口径，必须照常
+        assert r["losses"]["triggered"] is True
+        assert "保护触发" in r["summary"]
+        # 回撤不得被当成触发项
+        triggered = [k for k, v in r.items() if isinstance(v, dict) and v.get("triggered")]
+        assert "drawdown" not in triggered
+
+    def test_drawdown_disabled_keeps_cooldown(self):
+        sell_date = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")
+        trades = [_trade("sh600519", 100, 5.0, sell_date)]
+        r = check_protections(trades, cooldown_codes=["sh600519"], drawdown_enabled=False)
+        assert r["drawdown"] is None
+        assert "sh600519" in r["cooldowns"]

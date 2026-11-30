@@ -380,8 +380,8 @@ class TestHealthReport:
         # "锂/新能源" 大类键应存在（组合含相关持仓）
         assert "锂/新能源" in industry
 
-    def test_risk_rating_includes_breakdown_and_concentration(self, tmp_path):
-        """risk_rating 聚合破位 + 集中度警告。"""
+    def test_risk_rating_includes_cost_line_and_concentration(self, tmp_path):
+        """risk_rating 聚合"成本纪律线" + 集中度警告（成本口径不写"破位"，P1-10）。"""
         positions = [
             {
                 "code": "sh600522",
@@ -405,9 +405,10 @@ class TestHealthReport:
             "sh600522": {"price": 33.43, "change_pct": 0.0},  # 破位
             "sh603799": {"price": 44.12, "change_pct": 0.0},
         }
-        report = pm.health_report(quotes=quotes)
-        # risk_rating 应包含破位警告
-        assert "破位" in report["risk_rating"]
+        report = pm.health_report(quotes=quotes, technical_features={}, auto_technical=False)
+        # 仅成本 -5%：必须写"浮亏超成本纪律线"，不得冒充技术破位
+        assert "浮亏超成本纪律线" in report["risk_rating"]
+        assert "破位" not in report["risk_rating"]
         # 同时包含集中度警告（来自 check_concentration）
         assert "集中度" in report["risk_rating"]
 
@@ -509,16 +510,18 @@ class TestIndustryGroupExpanded:
 
 
 class TestBreakdownTechnicalOr:
-    """H1: 破位判定 OR technical.py features.breakdown 权威信号。"""
+    """H1/P1-10: `breakdown` 保持 OR 兼容，`breakdown_kind` 区分成本线与技术破位。"""
 
     def test_cost_breakdown_only(self, tmp_path):
-        """纯成本破位（无 technical 数据）。"""
+        """纯成本 -5%：breakdown=True（兼容），kind=cost，不得叫技术破位。"""
         pm = _make_manager(tmp_path, [_POS_300274])
         quotes = {"sz300274": {"price": 105.0, "change_pct": 0}}
-        report = pm.health_report(quotes=quotes)
+        report = pm.health_report(quotes=quotes, technical_features={}, auto_technical=False)
         pos = next(p for p in report["positions"] if p["code"] == "sz300274")
         assert pos["breakdown"] is True
         assert pos["breakdown_reason"] == "cost_5pct"
+        assert pos["breakdown_kind"] == "cost"
+        assert pos["quote_ok"] is True
 
     def test_technical_breakdown_only(self, tmp_path):
         """仅 technical.breakdown=True（成本未破位）。"""
@@ -526,30 +529,33 @@ class TestBreakdownTechnicalOr:
         quotes = {"sz300274": {"price": 115.0, "change_pct": 0}}  # 未破成本 5%
         # 模拟 technical.py 报告破位
         tech = {"sz300274": {"breakdown": True, "stop_loss_pct": -3.5}}
-        report = pm.health_report(quotes=quotes, technical_features=tech)
+        report = pm.health_report(quotes=quotes, technical_features=tech, auto_technical=False)
         pos = next(p for p in report["positions"] if p["code"] == "sz300274")
         assert pos["breakdown"] is True
         assert pos["breakdown_reason"] == "support_break"
+        assert pos["breakdown_kind"] == "technical"
 
     def test_both_breakdowns(self, tmp_path):
         """成本 + technical 同时破位。"""
         pm = _make_manager(tmp_path, [_POS_300274])
         quotes = {"sz300274": {"price": 100.0, "change_pct": 0}}  # 破成本
         tech = {"sz300274": {"breakdown": True}}
-        report = pm.health_report(quotes=quotes, technical_features=tech)
+        report = pm.health_report(quotes=quotes, technical_features=tech, auto_technical=False)
         pos = next(p for p in report["positions"] if p["code"] == "sz300274")
         assert pos["breakdown"] is True
         assert pos["breakdown_reason"] == "both"
+        assert pos["breakdown_kind"] == "both"
 
     def test_no_breakdown(self, tmp_path):
         """未破位。"""
         pm = _make_manager(tmp_path, [_POS_300274])
         quotes = {"sz300274": {"price": 115.0, "change_pct": 0}}
         tech = {"sz300274": {"breakdown": False}}
-        report = pm.health_report(quotes=quotes, technical_features=tech)
+        report = pm.health_report(quotes=quotes, technical_features=tech, auto_technical=False)
         pos = next(p for p in report["positions"] if p["code"] == "sz300274")
         assert pos["breakdown"] is False
         assert pos["breakdown_reason"] == ""
+        assert pos["breakdown_kind"] == ""
 
 
 class TestRegimeHint:
@@ -929,15 +935,28 @@ class TestHealthReportMarkdown:
         assert "数据源" in md
         assert "免责声明" in md
 
-    def test_markdown_breakdown_section(self, tmp_path):
-        """有破位标的时显示独立汇总段。"""
+    def test_markdown_technical_breakdown_section(self, tmp_path):
+        """技术破位标的显示"已破位标的"独立汇总段（P1-10：技术信号才叫破位）。"""
         pm = _make_manager(tmp_path, [_POS_300274])
-        quotes = {"sz300274": {"price": 105.0, "change_pct": 0}}  # 成本 120 → 破位
-        report = pm.health_report(quotes=quotes)
+        quotes = {"sz300274": {"price": 115.0, "change_pct": 0}}  # 成本未破位
+        tech = {"sz300274": {"breakdown": True}}
+        report = pm.health_report(quotes=quotes, technical_features=tech, auto_technical=False)
         md = pm.health_report_markdown(report)
-        assert report["breakdown_positions"], "应命中破位（fixture 已构造）"
+        assert report["breakdown_positions"], "应命中技术破位（fixture 已构造）"
         assert "### ⚠️ 已破位标的" in md
-        assert "破位原因" in md
+        assert "技术破位（跌破支撑）" in md
+        assert "原因" in md
+
+    def test_markdown_cost_line_section_not_called_breakdown(self, tmp_path):
+        """只有成本 -5% 时用"浮亏超成本纪律线"段，且不出现"已破位标的"（P1-10）。"""
+        pm = _make_manager(tmp_path, [_POS_300274])
+        quotes = {"sz300274": {"price": 105.0, "change_pct": 0}}  # 成本 120 → -12.5%
+        report = pm.health_report(quotes=quotes, technical_features={}, auto_technical=False)
+        md = pm.health_report_markdown(report)
+        assert report["breakdown_positions"], "应命中成本纪律线（fixture 已构造）"
+        assert "### ⚠️ 浮亏超成本纪律线标的" in md
+        assert "### ⚠️ 已破位标的" not in md
+        assert "浮亏超成本纪律线（-5%）" in md
 
     def test_markdown_totals_none_fields(self):
         """totals 中 cost/value/pnl 为 None 时格式化不崩溃（真实数据缺字段场景）。"""

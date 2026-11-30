@@ -19,6 +19,67 @@ BREAKDOWN_THRESHOLD = 0.95
 # 持仓止损参考线（展示口径，仅用于标注，不生成仓位建议；操盘口径见 experts/risk_manager.md）
 POSITION_STOP_LOSS_REF_PCT = -8.0
 
+# 破位语义（review P1-10，2026-11-30）：
+#   cost      = 现价跌破 成本×0.95，只是"浮亏超成本纪律线"，**不得叫破位**；
+#   technical = technical.py features.breakdown（SKILL.md 声明的权威信号）；
+#   both      = 成本线 + 技术支撑同时失守。
+# `breakdown` 字段保持 OR 语义兼容旧消费方，新增 `breakdown_kind` 做语义区分。
+BREAKDOWN_KIND_LABELS = {
+    "cost": "浮亏超成本纪律线（-5%）",
+    "technical": "技术破位（跌破支撑）",
+    "both": "破位（成本线+技术支撑）",
+}
+
+# 告警排序/计数口径（review F6/F9）：数字越小越靠前。
+# 保护熔断 > 回撤口径降级 > 破位（技术/双重） > 成本纪律线 > 停牌 > 单票 > 行业 > topN。
+WARNING_SEVERITY = {
+    "protection": 10,
+    "drawdown_degraded": 15,
+    "both_breakdown": 20,
+    "technical_breakdown": 21,
+    "cost_breakdown": 30,
+    "suspended": 35,
+    "single": 40,
+    "industry": 50,
+    "concentration": 55,
+    "top_n": 60,
+    "other": 90,
+}
+
+# 集中度类告警：F6 的"等 N 项集中度告警"只统计这些类型，
+# 保护/破位/停牌等其它告警不得再被误计入集中度计数。
+CONCENTRATION_KINDS = frozenset({"single", "industry", "top_n", "concentration"})
+
+
+def _warning_item(kind: str, message: str) -> dict:
+    """构造一条带类型/严重度的告警（供排序、分类型计数、摘要覆盖）。"""
+    return {"kind": kind, "message": message, "severity": WARNING_SEVERITY.get(kind, 90)}
+
+
+def _breakdown_kind_label(kind: str) -> str:
+    """breakdown_kind → 面向用户的中文原因（成本口径绝不出现"破位"二字）。"""
+    return BREAKDOWN_KIND_LABELS.get(kind, "")
+
+
+def _position_status_label(row: dict) -> str:
+    """持仓行状态标签（P1-10/P1-14）。
+
+    - 无有效报价 → ⏸ 停牌/无报价（绝不显示"🟢 健康"）；
+    - 技术破位 → ⚠️ 技术破位；成本+技术 → ⚠️ 破位；
+    - 只有成本 -5% → ⚠️ 超成本线（不写"破位"）；
+    - 其余 → 🟢 健康。
+    """
+    if not row.get("quote_ok", True):
+        return "⏸ 停牌/无报价"
+    kind = row.get("breakdown_kind", "")
+    if kind == "both":
+        return "⚠️ 破位（成本线+技术支撑）"
+    if kind == "technical":
+        return "⚠️ 技术破位"
+    if kind == "cost":
+        return "⚠️ 超成本线"
+    return "🟢 健康"
+
 
 def _limit_pct_for(code: str, name: str = "") -> float:
     """返回该标的当日涨跌停幅度（%）。
@@ -123,6 +184,7 @@ def _fetch_protections(
     initial_capital: float | None,
     position_pnl_pct: float | None = None,
     position_cost: float | None = None,
+    drawdown_enabled: bool = True,
 ) -> dict:
     """计算组合保护机制三件套（回撤熔断/连亏熔断/冷却期）。
 
@@ -137,6 +199,8 @@ def _fetch_protections(
         position_cost: 当前持仓总成本（元）。浮亏金额必须按 **持仓成本** 折算，
             不能用 initial_capital——pct 是"相对持仓成本"的比例，用总资产折算会把
             持仓浮亏按总资产/成本之比放大（review P1，2026-11-27）
+        drawdown_enabled: 权益口径是否可用（False = 缺 total_assets，
+            回撤熔断仅置空不计算，连亏/冷却期不受影响，见 review P1-11）
 
     Returns:
         guardrails.check_protections 的输出；无交易记录时返回 {}
@@ -157,6 +221,7 @@ def _fetch_protections(
             cooldown_codes=cooldown_codes,
             initial_capital=initial_capital or None,
             position_cost=position_cost,
+            drawdown_enabled=drawdown_enabled,
         )
     except Exception as e:  # 保护机制是附加信息，失败不应影响健康报告主体
         log_silent_fallback("health_report._fetch_protections", e)
@@ -278,13 +343,18 @@ def health_report(
                                position_ratio, position_ratio_mv, warning},  # 实际总仓位
             "type": "实盘/示例/虚拟",             # 三态
             "totals": {cost, value, pnl, pnl_pct}, # 行情缺失时 pnl_pct=None
-            "positions": [...],   # 每只含 breakdown + breakdown_reason + stop_loss_ref_pct（-8% 展示参考）
+            "positions": [...],   # 每只含 breakdown（OR 兼容）+ breakdown_kind
+                                  # （"cost"/"technical"/"both"/""）+ quote_ok/is_suspended
+                                  # + stop_loss_ref_pct（-8% 展示参考）
             "watchlist": [...],   # 含 status / range_valid / tradeable_hint（未持仓不判"已破止损"）
-            "breakdown_positions": [...],   # 已破位独立汇总
-            "concentration": {single, top3, top5, industry, warnings},
-            "warnings": [...],  # 集中度超阈值 + 破位警告
-            "risk_rating": "自然语言摘要",        # 不直接拼接 warnings
-            "thresholds": {top3, top5, industry, single, breakdown},
+            "breakdown_positions": [...],   # breakdown=True 的行（两类原因都在其中，按 kind 区分）
+            "concentration": {single, top3, top5, industry, n_holdings, warnings,
+                              warning_items},  # top3/top5 按只数自适应检查
+            "warnings": [...],  # 按严重度排序的保护/破位/成本线/停牌/集中度告警
+            "warning_items": [...],  # 同上，带 kind/severity，供分类型计数与摘要覆盖
+            "risk_rating": "自然语言摘要",        # 不直接拼接 warnings（按告警类型计数）
+            "thresholds": {top3, top5, industry, single, breakdown,
+                           cost_line, breakdown_source},
         }
 
     Args:
@@ -341,6 +411,7 @@ def health_report(
     total_value = 0.0
     breakdown_positions = []
     position_rows = []
+    no_quote_rows: list = []
 
     for p in positions:
         code = p.get("code", "")
@@ -367,18 +438,29 @@ def health_report(
         total_cost += cost_value
         total_value += mv
 
-        # H1 破位判定：成本阈值 OR technical.breakdown 权威信号
+        # H1 破位判定：technical.breakdown 是权威"技术破位"信号；
+        # 成本 -5% 只是"浮亏超成本纪律线"（review P1-10，不得混称破位）。
         cost_breakdown = bool(cost > 0 and price > 0 and price < cost * breakdown_threshold)
         tech_breakdown = bool(tech_map.get(code, {}).get("breakdown", False) if code in tech_map else False)
-        breakdown = cost_breakdown or tech_breakdown
+        breakdown = cost_breakdown or tech_breakdown  # 兼容字段：OR 语义保持不变
         if cost_breakdown and tech_breakdown:
+            breakdown_kind = "both"
             breakdown_reason = "both"
         elif cost_breakdown:
+            breakdown_kind = "cost"
             breakdown_reason = "cost_5pct"
         elif tech_breakdown:
+            breakdown_kind = "technical"
             breakdown_reason = "support_break"
         else:
+            breakdown_kind = ""
             breakdown_reason = ""
+
+        # review P1-14：无有效报价不得再显示"🟢 健康"。
+        # quote_ok 表示"有可用于估值的报价"；is_suspended 只在
+        # "同批行情正常但该票缺价/0 价"时判真（整批行情失败属降级，不臆测停牌）。
+        quote_ok = valid_price
+        is_suspended = bool(not quote_ok and quotes_map and not quotes_all_missing)
 
         row = {
             "code": code,
@@ -391,13 +473,18 @@ def health_report(
             "pnl": round(pnl, 0) if pnl is not None else None,
             "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
             "market_value": round(mv, 0) if valid_price else None,
+            "quote_ok": quote_ok,
+            "is_suspended": is_suspended,
             "breakdown": breakdown,
+            "breakdown_kind": breakdown_kind,
             "breakdown_reason": breakdown_reason,
             "stop_loss_ref_pct": POSITION_STOP_LOSS_REF_PCT,
         }
         position_rows.append(row)
         if breakdown:
             breakdown_positions.append(row)
+        if not quote_ok:
+            no_quote_rows.append(row)
 
     # L17 行情缺失时 total_pnl_pct = None
     # review P2：price<=0 已计入 missing_quote_codes——此时不得把总成本
@@ -480,6 +567,7 @@ def health_report(
     concentration = manager.check_concentration(
         quotes=price_map,
         top3_limit=top3_limit,
+        top5_limit=top5_limit,
         industry_limit=industry_limit,
         single_stock_limit=single_stock_limit,
     )
@@ -532,38 +620,100 @@ def health_report(
     # 此处接入：交易日志缺失时静默跳过（无历史不代表安全，只是无数据）。
     # review P2（回撤口径）：初始资金统一取落盘 total_assets，不再用
     # total_cost（持仓成本）——两者口径不一致会算出荒谬的假回撤。
+    # review P1-11（2026-11-30）：缺 total_assets 时权益口径不可用——回撤熔断
+    # 必须整段禁用（drawdown=None），否则"一笔盈利清仓 + 当前浮亏"的利润曲线
+    # 会算出 260% 假回撤并建议暂停加仓。连亏/冷却期不依赖权益口径，保持可用。
     # total_pnl_pct 为当前持仓浮动盈亏——并入权益曲线，回撤才能反映浮亏。
     initial_capital, capital_source = _account_initial_capital(manager)
-    protections = _fetch_protections(positions, initial_capital, total_pnl_pct, total_cost)
+    equity_basis_available = capital_source != "missing"
+    protections = _fetch_protections(
+        positions,
+        initial_capital,
+        total_pnl_pct,
+        total_cost,
+        drawdown_enabled=equity_basis_available,
+    )
     if protections:
         protections["capital_basis"] = capital_source
 
-    # M8 risk_rating 改自然语言摘要
-    warnings = list(concentration.get("warnings", []))
-    if breakdown_positions:
-        warnings.insert(
-            0,
-            f"⚠️ {len(breakdown_positions)} 只标的破位：" f"{', '.join(r['name'] for r in breakdown_positions)}",
+    # M8 risk_rating 改自然语言摘要（F6/F9：按类型排序 + 分类型计数）
+    # 集中度告警由 check_concentration 带类型返回；旧消费方仍可用 warnings 字符串列表。
+    warning_items = list(concentration.get("warning_items") or [])
+    if not warning_items:
+        warning_items = [_warning_item("concentration", w) for w in concentration.get("warnings", [])]
+
+    # P1-10：破位语义拆分——技术破位/双重破位/成本纪律线分别成条，
+    # 成本口径只写"浮亏超成本纪律线"，绝不出现"破位"二字。
+    both_rows = [r for r in breakdown_positions if r.get("breakdown_kind") == "both"]
+    tech_rows = [r for r in breakdown_positions if r.get("breakdown_kind") == "technical"]
+    cost_rows = [r for r in breakdown_positions if r.get("breakdown_kind") == "cost"]
+    if both_rows:
+        warning_items.append(
+            _warning_item(
+                "both_breakdown",
+                f"⚠️ 破位（成本线+技术支撑）：{', '.join(r['name'] for r in both_rows)}",
+            )
+        )
+    if tech_rows:
+        warning_items.append(
+            _warning_item(
+                "technical_breakdown",
+                f"⚠️ 技术破位：{', '.join(r['name'] for r in tech_rows)}（跌破 technical.py 判定支撑）",
+            )
+        )
+    if cost_rows:
+        warning_items.append(
+            _warning_item(
+                "cost_breakdown",
+                f"⚠️ 浮亏超成本纪律线（-5%）：{', '.join(r['name'] for r in cost_rows)}（技术面未确认失守）",
+            )
+        )
+    # P1-14：部分标的无报价才提示停牌；整批行情失败走"行情缺失"降级，不臆测停牌
+    if no_quote_rows and quotes_map and not quotes_all_missing:
+        warning_items.append(
+            _warning_item(
+                "suspended",
+                f"⏸ {len(no_quote_rows)} 只停牌/无报价：{', '.join(r['name'] for r in no_quote_rows)}（不计入浮亏）",
+            )
         )
     if protections and not protections.get("all_clear", True):
-        warnings.append(f"🛡️ {protections.get('summary', '保护机制触发')}")
-    # review P2：初始资金缺失必须显式标注降级，不能无声用成本口径冒充权益口径
+        warning_items.append(_warning_item("protection", f"🛡️ {protections.get('summary', '保护机制触发')}"))
+    # review P1-11：初始资金缺失必须显式标注降级，且明确 drawdown 不可用
     if protections and capital_source == "missing":
-        warnings.append("⚠️ 回撤口径降级：portfolio.json 缺少 total_assets，回撤按累计利润估算（非真实权益回撤）")
-    if not warnings:
+        warning_items.append(
+            _warning_item(
+                "drawdown_degraded",
+                "⚠️ 回撤口径降级：缺少 total_assets，无法计算权益回撤" "（回撤熔断已禁用，不再用累计利润曲线触发）",
+            )
+        )
+    warning_items.sort(key=lambda item: (item.get("severity", 90), item.get("message", "")))
+    warnings = [item["message"] for item in warning_items]
+
+    if not warning_items:
         risk_rating = "组合处于安全区间"
     else:
-        # 摘要句：取最重要 2 条 + 破位 + 集中度超限 各保留 1 条
-        breakdown_warning = next((w for w in warnings if "破位" in w), "")
-        conc_warnings = [w for w in warnings if "破位" not in w]
-        top_conc = conc_warnings[0] if conc_warnings else ""
-        parts = []
-        if breakdown_warning:
-            parts.append(breakdown_warning)
-        if top_conc:
-            parts.append(top_conc)
-        if len(conc_warnings) > 1:
-            parts.append(f"等 {len(conc_warnings)} 项集中度超阈值")
+        # 摘要句：按严重度覆盖不同类型——保护熔断 > 破位/成本线 > 单票 > 行业/topN。
+        parts: list[str] = []
+        for kind in (
+            "protection",
+            "drawdown_degraded",
+            "both_breakdown",
+            "technical_breakdown",
+            "cost_breakdown",
+            "suspended",
+        ):
+            message = next((item["message"] for item in warning_items if item["kind"] == kind), "")
+            if message:
+                parts.append(message)
+            if len(parts) >= 3:
+                break
+        # 集中度类固定保留（F6）：只统计集中度类告警，保护/破位/停牌不得误计入；
+        # 不被上面 3 条上限挤掉，保证结论句始终能看到集中度与正确计数。
+        conc_items = [item for item in warning_items if item["kind"] in CONCENTRATION_KINDS]
+        if conc_items:
+            parts.append(conc_items[0]["message"])
+            if len(conc_items) > 1:
+                parts.append(f"等 {len(conc_items)} 项集中度超阈值")
         risk_rating = "；".join(parts) if parts else "组合处于安全区间"
 
     # L17 行情缺失时降级标注
@@ -614,13 +764,18 @@ def health_report(
         "breakdown_positions": breakdown_positions,
         "concentration": concentration,
         "warnings": warnings,
+        "warning_items": warning_items,
         "risk_rating": risk_rating,
         "thresholds": {
             "top3": int(top3_limit * 100),
             "top5": int(top5_limit * 100),
             "industry": int(industry_limit * 100),
             "single": int(single_stock_limit * 100),
+            # 兼容字段：历史上这里就是"成本 × 0.95"，保留值不变；
+            # 但成本口径不是"破位"，见 cost_line / breakdown_source（P1-10）。
             "breakdown": f"成本×{breakdown_threshold:.2f}",
+            "cost_line": f"成本×{breakdown_threshold:.2f}",
+            "breakdown_source": "technical.py features.breakdown",
         },
     }
 
@@ -681,7 +836,8 @@ def health_report_markdown(report: dict) -> str:
             f"前5大 ≤ {thresholds.get('top5', 70)}% / "
             f"单一行业 ≤ {thresholds.get('industry', 30)}% / "
             f"单标的 ≤ {thresholds.get('single', 20)}%；"
-            f"破位={thresholds.get('breakdown', '成本×0.95')}）"
+            f"成本纪律线={thresholds.get('cost_line', thresholds.get('breakdown', '成本×0.95'))}；"
+            f"技术破位以 {thresholds.get('breakdown_source', 'technical.py features.breakdown')} 为准）"
         )
     risk_rating = report.get("risk_rating", "")
     if risk_rating:
@@ -707,11 +863,14 @@ def health_report_markdown(report: dict) -> str:
     if protections:
         lines.append("### 🛡️ 保护机制")
         lines.append("")
-        dd = protections.get("drawdown") or {}
+        dd = protections.get("drawdown")
         losses = protections.get("losses") or {}
-        if dd.get("message"):
+        if dd and dd.get("message"):
             emoji = "🔴" if dd.get("triggered") else "🟢"
             lines.append(f"- {emoji} 回撤熔断: {dd['message']}")
+        elif protections.get("drawdown_unavailable") == "missing_equity_basis":
+            # P1-11：缺 total_assets 时不显示任何回撤百分比，只显式说不可用
+            lines.append("- ⏸ 回撤熔断: 缺少 total_assets，无法计算权益回撤（已禁用）")
         if losses.get("message"):
             emoji = "🔴" if losses.get("triggered") else "🟢"
             lines.append(f"- {emoji} 连亏熔断: {losses['message']}")
@@ -719,22 +878,31 @@ def health_report_markdown(report: dict) -> str:
             lines.append(f"- 🔴 冷却期: {c.get('message', code)}")
         lines.append("")
 
-    # 破位独立汇总（如果存在）
+    # 破位/成本线独立汇总（P1-10：两类原因分开渲染，成本口径不叫破位）
     breakdown = report.get("breakdown_positions", [])
-    if breakdown:
-        lines.append(f"### ⚠️ 已破位标的（{len(breakdown)} 只）")
-        lines.append("")
-        lines.append("| 股票 | 代码 | 现价 | 盈亏% | 破位原因 |")
+    tech_rows = [r for r in breakdown if r.get("breakdown_kind") in ("technical", "both")]
+    cost_rows = [r for r in breakdown if r.get("breakdown_kind") == "cost"]
+
+    def _render_breakdown_table(rows: list) -> None:
+        lines.append("| 股票 | 代码 | 现价 | 盈亏% | 原因 |")
         lines.append("|---|---|---|---|---|")
-        for r in breakdown:
+        for r in rows:
             # review P1-27：技术破位 + 无行情时 pnl_pct=None，
-            # 直接 {:+.2f} 会 TypeError 让 /portfolio health 崩溃；
-            # 与下方持仓一览（689 行）一致做 None 判断。
+            # 直接 {:+.2f} 会 TypeError 让 /portfolio health 崩溃。
             pnl_pct_str = f"{r['pnl_pct']:+.2f}%" if r.get("pnl_pct") is not None else "N/A"
-            lines.append(
-                f"| {r['name']} | {r['code']} | {r['price']} | " f"{pnl_pct_str} | {r.get('breakdown_reason', '')} |"
-            )
+            label = _breakdown_kind_label(r.get("breakdown_kind", "")) or r.get("breakdown_reason", "")
+            lines.append(f"| {r['name']} | {r['code']} | {r['price']} | {pnl_pct_str} | {label} |")
         lines.append("")
+
+    if tech_rows:
+        lines.append(f"### ⚠️ 已破位标的（{len(tech_rows)} 只，技术面）")
+        lines.append("")
+        _render_breakdown_table(tech_rows)
+
+    if cost_rows:
+        lines.append(f"### ⚠️ 浮亏超成本纪律线标的（{len(cost_rows)} 只）")
+        lines.append("")
+        _render_breakdown_table(cost_rows)
 
     # 持仓一览
     positions = report.get("positions", [])
@@ -744,7 +912,7 @@ def health_report_markdown(report: dict) -> str:
         lines.append("| 股票 | 现价 | 今日% | 盈亏% | 状态 |")
         lines.append("|---|---|---|---|---|")
         for r in positions:
-            status = "⚠️ 破位" if r.get("breakdown") else "🟢 健康"
+            status = _position_status_label(r)
             pnl_pct_str = f"{r['pnl_pct']:+.2f}%" if r.get("pnl_pct") is not None else "N/A"
             change_str = f"{r.get('change_pct', 0):+.2f}%" if r.get("change_pct") is not None else "N/A"
             lines.append(f"| {r['name']} | {r['price']} | {change_str} | " f"{pnl_pct_str} | {status} |")
@@ -844,10 +1012,32 @@ def health_summary_markdown(report: dict) -> str:
     lines.append(f"### 需要处理（{len(warnings)}）")
     lines.append("")
     if warnings:
-        for w in warnings[:3]:
-            lines.append(f"- {w}")
-        if len(warnings) > 3:
-            lines.append(f"- …另 {len(warnings) - 3} 项，见 `--full`")
+        # F9：默认屏按类型覆盖——保护熔断/破位/成本线优先，其次单票/行业/topN，
+        # 避免同一类集中度告警把最严重的信息挤出前三行。
+        items = report.get("warning_items") or []
+        ordered: list[dict] = []
+        if items:
+            seen_kinds: set[str] = set()
+            for item in items:
+                kind = item.get("kind", "other")
+                if kind in seen_kinds:
+                    continue
+                seen_kinds.add(kind)
+                ordered.append(item)
+                if len(ordered) >= 3:
+                    break
+            for item in items:
+                if len(ordered) >= 3:
+                    break
+                if item not in ordered:
+                    ordered.append(item)
+            shown = [item["message"] for item in ordered]
+        else:
+            shown = warnings[:3]
+        for message in shown:
+            lines.append(f"- {message}")
+        if len(warnings) > len(shown):
+            lines.append(f"- …另 {len(warnings) - len(shown)} 项，见 `--full`")
     else:
         lines.append("- 无，组合在阈值内")
     lines.append("")
@@ -876,22 +1066,29 @@ def check_concentration(
     industry_limit: float = 0.30,
     quotes: dict = None,
 ) -> dict:
-    """检查持仓集中度。
+    """检查持仓集中度（阈值按持仓只数自适应，review P1-12）。
 
     Args:
         single_stock_limit: 单一标的上限（默认 20%）
-        top3_limit: 前 3 大持仓上限（默认 50%）
-        top5_limit: 前 5 大持仓上限（默认 70%）
+        top3_limit: 前 3 大持仓上限（默认 50%），仅 N >= 4 时检查
+        top5_limit: 前 5 大持仓上限（默认 70%），仅 N >= 6 时检查
         industry_limit: 单一行业上限（默认 30%）
         quotes: 可选 {code: current_price} 行情映射。提供时按市值（现价×数量）
             计算集中度，否则回退到成本口径。
 
+    自适应口径（P1-12 约定）：N < 4 不检查 top3、N < 6 不检查 top5；
+    N=1/2/3 的 top3 与 N<=5 的 top5 恒为 100%，属结构性噪音。
+    单标的/行业阈值不随只数变化。
+
     Returns:
-        {"warnings": [str], "details": {"single": {...}, "top3": {...}, "top5": {...}, "industry": {...}}}
+        {"warnings": [str], "warning_items": [{kind, message, severity}],
+         "details": {"n_holdings", "single", "top3", "top5", "industry"}}
+        warning_items 的 kind ∈ {"single", "industry", "top_n"}，供报告侧
+        分类型计数（F6）与按严重度排序（F9）。
     """
     positions = manager.get_positions()
     if not positions:
-        return {"warnings": [], "details": {}}
+        return {"warnings": [], "warning_items": [], "details": {}}
 
     def _value(p) -> float:
         # 优先用市值（现价×数量），无行情时回退成本口径
@@ -902,12 +1099,13 @@ def check_concentration(
 
     total_value = sum(_value(p) for p in positions)
     if total_value <= 0:
-        return {"warnings": [], "details": {}}
+        return {"warnings": [], "warning_items": [], "details": {}}
 
-    warnings = []
-    details = {}
+    n_holdings = len(positions)
+    warning_items: list[dict] = []
+    details: dict = {"n_holdings": n_holdings}
 
-    # 单一标的集中度
+    # 单一标的集中度（不随只数自适应）
     stock_pcts = []
     for p in positions:
         value = _value(p)
@@ -922,24 +1120,15 @@ def check_concentration(
             "pct": round(top1["pct"] * 100, 1),
         }
         if top1["pct"] > single_stock_limit:
-            warnings.append(
-                f"单一标的集中度 {top1['pct']*100:.1f}% > {single_stock_limit*100:.0f}%"
-                f"（{top1['name'] or top1['code']}）"
+            warning_items.append(
+                _warning_item(
+                    "single",
+                    f"单一标的集中度 {top1['pct']*100:.1f}% > {single_stock_limit*100:.0f}%"
+                    f"（{top1['name'] or top1['code']}）",
+                )
             )
 
-    # 前 3 大持仓集中度
-    top3_value = sum(s["pct"] for s in stock_pcts[:3])
-    details["top3"] = {"pct": round(top3_value * 100, 1)}
-    if top3_value > top3_limit:
-        warnings.append(f"前3大持仓集中度 {top3_value*100:.1f}% > {top3_limit*100:.0f}%")
-
-    # 前 5 大持仓集中度（SKILL.md guardrail：前5大 ≤ 70%）
-    top5_value = sum(s["pct"] for s in stock_pcts[:5])
-    details["top5"] = {"pct": round(top5_value * 100, 1)}
-    if top5_value > top5_limit:
-        warnings.append(f"前5大持仓集中度 {top5_value*100:.1f}% > {top5_limit*100:.0f}%")
-
-    # 行业集中度
+    # 行业集中度（先于 topN 输出：单票 > 行业 > topN，见 F9 排序口径）
     industry_values = {}
     for p in positions:
         # 从 tags 中提取行业标签：先过滤状态类标签，
@@ -961,6 +1150,34 @@ def check_concentration(
 
     for ind, pct in industry_pcts.items():
         if pct > industry_limit:
-            warnings.append(f"行业集中度 {ind}: {pct*100:.1f}% > {industry_limit*100:.0f}%")
+            warning_items.append(
+                _warning_item("industry", f"行业集中度 {ind}: {pct*100:.1f}% > {industry_limit*100:.0f}%")
+            )
 
-    return {"warnings": warnings, "details": details}
+    # 前 3 大持仓集中度（N >= 4 才检查：N<=3 时 top3 恒为 100%，结构性噪音）
+    top3_value = sum(s["pct"] for s in stock_pcts[:3])
+    top3_checked = n_holdings >= 4
+    details["top3"] = {
+        "pct": round(top3_value * 100, 1),
+        "checked": top3_checked,
+        "limit": int(top3_limit * 100),
+    }
+    if top3_checked and top3_value > top3_limit:
+        warning_items.append(_warning_item("top_n", f"前3大持仓集中度 {top3_value*100:.1f}% > {top3_limit*100:.0f}%"))
+
+    # 前 5 大持仓集中度（N >= 6 才检查：N<=5 时 top5 恒为 100%，结构性噪音）
+    top5_value = sum(s["pct"] for s in stock_pcts[:5])
+    top5_checked = n_holdings >= 6
+    details["top5"] = {
+        "pct": round(top5_value * 100, 1),
+        "checked": top5_checked,
+        "limit": int(top5_limit * 100),
+    }
+    if top5_checked and top5_value > top5_limit:
+        warning_items.append(_warning_item("top_n", f"前5大持仓集中度 {top5_value*100:.1f}% > {top5_limit*100:.0f}%"))
+
+    return {
+        "warnings": [item["message"] for item in warning_items],
+        "warning_items": warning_items,
+        "details": details,
+    }
