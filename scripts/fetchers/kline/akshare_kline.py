@@ -10,6 +10,7 @@ from common.exceptions import (
     ParseError,
     RateLimitError,
 )
+from fetchers._common.akshare_compat import get_stock_zh_a_hist
 
 logger = logging.getLogger(__name__)
 
@@ -47,19 +48,22 @@ class AkshareKlineFetcher(BaseFetcher):
             datalen = kwargs.get("datalen", 30)
             plain = plain_code(code)
 
+            # akshare 1.20.70 起 stock_zh_a_hist 已改名为 stock_zh_a_hist_em，
+            # 统一经兼容层解析，6 个 scale 分支共用同一函数（旧名缺失不再静默失败）。
+            hist_fn = get_stock_zh_a_hist(ak)
             if scale == 240:
                 # 日 K
-                df = ak.stock_zh_a_hist(symbol=plain, period="daily", adjust="qfq")
+                df = hist_fn(symbol=plain, period="daily", adjust="qfq")
             elif scale == 60:
-                df = ak.stock_zh_a_hist(symbol=plain, period="60", adjust="qfq")
+                df = hist_fn(symbol=plain, period="60", adjust="qfq")
             elif scale == 30:
-                df = ak.stock_zh_a_hist(symbol=plain, period="30", adjust="qfq")
+                df = hist_fn(symbol=plain, period="30", adjust="qfq")
             elif scale == 15:
-                df = ak.stock_zh_a_hist(symbol=plain, period="15", adjust="qfq")
+                df = hist_fn(symbol=plain, period="15", adjust="qfq")
             elif scale == 5:
-                df = ak.stock_zh_a_hist(symbol=plain, period="5", adjust="qfq")
+                df = hist_fn(symbol=plain, period="5", adjust="qfq")
             else:
-                df = ak.stock_zh_a_hist(symbol=plain, period="daily", adjust="qfq")
+                df = hist_fn(symbol=plain, period="daily", adjust="qfq")
 
             if df is None or df.empty:
                 return None

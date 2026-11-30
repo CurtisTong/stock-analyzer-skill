@@ -18,6 +18,12 @@ import logging
 import time
 from dataclasses import dataclass
 from common.exceptions.silent_fallback import log_silent_fallback
+from fetchers._common.akshare_compat import (
+    NEW_NAME,
+    OLD_NAME,
+    get_stock_zh_a_hist,
+    resolve_stock_zh_a_hist_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +64,10 @@ def reset_probe_cache() -> None:
 
 
 def probe_kline() -> ProbeResult:
-    """探活 akshare 日线接口 stock_zh_a_hist。
+    """探活 akshare A 股日线接口（兼容解析 stock_zh_a_hist_em / stock_zh_a_hist）。
 
     校验返回 DataFrame 包含期望的中文列名。列名缺失 -> 接口已变动。
+    探测结果消息始终标明实际使用的接口名，便于定位接口改名问题。
     """
     cached = _get_cached("kline")
     if cached:
@@ -84,39 +91,42 @@ def probe_kline() -> ProbeResult:
         _set_cached("kline", result)
         return result
 
+    # 两个接口名都不存在时（解析失败）也能在消息中标明探测目标
+    iface_name = f"{NEW_NAME}/{OLD_NAME}"
     try:
+        iface_name = resolve_stock_zh_a_hist_name(ak)
+        hist_fn = get_stock_zh_a_hist(ak)
         # 标杆股票：浦发银行 sh600000，数据稳定
-        df = ak.stock_zh_a_hist(symbol="600000", period="daily", adjust="qfq")
+        df = hist_fn(symbol="600000", period="daily", adjust="qfq")
         if df is None or df.empty:
-            result = ProbeResult(ok=False, message="akshare 日线返回空")
-            _set_cached("kline", result)
-            return result
-
-        actual_cols = set(df.columns)
-        # 检查每个期望列（含别名）
-        missing = []
-        for col in expected_cols:
-            if col in actual_cols:
-                continue
-            if any(a in actual_cols for a in aliases.get(col, ())):
-                continue
-            missing.append(col)
-
-        if missing:
-            result = ProbeResult(
-                ok=False,
-                message=f"akshare 日线接口列名变动: 缺失 {missing}，实际列 {sorted(actual_cols)}",
-                missing_columns=missing,
-            )
+            result = ProbeResult(ok=False, message=f"akshare 日线接口 {iface_name} 返回空")
         else:
-            result = ProbeResult(ok=True, message="akshare 日线接口正常")
-        _set_cached("kline", result)
-        return result
+            actual_cols = set(df.columns)
+            # 检查每个期望列（含别名）
+            missing = []
+            for col in expected_cols:
+                if col in actual_cols:
+                    continue
+                if any(a in actual_cols for a in aliases.get(col, ())):
+                    continue
+                missing.append(col)
+
+            if missing:
+                result = ProbeResult(
+                    ok=False,
+                    message=(
+                        f"akshare 日线接口 {iface_name} 列名变动: "
+                        f"缺失 {missing}，实际列 {sorted(actual_cols)}"
+                    ),
+                    missing_columns=missing,
+                )
+            else:
+                result = ProbeResult(ok=True, message=f"akshare 日线接口 {iface_name} 正常")
     except Exception as e:
         log_silent_fallback("akshare_probe.probe_kline", e)
-        result = ProbeResult(ok=False, message=f"akshare 日线探活异常: {e}")
-        _set_cached("kline", result)
-        return result
+        result = ProbeResult(ok=False, message=f"akshare 日线接口 {iface_name} 探活异常: {e}")
+    _set_cached("kline", result)
+    return result
 
 
 def probe_finance() -> ProbeResult:
