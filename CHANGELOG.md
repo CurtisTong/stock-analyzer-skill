@@ -70,7 +70,6 @@
 - **`scripts/rsi_alert.py` 预热期噪音**：默认过滤确认日 < `warmup_warn_bars`（120）的 RSI 事件（这些事件质量标记必为 `warmup_insufficient`），新增 `--include-warmup` 保留历史；JSON 输出新增 `warmup/filtered_warmup` 字段。
 - **证据基线对齐**（`docs/design/rsi-scheme-design.md` §8.5/§13.6）：改用可复跑快照 `reports/rsi-bars-2026-11-30.json`（34 标的 ×800 根，sha256 `0d3218…e752`）重跑；底背离 @10 日 +9.5pp/q=0.121、趋势回调 @20 日 +8.6pp/q=0.161，主假设均未过 BH-FDR；评分门槛 fixed-arm 三组均劣化、相关 0.9646–0.9759 → 维持 opt-in 默认关闭。
 
-
 ### Added
 - **RSI 事件与结构信号**（P1，`technical/rsi.py`）：新增 `rsi_series`（O(n)）、`rsi_events`（边沿触发、无前瞻）、底/顶背离（`_find_swing_points(confirm=True)`，确认延迟 5 根）、趋势回调（RSI14<40 & MA5>MA20）、20 日波动分层、复权/涨跌停 `quality/distortion` 标记、多周期上下文。`rsi_features(bars=..., code=...)` 只增字段。
 - **信号语义按 T+1 证据收紧**（`signals.py`）：底背离/趋势回调为独立正向项；超卖改"需确认"且低波股抑制；`>70` 移出卖出列表（仅"不追高"）；顶背离不作卖出；结构化字段新增 `rsi_oversold_confirmed/rsi_bottom_divergence/rsi_top_divergence/rsi_trend_pullback/rsi_volatility_bucket`。
@@ -210,6 +209,7 @@
 - **technical**: 修复 RSI 证据链与失真判定并回滚评分门槛
 - **technical**: 修复 RSI 失真抑制与背离证据链
 - **scripts**: 兼容 akshare 接口改名避免数据源失效
+- **technical**: RSI 提醒过滤预热期并对齐证据基线
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
