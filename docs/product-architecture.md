@@ -85,7 +85,7 @@
 
 > **数据源数量核对口径（2026-11-22 源码实测）**：`scripts/fetchers/` 下继承 `BaseFetcher` 的具体类共 **39 个**，覆盖 11 个数据域：quote 10 + kline 9 + finance 2 + flow 3 + lhb 2 + event 6 + chip 3 + block_trade 1 + limit_up 1 + cb 1 + ipo 1。另有 1 个抽象基类 `BaseBulkQuoteFetcher`（`quote/_base_bulk.py`）不计入。
 >
-> **与对外口径的差异**：`positioning.md` §五与 `CLAUDE.md` 使用的护城河短句是 **37 个 fetcher × 11 数据域**（positioning 已将该数字的口径解释指向本文）；实测 39 的差异来自 quote 域的 `yfinance_quote` / `pytdx_quote` 两个可选边缘源（在 `fetchers/__init__.py::get_quote_fetchers()` 中按需导入，非核心 A 股故障转移链成员）。本文按代码实测列示以便开发者扩展，并承担 fetcher 数量的事实核对责任；对外短句的统一由文档维护责任人在发版时决策，本文件不单方面改写 [positioning.md](positioning.md) 的单一事实源表述。
+> **与对外口径的差异（2026-11-30 修正）**：`positioning.md` §五/§六与 `CLAUDE.md` 的护城河短句使用 **37 个 fetcher**；实测 39 的差异来自 quote 域的 **2 个间接子类** `akshare_quote` / `efinance_quote`——它们继承的是 `BaseBulkQuoteFetcher`（批量行情基类），不是直接继承 `BaseFetcher` 的独立实现，因此不计入「37 个核心故障转移链」口径（2026-11-30 复核修正了此前「yfinance/pytdx」的错误归因）。本文按代码实测列示；对外数字已由 2026-11-30 审查统一为「39 个（核心链 37）」，见 [code-review-2026-11-30.md](code-review-2026-11-30.md) §8。
 >
 > `scripts/fetchers/_common/` 下的 `tushare_check` / `pytdx_pool` / `pytdx_meta` / `pytdx_probe` / `akshare_probe` 属于基础设施 helper；`scripts/fetchers/industry/akshare_industry.py` 是纯函数补全模块，均不计入 fetcher 类。
 

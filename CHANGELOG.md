@@ -54,6 +54,38 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Fixed（2026-11-30 深度审查整改：4 个 P0 + 主路径假警报 + CLI 契约）
+
+> 依据：`docs/code-review-2026-11-30.md`（4 P0 / 24 P1）与 `docs/functional-review-2026-11-30.md`（7 角色）。本轮先收口 P0 与用户主路径 P1；全量 `pytest tests/ -q` → **3949 passed / 17 skipped**，12 项 CI 门禁 + 三层 mypy + black/ruff 全绿。
+
+**P0 收口（4 项）**
+
+- **`/stock` 评分静默失真**（`scripts/stock.py`、`scripts/common/__init__.py`、`scripts/technical/scoring.py`、`scripts/business/stock_analysis.py`）：按文档命令 `python3 scripts/stock.py sh600519` 运行时 `sys.path[0]` 只有 `scripts/`，顶层 `experts/` 不可导入 → 市场环境判定恒回退"震荡"、评分静默偏移（实测 37.2 偏空 vs 41.4 中性）且 `data_quality=ok`。现由 `common` 集中注入项目根（一处覆盖所有入口）+ `stock.py` 显式补充；`detect_market_environment` 导入失败显式回传 `degraded=["market_detector_import"]`，业务层写入 `data_warnings`/score 标记；新增子进程级回归（不设 `PYTHONPATH`）。修复后两种调用方式评分一致、stderr 无 `ModuleNotFoundError`。
+- **`/stock debate` 空数据打分**（`scripts/dev/experts_cli.py`）：子进程硬编码 `"python3"`（macOS 默认 3.9）导致 quote/finance 子进程全失败后仍由 6/8 专家在空数据上打分、`exit 0`、stderr 为空。现全部改用 `sys.executable`；新增核心域守卫：全失败 → 8/8 专家弃权、`composite_score=None`、stderr 明确报错；部分失败保留打分但输出 `data_quality.status=partial`；`debate` 全失败不投票、不落库。新增 6 项回归。
+- **缠论笔序列非法**（`scripts/chan/bi.py`）：原"相邻分型滑窗 + 间隔不足就跳过"会在错位分型上续配，250 根实测 41 笔中 14 对同向、21 对首尾不相接，且 `valid:true` 进入评分与买卖信号。重写为标准链式构建（同型更极端则延伸并同步上一笔端点、异型且 `idx` 差 ≥2 才收盘），实测 34 笔、同向/不连续均归零；中枢/线段/背驰/买卖点随合法序列重算；新增 12 项不变量性质测试（交替、首尾相接、间隔、方向端点一致）。SKILL 与 `chan/__init__.py` 同步口径说明。
+- **复权口径契约失守**（`scripts/data/__init__.py`、`scripts/fetchers/kline/tencent_kline.py`、`scripts/common/exceptions/__init__.py`）：显式 `adjust="qfq"` 在前复权源不可用时可静默返回 `adjust="none"`（仅 debug 日志）；腾讯 K 线硬编码 `web.ifzq.gtimg.cn` 已被 WAF 恒 501。现 `get_kline` 在口径不一致时打 WARNING（不再 debug）、禁止写错口径缓存，新增 `strict_adjust=True` 抛 `KlineAdjustMismatchError` 供强口径调用方接管；缓存命中改为"口径必须相等"；腾讯 K 线改 host 兜底（`ifzq.gtimg.cn` 优先）；akshare（`adjust="qfq"`）/baostock（`adjustflag="2"`）标注 qfq 口径自证。新增 10 项回归。
+
+**持仓主路径（5 项，`scripts/portfolio/*`）**
+
+- **破位语义拆分**：成本 -5% 规则只称"浮亏超成本纪律线"（技术面未确认失守），只有 `technical.py features.breakdown` 才称"技术破位"；`--full` 拆两段表格；与 `skills/portfolio/SKILL.md:260` 权威口径一致。
+- **缺 `total_assets` 假回撤**：报告侧与写侧均禁用回撤熔断（`drawdown=None` + 明确告警），不再出现 260% 假回撤/"建议暂停加仓"；连亏/冷却期不受影响。
+- **集中度自适应**：top3 仅 N≥4、top5 仅 N≥6 时检查，结构性噪音消失；结论文本只统计集中度类告警（不再把保护告警计入）；摘要按严重度排序（保护 > 回撤降级 > 破位 > 成本线 > 停牌 > 单票 > 行业 > topN）。
+- **自选股行情**：`_fetch_live_quotes_or_none` 并入 watchlist 代码，自选表不再恒 `0.0 / -100% / 可能停牌`。
+- **停牌/无报价状态**：持仓行新增 `quote_ok/is_suspended`，显示"⏸ 停牌/无报价"，不再显示 🟢 健康；`pnl` 保持 None。
+
+**监控与 CLI 机器契约（P1-1/2/21/22、P1-15）**
+
+- **`monitor.py` 新增 `--probe` 真实探活**（quote/kline/finance 各打一次真实取数，输出可用性/耗时/数据源/错误）；`--sources` 明确标注"配置状态、不探活"；`skills/_shared/references/guardrails.md` 的排查指引同步改为 `--probe`——修复"数据源全挂时 monitor 仍全绿"。
+- **聚合型 CLI 失败契约**：`screener`（空结果）、`announcements`、`chip`、`chip_dist`、`industry_beta`（beta=None）、`backtest --all/--walk-forward/--optimize`（无有效结果）在 `-j` 下统一输出 `{"error","error_code"}` + `exit 1`；`events` 区分"取数失败/标的无效"与"确实无事件"（无效代码 → `exit 1` JSON error，不再输出"近 30 日无重大事件"）。
+- **`-j` stdout 纯 JSON**：`factor_ic`、`multi_stock_backtest`、`backtest -j --benchmark` 的进度/正文改 stderr。
+- **`technical.py` K 线域质量透出**：`data_quality` 不再用实时行情价伪造 K 线域，改按 K 线自身的 source/adjust/陈旧度判级；`meta` 新增 `kline_source/kline_adjust/kline_count/kline_degraded`，文本报告在 `adjust=none/unknown` 时警告"MA/MACD/缠论/回测口径可能失真"。
+
+**文档口径（定位核验整改）**
+
+- `docs/positioning.md`：fetcher 统一为"39 个（核心故障转移链 37）"、测试 3869 项、测试文件 247 个；`docs/product-architecture.md` 修正 37/39 归因（去掉错误的 yfinance/pytdx 说法，实际是 `akshare_quote`/`efinance_quote` 两个间接子类）。
+- `README.md`：同步 fetcher 数字与行情域真实故障转移顺序；"全量 2800+ passed"→实测 3857 passed；「30 秒上手」补 Python 3.11+ 前置警告（macOS 自带 python3=3.9 会 `TypeError`）。
+- `scripts/demo.sh`：修 Python 版本守卫与不可重放步骤（`stock.py quick`→`--brief`、不存在的 `market.py`→指数快照）。
+
 ### Fixed（2026-11-30 RSI 自我迭代可用性审查整改，8 项）
 - **评分回测对照臂失效**（`rsi_score_backtest.py`）：`cfg_off` 直接继承 `rsi.yaml` 的新默认 `scoring.enabled=true`，导致"门槛关/开"两臂同状态、默认开启的依据不可复现。新增 `build_arms()` 两臂显式置位，两臂结果相同则报告打警告；快照缺失时给出 `--dump-bars` 生成提示。
 - **证据脚本与上线检测器分叉**（`rsi_event_study.py`）：删除本地 `detect_div` 副本（缺 `bottom_context_rsi`/`top_context_rsi` 过滤与 `cooldown`），改为直接调用 `technical.rsi.detect_divergence`；导入失败即报错，禁止静默降级。新增 `--dump-bars` 固化离线快照，便于精确复跑与归档。

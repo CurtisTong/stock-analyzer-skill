@@ -392,3 +392,42 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 ---
 
 > **风险提示**：本报告描述工程与产品事实；文中所有"评分/筛选/回测"数字均为仓库内统计量，不构成任何投资建议。
+
+---
+
+## 13. 修复记录（2026-11-30 实施）
+
+用户确认"推进修复"后，本轮按"先 P0、再用户主路径 P1、最后口径/文档"的顺序实施；**修复仅改动源码与测试，未改变定位战略**。基线仍为定稿 HEAD `f58b1e1`（修复在 `1baa3b1` 之后的工作区完成）。
+
+### 13.1 P0 修复与验证
+
+| 编号 | 修复摘要 | 验证 |
+| :-- | :-- | :-- |
+| P0-1 | `common/__init__.py` 集中注入项目根 sys.path；`stock.py` 显式补充；`scoring.detect_market_environment` 导入失败返回 `degraded=["market_detector_import"]`；`stock_analysis` 写入 `data_warnings`；新增子进程级回归 | `env -u PYTHONPATH scripts/stock.py sh600519 -j` → **score=41.4 中性**、stderr `ModuleNotFoundError` 计数 0，与 `PYTHONPATH=.` 完全一致（修复前 37.2/中性(偏空)）；7 项新测试通过 |
+| P0-2 | `experts_cli` 4 处 `"python3"` → `sys.executable`；新增核心域守卫（全失败 8/8 弃权、composite=None、stderr 报错；partial 标 `data_quality.status=partial`） | `PATH=/usr/bin:$PATH`（python3=3.9.6）下 `experts_cli sh600519 -j` → quote price=1465.5、8 位专家真实评分为 50.9，与正常 PATH 完全一致；全失败模拟 → `abstained=8/8`、`composite_score=None`；6 项新测试通过 |
+| P0-3 | `chan_bi` 重写为标准链式构建（同型更极端延伸并同步上一笔端点；异型且 idx 差≥2 才收盘） | sh600519 250 根：**34 笔、同向相邻 0、首尾不相接 0**（修复前 41 笔/14/21）；12 项不变量测试 + 既有 chan 180 项全绿 |
+| P0-4 | `get_kline` 口径不一致 WARNING + 禁止错口径缓存 + `strict_adjust` 抛 `KlineAdjustMismatchError`；缓存命中要求口径相等；腾讯 K 线 host 兜底；akshare/baostock 口径自证 | 新建 `test_kline_adjust_contract.py`（6 项）与 `test_technical_kline_quality.py`（4 项）通过；腾讯 K 线实测 200（`ifzq.gtimg.cn`），`kline.py` 输出 `source=tencent, adjust=qfq` |
+
+### 13.2 持仓主路径 P1（5 项）
+
+破位语义拆分（成本线 ≠ 技术破位）、缺 `total_assets` 禁用回撤熔断（报告+写侧）、集中度阈值按持仓数自适应 + 结论计数/摘要排序、自选股并入行情、停牌/无报价显示"⏸"——新增 20 项回归（`test_portfolio_alarm_semantics.py`），portfolio/guardrails 相关 206 项全绿；实跑 5 只组合：集中度告警 1 条、无假回撤、自选显示真实价格。
+
+### 13.3 CLI 契约与监控（P1-1/2/21/22、P1-15）
+
+- `monitor.py --probe` 真实探活（实测 quote/kline/finance 3/3 可用、耗时 0.37–2.4s）；`--sources` 改为"配置状态"并显式提示不探活；guardrails 指引同步。
+- 聚合型 CLI：`screener/announcements/chip/chip_dist/industry_beta/backtest` 无数据 → JSON error + exit 1（实测 `events sh999999 -j` exit 1、`industry_beta sh999999 -j` exit 1）；`factor_ic/multi_stock_backtest/backtest --benchmark` 的 `-j` stdout 改为纯 JSON（实测 `factor_ic -j` 可 `json.loads`）；28 项契约测试通过。
+- `technical.py` K 线质量按事实判级（`source/adjust/stale`），`meta` 透出 `kline_*` 字段，文本报告在 `raw_adjust` 时警告。
+
+### 13.4 文档口径整改
+
+`positioning.md`（39 fetcher/核心链 37、3869 测试、247 测试文件）、`product-architecture.md`（37/39 归因修正）、`README.md`（fetcher 顺序、3857 passed、Python 3.11 前置）、`demo.sh`（版本守卫 + 可重放步骤）均已同步。文档计数与 INDEX 保持 87/51/36（本轮未新增文档）。
+
+### 13.5 本轮未处理（保持 open，按 §10 阶段 C/D 跟踪）
+
+1. **CLI 契约第二半仍未全覆盖**：`technical.py`/`sector.py` 失败仍为空 stdout + 文本（未统一 `emit_error`）；`stock.py` 坏代码仍 exit 0 降级信封（设计取舍，需统一契约后才好改）。
+2. **data 层 P2**：指数代码归一化（`sh000001 → sz000001`）、多标的血缘错配、amount/PE 缺失当 0、行情 TTL 读取时刻切换/半根 bar、时区口径（`is_trading_day`）。
+3. **策略/回测 P1**：回测 PE 未知当亏损（`valuation_score 5 vs 38`）、OOS 写侧 90 天 TTL、walk-forward 绝对下标、多票尾根不一致整批失败。
+4. **合规/工程**：JSON 无 disclaimer、`--brief` 无免责、token 进日志/URL、安全响应头、npm 分发包缺 `.dsh/skills` + `scripts/dev/`、死代码 `long_term.py`/`valuation_ext.py`、覆盖率无基线制品、`demo.sh` 与 README 数字已修但 `docs/INDEX` 链接检查仍无脚本门禁。
+5. **定位数字单源化**：本轮手工修正了 3 组漂移，尚未做成 `scripts/dev/` 生成 + `--check` 门禁（§10 阶段 D）。
+
+> 修复实施基线：工作区基于 `1baa3b1`（审查报告提交）继续。**最终验证**：`pytest tests/ -q` → **3949 passed / 17 skipped**（修复前 3857 passed，新增 92 项回归）；`black --check`（574 文件）、`ruff`、`lint_silent_excepts --strict`、三层 `mypy`（247+23+30 文件）、`sync_version` / `sync_skill_test_versions` / `sync_skill_count` / `gen_changelog` / `check_allowed_tools` / `gen_script_catalog`（含 `--check-json`）/ `validate_contracts` / `sync_ci_precommit` 全部通过；详见 CHANGELOG 对应条目。

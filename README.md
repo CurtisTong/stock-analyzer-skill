@@ -9,7 +9,7 @@
 
 ## 装进 Claude Code，用 `/portfolio` 等 12 个斜杠命令，每天 10 分钟做完 A 股持仓体检与复盘
 
-**每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **37 个 fetcher 类故障转移**
+**每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **39 个 fetcher 类（核心链 37）故障转移**
 
 > ✅ **适合你吗？** 已在用 AI 编码代理、每天看盘 5–10 分钟、愿意复核数据来源 → 直接看下面的「30 秒上手」。❌ 想要点开即用的荐股 App 或保证收益 → [本包不适合你](#-这是什么)，别浪费时间。
 
@@ -145,7 +145,7 @@
 
 ### 🔁 多源故障转移
 
-**37 个 fetcher 类（11 数据域）**<br>
+**39 个 fetcher 类（11 数据域，核心故障转移链 37 个）**<br>
 腾讯 · 东财 · 新浪<br>
 雪球 · 同花顺 · 通达信<br>
 AkShare · efinance · yfinance<br>
@@ -161,6 +161,8 @@ AkShare · efinance · yfinance<br>
 ## 🚀 30 秒上手
 
 > ⚠️ **风险提示**：所有分析仅供参考，不构成投资建议。投资有风险，决策需谨慎。
+
+> ⚠️ **运行前置（易踩）**：脚本需要 **Python 3.11+**。macOS 自带的 `python3` 常是 3.9，直接跑会报 `TypeError: unsupported operand type(s) for |`；请用 `python3.12`（Homebrew）或项目 `.venv` 的解释器，或先建虚拟环境 `python3.12 -m venv .venv && .venv/bin/pip install pyyaml`。
 
 **先决条件**：Claude Code 用户先装 [Claude Code](https://claude.com/download)（约 2 分钟），终端输入 `claude --version` 看到版本号就 OK；DeepSeek Harness 用户直接在 DSH 中打开本仓库即可（技能入口已随仓库提供，无需 `install.sh`）。
 
@@ -625,7 +627,7 @@ scripts/
 ├── common/        # 基础设施（HTTP、缓存、熔断器、异常体系）
 ├── config/        # 外部化配置（YAML：评分 / 数据源 / 行业阈值）
 ├── data/          # 数据类型 + 磁盘缓存 + 股票池
-├── fetchers/      # 37 个 fetcher 类（腾讯/东财/新浪/雪球/同花顺/AkShare/efinance/pytdx/...）
+├── fetchers/      # 39 个 fetcher 类（腾讯/东财/新浪/雪球/同花顺/AkShare/efinance/pytdx/...）
 ├── strategies/    # 6 种选股策略 + 因子库
 ├── technical/     # 技术指标（MACD/KDJ/BOLL/RSI/均线/缠论/本土战法）
 ├── monitor/       # 消息推送（NotificationManager + 多通道适配器）
@@ -646,7 +648,7 @@ scripts/
 | 📊 **finance 域 ** | v1.16.0 重构：财报表 `Optional[float]=None` 化、`get_finance` 返 `(records, FinanceMeta)` tuple、主板/科创板/北交所差异化披露 |
 | ⚙️ **配置外部化**         | 行业阈值 / 评分权重 / 数据端点全部 YAML   |
 | 🔍 **可观测性提升**      | v1.16.0 silent_fallback：11 处 HIGH/MEDIUM 静默吞错加显式 WARNING 日志（共 18 处调用；另有 ~105 处 advisory 低危） |
-| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 2800+ passed，v1.33.1；详见 CHANGELOG）|
+| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 3857 passed / 16 skipped，2026-11-30；详见 CHANGELOG）|
 
 📖 详见 [开发者指南](docs/developer-guide.md) 和 [产品架构](docs/product-architecture.md)。
 
@@ -723,7 +725,7 @@ scripts/
  ④ 持续失败请带「命令 + 报错原文」到 GitHub issue 上报。
 ```
 
-内置 37 个 fetcher 会自动按 腾讯 → 东财 → 新浪 → 雪球 → 同花顺 → AkShare → efinance 顺序故障转移，单源失败一般不影响整体。
+内置 fetcher 会按优先级自动故障转移（行情域实测顺序：腾讯 → 东财 → 新浪 → 雪球 → 同花顺 → efinance → AkShare → tushare → pytdx → yfinance），单源失败一般不影响整体。
 
 </details>
 
