@@ -72,8 +72,9 @@
 - **信号语义按 T+1 证据收紧**（`signals.py`）：底背离/趋势回调为独立正向项；超卖改"需确认"且低波股抑制；`>70` 移出卖出列表（仅"不追高"）；顶背离不作卖出；结构化字段新增 `rsi_oversold_confirmed/rsi_bottom_divergence/rsi_top_divergence/rsi_trend_pullback/rsi_volatility_bucket`。
 - **P2 评分门槛**（`scoring.py::_score_rsi`，**2026-11-30 整改后回滚为默认关闭**）：低波/强势市超卖归零、MA 空头 ×0.6、背离/趋势回调加分（合计封顶 8）、极端阈值归中性，作为 opt-in 能力保留（`rsi.scoring.enabled`）；`rsi.adaptive.enabled` 提供分位自适应阈值 opt-in。
 - **P3 监控闭环**：新增 `scripts/monitor/rsi_alerts.py`（事件→提醒文案→`NotificationManager.send`）；快照行新增 `rsi/rsi_zone`；`experts_cli.kline_features` 新增 `rsi_zone/rsi_divergence/rsi_trend_pullback/rsi_volatility_bucket/rsi_quality` 证据链。
+- **P3 提醒生产入口**（`scripts/rsi_alert.py`）：RSI 边沿事件 dry-run 查看 / `--send` 推送 / `-j` JSON；已加入 `commands.json`、`script-catalog.md` 与 `.claude/settings.json` 权限。
 - **T+1 事件研究脚本**：新增 `scripts/rsi_event_study.py`（离线/联网、T+1 与 t 收盘对照、环境分层、BH-FDR、成本、JSON 明细），已加入 `commands.json` 与 `script-catalog.md`。
-- **technical**: RSI 评分门槛经 T+1 回测默认开启
+- **technical**: RSI 评分门槛经 T+1 回测默认开启（⚠️ 同日整改后已回滚为默认关闭，见本节 Fixed）
 - **technical**: RSI P2 验证与背离合计封顶
 - **technical**: RSI P0-P3 口径收敛与事件闭环
 - **data**: 数据获取风控分级与数据源五维评分

@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-30T04:25:01Z",
+    "generated_at": "2026-11-30T04:25:17Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 46,
+    "count": 47,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2485,6 +2485,46 @@
           "required": false,
           "action": "store_true",
           "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_alert",
+      "path": "scripts/rsi_alert.py",
+      "description": "RSI 事件提醒 CLI（P3 生产入口）",
+      "cli": true,
+      "flags": [
+        "-j",
+        "--json",
+        "--days",
+        "--send"
+      ],
+      "params": [
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "输出 JSON"
+        },
+        {
+          "flags": [
+            "--days"
+          ],
+          "required": false,
+          "default": 250,
+          "type": "int",
+          "help": "回看日线根数（默认 250）"
+        },
+        {
+          "flags": [
+            "--send"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "经 NotificationManager 推送"
         }
       ]
     },
