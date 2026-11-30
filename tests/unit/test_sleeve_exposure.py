@@ -12,6 +12,7 @@
 3. sleeve 任一标的缺 qty/px/beta 或总资产缺失 → e0=None、不填 0
 4. 个股（广合等）不在 sleeve；自定义 sleeve 可扩展但口径须显式
 """
+
 from __future__ import annotations
 
 import pytest
@@ -20,12 +21,14 @@ from dev.sleeve_exposure import DEFAULT_SLEEVE, compute_exposure
 
 TA = 709527.92
 HOLDINGS = {
-    "sz159845": {"qty": 50000, "px": 2.415},   # 中证1000
-    "sz159934": {"qty": 8200, "px": 7.723},    # 黄金
+    "sz159845": {"qty": 50000, "px": 2.415},  # 中证1000
+    "sz159934": {"qty": 8200, "px": 7.723},  # 黄金
 }
 BETAS = {"sz159845": 2.2157, "sz159934": 0.6810}
 META = {
-    "benchmark": "sh000001", "last_bar_date": "2026-11-24", "price_date": "2026-11-24",
+    "benchmark": "sh000001",
+    "last_bar_date": "2026-11-24",
+    "price_date": "2026-11-24",
     "beta_method": "sina_60d_sh000001",
 }
 

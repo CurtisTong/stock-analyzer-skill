@@ -174,6 +174,16 @@ JSON 顶层新增 `data_quality`（`common/data_quality.py`）：
   "degraded": ["quote"],           // 域有值但走了降级源
   "degraded_fields": ["price"],    // 不可信的具体字段（兼容旧口径）
   "sources": {"quote": ["sina", "xueqiu"]},
+  "sources_detail": {               // 每个源为什么被跳过（event/detail 不再丢）
+    "quote": [
+      {"provider": "tencent", "name": "腾讯", "event": "429", "detail": "Too Many Requests"},
+      {"provider": "sina", "name": "新浪"}
+    ]
+  },
+  "winners": {"quote": "sina"},      // 最终是谁供的数（缓存命中时为空）
+  "data_time": "2026-11-19T09:55",   // 数据自身时间，不是检查时间
+  "staleness_seconds": 300,
+  "stale": false,                    // 超过入口给的 TTL 才为 true
   "conclusions_allowed": false,
   "checked_at": "2026-11-19T10:00"
 }
@@ -186,6 +196,8 @@ JSON 顶层新增 `data_quality`（`common/data_quality.py`）：
   首行按行级渲染；同时保留 `missing_domains`/`degraded_domains` 扁平列表供机器判断，
   以及 `row_counts`（每域行级计数，正常时也在）。没有行级事实的域（kline/finance）
   条目只有 `{domain}`，仍按域级描述。
+- `checked_at` 回答"何时检查"，`data_time` 回答"数据有多新"：**两者不可互相替代**。缓存命中路径不经过 DataFetcherManager，`sources`/`winners` 会为空，此时只有 `data_time` + `staleness_seconds` 能说明数据是否过期；`stale=true` 时 `status` 已降为 `degraded`、`conclusions_allowed=false`，但字段值**保留**（陈旧 ≠ 缺失，用 `null` 覆盖会制造新的假数据）。
+- `sources` 只回答"走过哪些源"，`sources_detail` 才回答"每个源为什么被跳过"（429 / empty / 接口改版）。判断降级原因时读后者；`sources_detail` 仅在信封自己读降级链时存在，调用方用 `events=` 预采时只有源名。
 - `degraded_fields` 与 `data_quality` 的关系：`degraded_fields` 是"不可信字段路径"的扁平列表（沿用 v1.24 旧键名与含义，兼容保留一版）；`data_quality.status` 用于判断结论强度，`missing`/`degraded` 区分整域缺失与降级源，`degraded_fields` 用于定位到具体字段。下游优先读 `status`，需要字段级信息再读 `degraded_fields`。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
