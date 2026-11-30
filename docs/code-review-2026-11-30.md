@@ -431,3 +431,55 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 5. **定位数字单源化**：本轮手工修正了 3 组漂移，尚未做成 `scripts/dev/` 生成 + `--check` 门禁（§10 阶段 D）。
 
 > 修复实施基线：工作区基于 `1baa3b1`（审查报告提交）继续。**最终验证**：`pytest tests/ -q` → **3949 passed / 17 skipped**（修复前 3857 passed，新增 92 项回归）；`black --check`（574 文件）、`ruff`、`lint_silent_excepts --strict`、三层 `mypy`（247+23+30 文件）、`sync_version` / `sync_skill_test_versions` / `sync_skill_count` / `gen_changelog` / `check_allowed_tools` / `gen_script_catalog`（含 `--check-json`）/ `validate_contracts` / `sync_ci_precommit` 全部通过；详见 CHANGELOG 对应条目。
+
+---
+
+## 14. 第二轮修复记录（2026-11-30 夜，对应 §13.5 遗留）
+
+用户要求"进行下一轮"后，按 §13.5 的五组遗留实施；本轮**未改定位战略**，只收口数据/契约/回测/工程债。
+
+### 14.1 data 层 P2（4 项）
+
+| 项 | 修复 | 验证 |
+| :-- | :-- | :-- |
+| 指数代码身份 | `Quote.code` 改为请求侧身份（`_dict_to_quote(requested_code=...)`；腾讯批量按"裸码→请求码"回填） | `quote.py sh000001,sz399001,sh000300,sh600519 -j` → 4 个 code 与请求完全一致（修复前 sh000001→sz000001、sz399001 缺前缀） |
+| 多标的血缘 | `envelope_rows(codes=..., requested_count=...)` 按标的取链；新增 `missing_codes/sources_by_code/winners_by_code` | `quote.py sh600519,sh999999 -j --json-envelope` → 成功行无降级链、`missing_rows=1/2`、`missing_codes=['sh999999']` |
+| 时区 | `is_trading_day`/`sentiment_panel`/`zt_pool`/`market_snapshot`/`_now_iso`/`checked_at` 统一 `market_now()` 北京时间 | 冻结 UTC 周五 16:30（北京周六）→ `is_trading_day=False`；北京周一 09:00 → True |
+| 收盘后盘中价 | `intraday_after_close`：收盘后仍读到当日 <15:00 缓存价 → quote degraded + `conclusions_allowed=False`；缓存 `data_time=fetch_time` | 冻结时钟 + 构造缓存测试 27 项全绿 |
+| （未做）amount/PE 缺失当 0 | 明确留到后续轮次（跨 types/因子/筛选，改动面大） | — |
+
+### 14.2 CLI 契约第二半与免责
+
+- `technical/sector/snapshots/hot_rank/chan/classifier` 失败 `-j` 统一 `{"error","error_code"}` + exit 1（文本模式维持）；`hot_rank` 缺池不再裸抛。
+- `stock.py` 核心域全失败 → JSON error + exit 1（坏代码不再 exit 0）；`partial` 保持 exit 0。
+- `cli_base.attach_disclaimer` 接入 stock/technical/sector/screener/chan/classifier 的 `-j`；`--brief` 与 `portfolio-web`/`portfolio-natural` SKILL 补免责。
+- 新增 18 项契约测试。
+- 未做：`backtest` 的 JSON disclaimer（`backtest/cli.py` 与回测修复同轮，避免冲突）、`screener` 默认裸数组无顶层 disclaimer（改形状属破坏性）。
+- 未做：`lhb` 无 CLI（仅 `data/lhb.py` 数据模块），其失败语义归 data 层。
+
+### 14.3 回测/策略（4 项）
+
+- PE 未知中性化（`valuation_score` 未知→50，真实亏损仍走亏损分支），累计期 `parts.valuation` 5→50。
+- OOS 写侧 90 天 TTL（旧池/缺时间戳池不再落 `oos_verified`，旧格式时间戳迁移）。
+- walk-forward 日期轴（异构历史长度池 IS/OOS 日期一致、不重叠；边界不再泄漏 1 根 bar）。
+- 多票尾根对齐（公共末日截断/剔除离群并 `date_alignment` 披露；池级日期网格，`effective_universe_size` 用可评估数，不再整批失败）。
+- 新增 14 项回归；3 处编码旧 bug 的测试按新语义精确化。**指标口径变化**：估值权重 0.19 × 45 分差使含"累计期占多数"的窗口综合分约 +8.5，历史回测数值会变化，属修正。
+
+### 14.4 工程/分发/门禁
+
+- 删除死代码 686 行（`business/long_term.py` + `strategies/factors/valuation_ext.py`）及专属测试。
+- npm 分发：postinstall 生成 `.dsh/skills`；`package.json` 白名单 debate 依赖的两个 dev 脚本；契约测试改为真实 tarball + 生成逻辑校验（负向可复现）。
+- `.gitignore` 补 `macro_history.csv`（两处路径）。
+- 门禁：pre-commit 新增 4 个 hook；`sync_ci_precommit.py` 升级为三入口（ci/pre-commit/release）一致性校验；release validate 补齐 11 条漂移门禁；新增 `check_docs_links.py`（INDEX 136 链接）与 `check_doc_numbers.py`（29 条数字声明）。
+- `portfolio_web`：token 日志/URL 脱敏 + 4 个安全响应头。
+- `docs/INDEX.md` 计数说明更新（136 链接、由脚本常态校验）。
+
+### 14.5 仍未处理（建议第三轮）
+
+1. **data 层**：amount/PE 缺失当 0（KlineBar.amount/Quote PE 语义 + Amihud/regime/hot_rank 消费）；半根 bar 接线 `require_date` 到 screener/backtest 收盘后跑批；`fetch_time` 北京墙上钟与旧 UTC 缓存混用的 8h 偏差（本机无影响，跨主机需迁移/版本号）。
+2. **CLI 契约**：`backtest` JSON disclaimer；`screener` 默认输出形状；`announcements/chip/chip_dist` 的"空结果=失败"产品口径需产品确认。
+3. **回测**：`_align_pool_dates` 取最早末根的保守策略（可改"多数末根+剔除离群"）；walk-forward 日期轴取最长序列导致数据不足时窗口跳过（需产品确认真实窗口数）；`data/strategy_oos_validation.json` 需重跑以反映新口径。
+4. **工程**：覆盖率基线制品；`scripts/config/scoring.yaml` 的 `long_term_weights` 死配置、`data/helpers.py` 中 `long_term.py` 死注释；pre-commit 新 hook 依赖 system `python3`（与既有 pytest-quick 约定一致，DSH/CI 环境需保证 3.11+）；npm 全局安装全链路未在本机验证（postinstall 会调 claude CLI + 联网）。
+5. **定位数字单源**：`check_doc_numbers.py` 已把 29 条声明纳入 exact/floor/drift 校验，但 positioning/README 的"实测 3869/3857/247"仍是手写值（drift 内），待下一轮改为由脚本生成或自动回写。
+
+> 第二轮最终验证：`pytest tests/` → **4047 passed / 19 skipped**（第一轮 3949 → +98 项）；12 项门禁（含新增文档链接/数字校验）+ 三层 mypy + black/ruff 全绿；`tests/contracts` 在 node/npm 可用环境 277 + 8 项通过。

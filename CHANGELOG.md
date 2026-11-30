@@ -54,6 +54,40 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Fixed（2026-11-30 第二轮审查整改：data 层 P2 / CLI 契约第二半 / 回测口径 / 分发与门禁）
+
+> 依据：`docs/code-review-2026-11-30.md` §13.5 遗留清单。全量 `pytest tests/` → **4047 passed / 19 skipped**，12 项门禁（含新增文档校验）+ 三层 mypy + black/ruff 全绿。
+
+**data 层正确性（4 项）**
+
+- **指数代码归一化**（P1-3）：`Quote.code` 语义改为**请求侧身份**，fetcher 回包 code 仅校验/留痕；腾讯批量行情按"裸码→请求归一化码"回填。`quote.py sh000001` 不再返回 `sz000001`、`sz399001` 补齐前缀；新增 16 项测试。
+- **多标的行情血缘**（P1-4）：`data_quality.envelope_rows` 新增 `codes/requested_count`，按标的取降级链并统计 `missing_codes/missing_rows`；`quote.py --json-envelope` 不再把缺失标的的链贴到成功行。
+- **时区口径统一北京时间**（P2-6）：`is_trading_day` / `sentiment_panel` / `zt_pool` / `market_snapshot` / `_now_iso` / `checked_at` 统一 `dev.clock.market_now()`；UTC 周五 16:30（=北京周六）不再误判交易日。
+- **收盘后盘中价 staleness**（P2-3/P1-9）：`data_quality.envelope` 新增 `intraday_after_close`，收盘后仍读到当日 <15:00 的缓存盘价 → quote 域 degraded、`conclusions_allowed=False`；缓存命中 `data_time` 恒为数据自身 `fetch_time`。
+
+**CLI 契约第二半（P1-1/P1-15 + 免责）**
+
+- **失败/无数据统一 JSON + exit≠0**：`technical.py`、`sector.py`、`snapshots.py`（diff 缺快照）、`hot_rank.py`（缺股票池）、`chan.py`（`valid:false`）、`classifier.py`（行情/K 线不可用）、`stock.py`（核心域全失败，坏代码不再 exit 0）全部改走 `emit_error`；`partial` 仍保留 exit 0 降级信封。
+- **JSON 免责统一**：`cli_base.attach_disclaimer` 接入 stock/technical/sector/screener/chan/classifier 的 `-j` 顶层；`stock.py --brief` 文本补免责；`portfolio-web` / `portfolio-natural` SKILL 补免责声明与持仓数据边界。`backtest` disclaimer 未接（遗留，见 §14.5）。
+- 新增 `test_cli_contract_remainder.py`（18 项）；classifier 旧测试 mock 补有效 K 线。
+
+**回测/策略正确性（4 项）**
+
+- **PE 未知不再当亏损股**（P1-5）：`_build_hist_quote` 保持 `pe=None`；`valuation_score` 对未知 PE 返回中性 50（仅真实亏损 `eps<0` 走亏损分支）；实测累计期 `parts.valuation` 5→50。
+- **OOS 90 天 TTL 写侧收口**（P1-6）：`multi_stock_backtest` 写侧采集池 `validated_at` 传入 `evaluate_multi_pool`；旧格式顶层时间迁移到池明细，旧池/缺时间戳池不再落盘 `oos_verified`。
+- **walk-forward 改日期轴**（P1-3）：窗口偏移翻译为真实日期，`SimContext` 按每票日期 `bisect` 映射，异构历史长度股票池 IS/OOS 日期一致不重叠，消除边界泄漏。
+- **多票尾根不一致不再整批失败**（P1-4）：`_align_pool_dates` 按公共末日对齐/剔除离群并披露，评估改池级日期网格，`min_stocks`/`effective_universe_size` 用可评估数。
+- 新增 `test_backtest_round2.py`（14 项），3 处编码旧 bug 的测试按新语义精确化。
+
+**工程/分发/门禁**
+
+- **死代码清理**：删除 `business/long_term.py`（510 行）与 `strategies/factors/valuation_ext.py`（176 行）及专属测试（全仓引用确认后）。
+- **npm 分发修复**（P1-23）：`install-plugin.js` postinstall 幂等生成 `.dsh/skills`（软链优先、失败降级副本、不阻断安装）；`package.json` 白名单 `scripts/dev/experts_cli.py` + `multi_fetch.py`；契约测试改为**真实 tarball + 生成逻辑**校验（负向可复现，替换原有"只查 package.json 文本"假绿）。
+- **`.gitignore`**：补 `data/macro_history.csv` 与 `scripts/data/macro_history.csv`。
+- **门禁对齐**：pre-commit 新增 `lint_silent_excepts --strict`、`gen_changelog --check`、`check-docs-links`、`check-doc-numbers`；`sync_ci_precommit.py` 升级为 **CI ↔ pre-commit ↔ release 三入口一致性**校验；release validate 补齐 11 条 CI 漂移门禁。
+- **新增文档门禁**：`scripts/dev/check_docs_links.py`（INDEX 136 条相对链接，`--check` 断链即红）与 `scripts/dev/check_doc_numbers.py`（fetcher/测试/文档数单源，exact/floor/drift 三类规则，含 29 条声明对账）。
+- **portfolio_web 安全**（B-1/B-2）：token 在 stderr 请求日志与 stdout URL 中脱敏；响应补 CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy 四个安全头。
+
 ### Fixed（2026-11-30 深度审查整改：4 个 P0 + 主路径假警报 + CLI 契约）
 
 > 依据：`docs/code-review-2026-11-30.md`（4 P0 / 24 P1）与 `docs/functional-review-2026-11-30.md`（7 角色）。本轮先收口 P0 与用户主路径 P1；全量 `pytest tests/ -q` → **3949 passed / 17 skipped**，12 项 CI 门禁 + 三层 mypy + black/ruff 全绿。
