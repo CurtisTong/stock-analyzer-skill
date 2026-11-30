@@ -262,6 +262,7 @@ def get_kline(
     use_cache: bool = True,
     require_date: str | None = None,
     adjust: str = "",
+    strict_adjust: bool = False,
 ) -> list:
     """获取 K 线数据。
 
@@ -277,9 +278,14 @@ def get_kline(
             - 为空仍是「无数据」（停牌/退市/新股），不抛异常。
         adjust: 要求的复权口径（"qfq"/"hfq"/"none"）；默认 "" = 任意口径（向后兼容）。
             P0-2：非空时编入缓存键，保证前复权与不复权数据不共用同一缓存桶。
+        strict_adjust: 请求口径与实际返回口径不一致时是否抛异常。
+            False（默认）：**返回数据但打 WARNING**，并在 bars 的 adjust 字段透出真实口径
+            （修复前只打 debug 日志，调用方无法察觉）——2026-11-30 review §5 P0-4。
+            True：抛 ``KlineAdjustMismatchError``，供需要强口径保证的调用方显式接管。
 
     Raises:
         DataNotReadyError: 数据源尚未刷新到 require_date（上层应重试）
+        KlineAdjustMismatchError: strict_adjust=True 且请求口径与实际口径不一致
     """
     _load_fetchers()
     assert _kline_manager is not None
@@ -312,7 +318,9 @@ def get_kline(
             cached_bars = [_dict_to_kline_bar(bar, code) for bar in cached]
             # 防御旧缓存（键里没有口径维度）：口径冲突时当未命中，重拉而非返回错口径数据。
             cached_adjust = cached_bars[0].adjust if cached_bars else ""
-            if not requested_adjust or not cached_adjust or cached_adjust == requested_adjust:
+            # 2026-11-30 review §5 P0-4：显式要求口径时，缓存口径**必须相等**才命中。
+            # 修复前把"口径未知（空串）"当万能匹配，旧缓存/未知源数据会被当作 qfq 返回。
+            if not requested_adjust or cached_adjust == requested_adjust:
                 if require_date is None:
                     return cached_bars
                 # 缓存命中也要比对末根日期：TTL 内可能是不完整的当日数据，
@@ -345,14 +353,28 @@ def get_kline(
                 source=str(getattr(bars[-1], "source", "") if bars else ""),
             )
 
+    # 2026-11-30 review §5 P0-4：显式要求口径却拿到另一口径（前复权源全挂、
+    # 兜底到 sina 不复权）必须**可见**——修复前只 logger.debug 后照常返回。
+    actual_adjust = bars[0].adjust if bars else ""
+    adjust_mismatch = bool(requested_adjust and bars and actual_adjust != requested_adjust)
+    if adjust_mismatch:
+        source = str(getattr(bars[0], "source", "") or "")
+        message = (
+            f"K线复权口径不匹配: code={code} 请求={requested_adjust} "
+            f"实际={actual_adjust or '未知'} 源={source or '未知'}（降级链未提供请求口径）"
+        )
+        if strict_adjust:
+            from common.exceptions import KlineAdjustMismatchError
+
+            raise KlineAdjustMismatchError(code, requested_adjust, actual_adjust, source)
+        logger.warning(message)
+
     if use_cache and bars:
         # 缓存 fetcher 原始 records（未归一化），读取时单次归一化。
         # P0-2：把推断出的复权口径写进每条缓存记录，缓存自身即可自证口径；
         # 不修改调用方拿到的 bars（adjust 已作为 KlineBar 字段透出）。
-        actual_adjust = bars[0].adjust if bars else ""
-        # 明确要求某口径却拿到另一口径（如前复权源全挂、兜底到 sina 不复权）：
-        # 不写入该口径缓存桶，避免错口径数据被后续请求读到。
-        if requested_adjust and actual_adjust and actual_adjust != requested_adjust:
+        if adjust_mismatch:
+            # 不写入该口径缓存桶，避免错口径数据被后续请求读到。
             logger.debug(
                 "K线口径不匹配，跳过写缓存: 请求=%s 实际=%s code=%s",
                 requested_adjust,
@@ -657,7 +679,11 @@ def _infer_kline_adjust(d: dict) -> str:
     """推断 K 线复权口径（P0-2，2026-11-21 review §2）。
 
     优先用 fetcher 显式写入的 ``adjust``；否则按 source 推断：
-    sina=不复权，eastmoney/tencent=前复权，其余=未知（空串）。
+    sina=不复权；eastmoney/tencent=前复权；akshare/baostock 的请求显式带前复权参数
+    （akshare ``adjust="qfq"``、baostock ``adjustflag="2"``）=前复权；其余=未知（空串）。
+
+    2026-11-30 review §5 P0-4：修复前 akshare/baostock 也返回空串，导致"实际是前复权
+    但无法自证"，缓存命中判定与降级提示都失灵。
     """
     explicit = str(d.get("adjust") or "").strip().lower()
     if explicit in ("qfq", "hfq", "none"):
@@ -665,7 +691,7 @@ def _infer_kline_adjust(d: dict) -> str:
     source = str(d.get("source") or "").strip().lower()
     if source == "sina":
         return "none"
-    if source in ("eastmoney", "tencent"):
+    if source in ("eastmoney", "tencent", "akshare", "baostock"):
         return "qfq"
     return ""
 

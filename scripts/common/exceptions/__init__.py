@@ -145,6 +145,28 @@ class DataUnavailableError(DataError):
         )
 
 
+class KlineAdjustMismatchError(DataError):
+    """K 线复权口径与请求不一致（2026-11-30 review §5 P0-4）。
+
+    典型场景：请求 ``adjust="qfq"``，但前复权源全部不可用，降级链兜底到
+    sina 不复权源。修复前 ``data.get_kline`` 只在 debug 日志里提示后照常返回，
+    调用方拿到的是"号称前复权、实际不复权"的数据。
+
+    ``get_kline(..., strict_adjust=True)`` 时抛出本异常，让调用方显式接管；
+    默认（strict_adjust=False）仍返回数据，但会 WARNING 并在结果中透出实际口径。
+    """
+
+    def __init__(self, code: str, requested: str, actual: str, source: str = ""):
+        self.code = code
+        self.requested = requested
+        self.actual = actual
+        self.source = source
+        super().__init__(
+            f"K 线复权口径不匹配: {code} 请求={requested or '任意'} 实际={actual or '未知'}（源={source or '未知'}）",
+            {"code": code, "requested": requested, "actual": actual, "source": source},
+        )
+
+
 # ═══════════════════════════════════════════════════════════════
 # 业务层异常
 # ═══════════════════════════════════════════════════════════════
