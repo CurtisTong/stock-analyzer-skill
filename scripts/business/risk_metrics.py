@@ -14,6 +14,8 @@ import math
 import statistics
 from typing import Any, Dict, List, Optional
 
+from common.exceptions.silent_fallback import log_silent_fallback
+
 # 标准正态分布 PDF，用于参数法 CVaR 计算
 _NORMAL_PDF_CONST = 1.0 / math.sqrt(2.0 * math.pi)
 
@@ -147,6 +149,38 @@ def sharpe(returns: List[float], risk_free: float = 0.03) -> float:
     return round((avg - risk_free) / vol, 2)
 
 
+# P1（2026-11-27 审查 §4.9）：z 值按置信度查表，而不是
+# `1.65 if confidence == 0.95 else 2.33`——原实现把 0.90 等任何非 0.95
+# 置信度都当 99% 处理，风险值系统性虚高。表值即单尾标准正态分位数。
+_Z_SCORES = {0.90: 1.28, 0.95: 1.65, 0.99: 2.33}
+
+# 无历史波动数据时的降级口径（年化 20%）；输出会显式标注哪些标的是默认值。
+_DEFAULT_ANNUAL_VOL = 0.20
+
+
+def _z_score(confidence: float) -> float:
+    """按置信度返回单尾 z 值（0.90→1.28 / 0.95→1.65 / 0.99→2.33）。
+
+    非查表档位用标准正态分位数（stdlib ``statistics.NormalDist``）兜底，
+    不再硬编码 2.33；置信度非法时回退 95% 档。
+    """
+    try:
+        c = float(confidence)
+    except (TypeError, ValueError):
+        return _Z_SCORES[0.95]
+    if c in _Z_SCORES:
+        return _Z_SCORES[c]
+    if 0.0 < c < 1.0:
+        try:
+            from statistics import NormalDist
+
+            return round(NormalDist().inv_cdf(c), 2)
+        except Exception as exc:
+            # pylint 友好的收窄：statistics 缺失/极端分位不可算时回落到 95% 档
+            log_silent_fallback("risk_metrics._z_score", exc)
+    return _Z_SCORES[0.95]
+
+
 def position_var_summary(
     positions: List[Dict],
     quotes: Optional[Dict[str, float]] = None,
@@ -156,30 +190,73 @@ def position_var_summary(
 
     Args:
         positions: [{code, name, cost, quantity, weight, vol?}, ...]
-        quotes: {code: current_price} 估值
-        confidence: 置信度
+        quotes: {code: current_price} 估值。调用方未给 weight 时用它×quantity
+            推算权重（原实现完全忽略该参数）。
+        confidence: 置信度（0.90/0.95/0.99 查表，其他值按标准正态分位数）
 
     Returns:
-        {"var_pct": 0.03, "cvar_pct": 0.05, "worst_scenarios": [...]}
+        {"var_pct": 0.03, "cvar_pct": 0.05, "worst_scenarios": [...],
+         "confidence": 0.95, "z_score": 1.65, "vol_source": "kline|mixed|default",
+         "vol_missing": [code...]}
     """
-    if not positions:
-        return {"var_pct": 0.0, "cvar_pct": 0.0, "worst_scenarios": []}
+    try:
+        conf = float(confidence)
+    except (TypeError, ValueError):
+        conf = 0.95
+    # CVaR 的 φ(z)/(z×(1-confidence)) 在 confidence≥1 时分母为 0 → 夹到合法区间
+    if not 0.0 < conf < 1.0:
+        conf = 0.95
 
+    if not positions:
+        return {
+            "var_pct": 0.0,
+            "cvar_pct": 0.0,
+            "worst_scenarios": [],
+            "confidence": conf,
+            "z_score": _z_score(conf),
+            "vol_source": "default",
+            "vol_missing": [],
+        }
+
+    # quotes 此前完全未使用：未提供 weight 的调用方（如直接传原始持仓）
+    # 全部按 0 权重聚合 → VaR 恒 0。现在按市值推算权重。
+    if quotes and not any(p.get("weight") for p in positions):
+        market_values = [(quotes.get(p.get("code", ""), 0) or 0) * (p.get("quantity", 0) or 0) for p in positions]
+        total_mv = sum(market_values)
+        if total_mv > 0:
+            positions = [dict(p, weight=mv / total_mv) for p, mv in zip(positions, market_values)]
+
+    z_score = _z_score(conf)
     total_var = 0.0
     total_cvar = 0.0
     worst = []
+    vol_missing: List[str] = []
 
     for p in positions:
         code = p.get("code", "")
         weight = p.get("weight", 0.0)
-        vol = p.get("vol", 0.20)  # 默认 20% 年化波动
+        # P1：vol 缺省（None/0/非数字）不再静默按 20% 参与聚合而不告知——
+        # 记入 vol_missing 并在返回的 vol_source 里标注降级。
+        raw_vol = p.get("vol")
+        if raw_vol is None:
+            vol = _DEFAULT_ANNUAL_VOL
+            vol_missing.append(code)
+        else:
+            try:
+                vol = float(raw_vol)
+            except (TypeError, ValueError):
+                vol = _DEFAULT_ANNUAL_VOL
+                vol_missing.append(code)
+            else:
+                if vol <= 0:
+                    vol = _DEFAULT_ANNUAL_VOL
+                    vol_missing.append(code)
         # 单股 VaR ≈ z × σ × sqrt(1/252)
-        z_score = 1.65 if confidence == 0.95 else 2.33  # 95% / 99%
         daily_vol = vol / math.sqrt(252)
         var_1d = z_score * daily_vol
         # 正态分布 CVaR = VaR × φ(z) / (z × (1 - confidence))
         # 其中 φ(z) 为标准正态 PDF。95% 时 ≈1.24，99% 时 ≈1.13（比固定 1.2 更准确）
-        cvar_ratio = _normal_pdf(z_score) / (z_score * (1 - confidence))
+        cvar_ratio = _normal_pdf(z_score) / (z_score * (1 - conf))
         cvar_1d = var_1d * cvar_ratio
         total_var += weight * var_1d
         total_cvar += weight * cvar_1d
@@ -195,8 +272,19 @@ def position_var_summary(
 
     worst.sort(key=lambda x: x["var_1d_pct"], reverse=True)
 
+    if not vol_missing:
+        vol_source = "kline"
+    elif len(vol_missing) == len(positions):
+        vol_source = "default"
+    else:
+        vol_source = "mixed"
+
     return {
         "var_pct": round(total_var * 100, 2),
         "cvar_pct": round(total_cvar * 100, 2),
         "worst_scenarios": worst[:5],
+        "confidence": conf,
+        "z_score": z_score,
+        "vol_source": vol_source,
+        "vol_missing": vol_missing,
     }

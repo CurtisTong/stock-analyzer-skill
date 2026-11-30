@@ -114,6 +114,12 @@ class ResultRowContext:
     total: float
     parts: dict
     rejected: list
+    # P1（2026-11-27 审查 §4.9）：硬过滤软警告必须在入选行可见。
+    # 财务过期时 EPS<0/商誉超阈/质押超阈按设计降级为 warnings 而非 rejected，
+    # 但原 ResultRowContext 没有 warnings 字段，只有 rejected 早退分支带 warnings
+    # → 入选行的软警告被静默丢弃（等价于静默放弃硬过滤条件）。
+    # 缺省空列表保持向后兼容（不输出 None）。
+    warnings: list = field(default_factory=list)
 
 
 def compute_features(code: str, bars=None) -> dict:
@@ -309,6 +315,8 @@ class ScreeningService:
                         total=0,
                         parts=parts,
                         rejected=rejected,
+                        # P1：phase1 硬过滤的软警告同样透传，不随入选/剔除丢失
+                        warnings=filter_warnings,
                     )
                 )
 
@@ -323,6 +331,9 @@ class ScreeningService:
                 total=total,
                 parts=parts,
                 rejected=[],
+                # P1（2026-11-27 审查 §4.9）：正常入选行也必须带出硬过滤软警告，
+                # 否则"财务过期降级为警告"在结果里完全不可见。
+                warnings=filter_warnings,
             )
         )
 
@@ -803,6 +814,9 @@ def build_result_row(ctx: ResultRowContext):
         "macd_signal": features.get("macd_signal", 0),
         "vol_price": ScreeningService._vol_price_signal_desc(features.get("vol_price_signal", 0)),
         "rejected": rejected,
+        # P1（2026-11-27 审查 §4.9）：软警告（财务过期降级的 EPS<0/商誉/质押等）
+        # 必须随入选行输出，缺省为 [] 而非 None，消费方无需额外守卫。
+        "warnings": list(ctx.warnings or []),
     }
     # 固定展示的 7 个因子（缺失保留 None）
     for key in ("quality", "valuation", "momentum", "liquidity", "volatility", "dividend", "chip"):

@@ -131,6 +131,98 @@ STRATEGY_VALIDATION: Dict[str, dict] = {
 }
 
 
+def _safe_float(value, default: float = 0.0) -> float:
+    """把 JSON 里的脏值收敛为 float（运行时覆盖文件内容不可信，禁止抛异常）。"""
+    try:
+        if value is None or isinstance(value, bool):
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value, default: int = 0) -> int:
+    """把 JSON 里的脏值收敛为 int（同上）。"""
+    try:
+        if value is None or isinstance(value, bool):
+            return default
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _recompute_status_from_pools(oos: dict, declared_note: str) -> tuple[str, str]:
+    """用 OOS JSON 的 `pools` 明细重算验证状态（不信任顶层 validation_status）。
+
+    docs/code-review-2026-11-27.md §4.4 P1：`get_validation` 原先直接透传
+    `oos.get("validation_status")`，而 `load_oos_overrides` 只 json.load 不校验
+    ——手写一份
+    `{"balanced":{"validation_status":"oos_verified","pools":{"default":
+    {"win_rate_pct":10,"n_stocks":5,"total_return_pct":-30}}}}`
+    就能让消费方（screener / backtest）读到 oos_verified。更现实的失效来自
+    生产路径本身：multi_stock_backtest.py 先按单池写顶层 status，随后才做多池
+    联合判定并覆盖，两步之间崩溃就留下"单池 oos_verified"。
+
+    规则（保守优先）：
+    - 有 `pools` 且 ≥1 个池 → 以 evaluate_multi_pool 重算结果为准；与顶层
+      status 不一致时降级 in_sample，并在 note 里说明已按池结果重算。
+    - 没有 `pools`（旧格式）→ 无法自证，一律 in_sample。
+    - 重算时把池指纹与池时间戳一并传入，空指纹/过期池同样会被判 in_sample
+      ——"文件纪律"不能代替内容自洽。
+
+    Args:
+        oos: 单个策略的 OOS 覆盖 dict（来自 data/strategy_oos_validation.json）
+        declared_note: JSON 里已有的 validation_note（用于拼装降级说明）
+
+    Returns:
+        (validation_status, validation_note)
+    """
+    # 函数内延迟导入：避免 strategies/__init__ 加载时与 oos_validation 循环
+    from .oos_validation import evaluate_multi_pool
+
+    pools = oos.get("pools")
+    declared = oos.get("validation_status")
+
+    if not isinstance(pools, dict) or not pools:
+        # 旧格式 / 无明细：顶层说什么都不采信，按 in_sample + 说明
+        note = "缺少 pools 明细，无法自证，按 in_sample 处理"
+        if declared:
+            note += f"（JSON 顶层声明 {declared}，未采信）"
+        return "in_sample", note
+
+    pool_results: dict[str, tuple[float, int, float]] = {}
+    pool_fingerprints: dict[str, str] = {}
+    pool_timestamps: dict[str, object] = {}
+    top_validated_at = oos.get("validated_at")
+    for pool_type, detail in pools.items():
+        if not isinstance(detail, dict):
+            continue
+        pool_results[pool_type] = (
+            _safe_float(detail.get("win_rate_pct")),
+            _safe_int(detail.get("n_stocks")),
+            _safe_float(detail.get("total_return_pct")),
+        )
+        pool_fingerprints[pool_type] = str(detail.get("universe_fingerprint") or "")
+        # 池时间戳优先；旧记录只有顶层 validated_at，退而用它（仍会被 TTL 判过期）
+        pool_timestamps[pool_type] = detail.get("validated_at") or top_validated_at or ""
+
+    if not pool_results:
+        note = "pools 明细全部不可解析，无法自证，按 in_sample 处理"
+        return "in_sample", note
+
+    recomputed, pool_note = evaluate_multi_pool(pool_results, pool_fingerprints, pool_timestamps)
+
+    if declared == recomputed:
+        # 顶层与池重算一致 → 采信池重算（note 优选 JSON 自带的人类可读说明）
+        return recomputed, declared_note or pool_note
+
+    detail = declared if declared else "缺失"
+    note = f"顶层状态与池结果不一致，已按池结果重算（顶层={detail} / 池重算={recomputed}）：{pool_note}"
+    if declared_note and declared_note not in pool_note:
+        note += f"（JSON 原 note：{declared_note}）"
+    return "in_sample", note
+
+
 def get_validation(name: str) -> dict:
     """获取策略的外样本验证状态。
 
@@ -144,6 +236,12 @@ def get_validation(name: str) -> dict:
     状态机：registry 默认值 + data/strategy_oos_validation.json 覆盖层。
     OOS JSON 由 scripts/multi_stock_backtest.py --update-validation 写入，
     运行时合并到返回值；删除 JSON 文件即恢复默认 in_sample 状态。
+
+    P1 收紧（docs/code-review-2026-11-27.md §4.4）：覆盖层的
+    ``validation_status`` **不再直接透传**，而是用 ``pools`` 明细经
+    evaluate_multi_pool 重算（含池指纹完整性 + 90 天 TTL），顶层状态与
+    池结果不一致或缺少 pools 时一律降级 in_sample。额外字段
+    （validation_note / validated_at / win_rate_pct / n_stocks …）继续透传。
     """
     with _STRATEGIES_LOCK:
         base = STRATEGY_VALIDATION.get(
@@ -155,15 +253,19 @@ def get_validation(name: str) -> dict:
 
     overrides = load_oos_overrides()
     oos = overrides.get(name)
-    if oos:
-        # OOS 覆盖：透传 status / note；额外字段（validated_at / win_rate_pct /
-        # n_stocks）保留以便消费方获取数字
-        return {
-            "validation_status": oos.get("validation_status", base["validation_status"]),
-            "validation_note": oos.get("validation_note", base["validation_note"]),
-            **{k: v for k, v in oos.items() if k not in ("validation_status", "validation_note")},
-        }
-    return base
+    if not oos:
+        return base
+    if not isinstance(oos, dict):
+        # 文件被手改成非 dict 值时也别炸，回落默认值
+        return base
+
+    status, note = _recompute_status_from_pools(oos, str(oos.get("validation_note") or ""))
+    # 透传其余字段（validated_at / win_rate_pct / n_stocks / pools / sharpe_ratio …），
+    # 让消费方仍能拿到数字；status/note 用重算结果覆盖。
+    merged = {k: v for k, v in oos.items() if k not in ("validation_status", "validation_note")}
+    merged["validation_status"] = status
+    merged["validation_note"] = note
+    return merged
 
 
 # ---------- 策略注册 API ----------

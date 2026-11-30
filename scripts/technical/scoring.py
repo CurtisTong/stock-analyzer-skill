@@ -239,7 +239,14 @@ def _score_kdj(kdj: dict, type_w: dict, adj: dict, vol_signal: int = 0) -> float
     dunhua_penalty = 0.5 if kdj.get("钝化") else 1.0
 
     # 按关键词匹配评分（支持组合信号如"金叉+超卖"、"死叉+超买"等）
-    if "金叉" in kdj_sig and "超卖" in kdj_sig:
+    # P1（2026-11-27 审查 §4.8）：分支链缺"金叉+超买"档——高位金叉（K>80）
+    # 原先落进下面的通用"金叉"分支拿 kdj_weight*0.8，与普通金叉完全相同
+    # （实测 _score_kdj("金叉+超买")=8.00），而 kdj.py:99-102 明确"带超买的分支
+    # 只给 *0.3"——评分偏多、信号层却按超买只报卖出，自相矛盾。
+    # 必须在通用金叉分支之前截获，按超买档位 *0.3 并叠加钝化惩罚。
+    if "金叉" in kdj_sig and "超买" in kdj_sig:
+        kdj_base = kdj_weight * 0.3 * dunhua_penalty
+    elif "金叉" in kdj_sig and "超卖" in kdj_sig:
         kdj_base = kdj_weight * trend_penalty * dunhua_penalty  # 下跌趋势中超卖金叉降权
     elif "金叉" in kdj_sig:
         kdj_base = kdj_weight * 0.8

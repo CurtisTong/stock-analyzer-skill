@@ -132,6 +132,9 @@ def _analyze(
         # 数据来源元信息（供 stock.py footer 使用，避免回退 now_str/硬编码源名）
         "data_sources": [],
         "data_failed": [],
+        # P2（2026-11-27 审查 §4.9）：有值但不可信的域（如字段残缺/财报过期的财务），
+        # 与 data_failed（整域缺失）区分开，供 stock.py 的 data_quality 信封降级。
+        "data_degraded": [],
         "data_time": "",
     }
 
@@ -170,11 +173,16 @@ def _analyze(
             src = getattr(kline[-1], "source", "") if kline else ""
             result["data_sources"].append(f"K线[{src}]" if src else "K线")
             _attach_fallback_details(result, "kline", code=code)
+    finance_meta = None
     try:
         # (2026-07-21): get_finance 返回 (records, FinanceMeta) tuple
+        # P2（2026-11-27 审查 §4.9）：原实现解包后丢弃 meta，财务字段残缺
+        # （is_degraded/degraded_fields）与财报过期信息在业务层蒸发，
+        # 导致 stock.py 的 data_quality 信封恒 status=ok / conclusions_allowed=true，
+        # 同一份财报在 screener 会降级、在 stock 不会。
         finance_result = f_finance.result(timeout=45) if f_finance else None
         if isinstance(finance_result, tuple) and len(finance_result) == 2:
-            finance, _finance_meta = finance_result
+            finance, finance_meta = finance_result
         else:
             finance = finance_result or []
     except Exception as e:
@@ -182,6 +190,7 @@ def _analyze(
         result["data_warnings"].append(f"⚠ 财务数据获取失败（{type(e).__name__}），基本面分析将跳过")
         result["data_failed"].append("财务")
         finance = None
+        finance_meta = None
     else:
         if finance:
             # 透传财务数据源名
@@ -222,7 +231,13 @@ def _analyze(
         result["kline_count"] = len(kline)
 
         if include_technical:
-            result["technical"] = _analyze_technical(kline, code=code)
+            # P1（2026-11-27 审查 §4.11）：把行情与代码一并传入，用于计算
+            # 涨跌停/连板与本土战法（见 _analyze_technical）。
+            result["technical"] = _analyze_technical(
+                kline,
+                quote_dict=quote.to_dict() if quote else {},
+                code=code,
+            )
             if result["technical"].get("_technical_error"):
                 # K 线临界（10-59 根）技术面整体失败：标注降级，评分走中性
                 result["data_warnings"].append("⚠ 技术面分析失败（K线数据不足），技术评分按中性处理")
@@ -233,6 +248,17 @@ def _analyze(
     # 4. 财务数据
     if finance:
         result["finance"] = _extract_finance_summary(finance[0].to_dict())
+        # P2（2026-11-27 审查 §4.9）：透传 FinanceMeta + 财报时效判定，
+        # 让"字段残缺/财报过期"在输出层可降级（stock.py 的 data_quality 信封消费）。
+        result["finance_meta"] = _finance_meta_summary(finance_meta, result["finance"], code)
+        fin_meta = result["finance_meta"]
+        if fin_meta["is_stale"]:
+            result["data_warnings"].append(f"⚠ {fin_meta['stale_reason']}，财务字段可能不是最新披露期，结论强度下调")
+            result["data_degraded"].append("财务")
+        elif fin_meta["is_degraded"]:
+            detail = "、".join(fin_meta["degraded_fields"]) or fin_meta["fallback_source"] or "数据源降级"
+            result["data_warnings"].append(f"⚠ 财务数据降级（{detail}），结论强度下调")
+            result["data_degraded"].append("财务")
     elif include_finance:
         result["data_warnings"].append("⚠ 财务数据不可用，基本面分析将跳过")
 
@@ -257,7 +283,7 @@ def _valid_kline_bars(kline: list) -> list:
     return [b for b in kline if b.close > 0 and b.open > 0 and b.high > 0 and b.low > 0 and b.volume > 0]
 
 
-def _analyze_technical(kline: list, code: str = "") -> dict:
+def _analyze_technical(kline: list, quote_dict: dict | None = None, code: str = "") -> dict:
     """技术分析（接收 KlineBar 对象列表）。
 
     M6: 外层 try/except 兜底。当 K 线刚好 ≥10 根（line 186 阈值）但内部分析
@@ -265,9 +291,15 @@ def _analyze_technical(kline: list, code: str = "") -> dict:
     下可能抛异常（MA 序列长度不足、KDJ 索引错位等）。整体失败时返回带
     "_technical_error" 的最小 dict，让 SKILL 渲染层识别为"技术面数据不足"
     而非崩溃。
+
+    P1（2026-11-27 审查 §4.11）：额外计算 limit_analysis（涨跌停/连板）与
+    local_patterns（本土战法）。二者只依赖已取的 K 线，无额外网络请求；
+    原先 /stock 路径不产出这两项，scoring 把它们归一成中性 50，与
+    /stock-technical 完整路径评分相差 13.8 分且跨档。
     """
     from technical.pipeline import compute_indicators
     from technical import ma_system, kdj_full, bollinger, detect_candle_patterns
+    from technical.astock import limit_analysis
     from technical.bamboo import bamboo_node
     from technical.ma_stop import ma_stop_buy
 
@@ -280,6 +312,8 @@ def _analyze_technical(kline: list, code: str = "") -> dict:
         closes = [b.close for b in valid_kline]
         highs = [b.high for b in valid_kline]
         lows = [b.low for b in valid_kline]
+        volumes = [b.volume for b in valid_kline]
+        records = [b.to_dict() for b in valid_kline]
 
         ma = ma_system(closes)
         result["ma"] = ma.get("alignment", "数据不足")
@@ -298,12 +332,42 @@ def _analyze_technical(kline: list, code: str = "") -> dict:
         result["rsi_data"] = indicators.get("rsi_data")
         result["volume_signal"] = indicators.get("vol_price_signal", 0)
 
-        patterns = detect_candle_patterns([b.to_dict() for b in valid_kline])
+        patterns = detect_candle_patterns(records)
         result["patterns"] = patterns[:5] if patterns else []
 
         # 竹节法卖点 + 均线止跌买点（与 technical.py 完整路径口径一致）
         result["bamboo"] = bamboo_node(highs, lows, closes) or {}
         result["ma_stop_buy"] = ma_stop_buy(closes, highs, lows, ma) or {}
+
+        # 涨跌停/连板（与 technical.analyzer 同一实现；无 quote 时按无涨跌停价降级）
+        try:
+            from common import board_type
+
+            result["limit_analysis"] = limit_analysis(records, board_type(code), quote_dict or {})
+        except Exception as e:
+            log_silent_fallback("stock_analysis._analyze_technical.limit", e)
+            result["limit_analysis"] = None
+
+        # 本土战法（与 technical.analyzer 同一实现）
+        try:
+            from strategies.patterns import PatternInput, detect_all_local_patterns
+            from technical.moving_average import incremental_ma
+
+            mas = {f"ma{p}": incremental_ma(closes, p) for p in (5, 10, 20, 60)}
+            result["local_patterns"] = detect_all_local_patterns(
+                PatternInput(
+                    records=records,
+                    closes=closes,
+                    highs=highs,
+                    lows=lows,
+                    volumes=volumes,
+                    mas=mas,
+                    code=code,
+                )
+            )
+        except Exception as e:
+            log_silent_fallback("stock_analysis._analyze_technical.local_patterns", e)
+            result["local_patterns"] = {"patterns": [], "summary": "本土战法计算失败", "count": 0}
     except Exception as e:
         # K 线临界状态（≥10 根但内部分析失败）兜底：返回最小 dict
         # 调用方可识别 _technical_error 字段并降级渲染
@@ -338,6 +402,38 @@ def _eps_caliber_label(period_type: str, report_date: str) -> str:
     """
     label = _PERIOD_LABEL_MAP.get(period_type, "未知")
     return f"{label} {report_date}".strip()
+
+
+def _finance_meta_summary(meta, summary: dict, code: str) -> dict:
+    """把 FinanceMeta + 财报时效判定收口成可序列化 dict（P2，2026-11-27 审查 §4.9）。
+
+    meta 为 ``get_finance`` 返回的 FinanceMeta（不可用时为 None）。时效判定复用
+    ``business.finance_freshness.check_finance_freshness``（与 screener 硬过滤同源），
+    避免"同一份财报在 screener 降级、在 stock 不降级"的双口径。
+    """
+    info = {
+        "source": str(getattr(meta, "source", "") or ""),
+        "fallback_source": str(getattr(meta, "fallback_source", "") or ""),
+        "requested_periods": getattr(meta, "requested_periods", 0) or 0,
+        "actual_periods": getattr(meta, "actual_periods", 0) or 0,
+        "is_periods_truncated": bool(getattr(meta, "is_periods_truncated", False)),
+        "is_degraded": bool(getattr(meta, "is_degraded", False)),
+        "degraded_fields": list(getattr(meta, "degraded_fields", []) or []),
+        "cache_hit": bool(getattr(meta, "cache_hit", False)),
+        # 财报时效：FinanceMeta.is_stale 是预留位（恒 False），实际由
+        # finance_freshness 按板块披露 deadline 现算。
+        "is_stale": False,
+        "stale_reason": "",
+    }
+    try:
+        from business.finance_freshness import check_finance_freshness
+
+        is_stale, stale_msg = check_finance_freshness(summary, code=code)
+        info["is_stale"] = bool(is_stale)
+        info["stale_reason"] = stale_msg or ""
+    except Exception as e:
+        log_silent_fallback("stock_analysis._finance_meta_summary", e)
+    return info
 
 
 def _extract_finance_summary(fin: dict) -> dict:
@@ -408,6 +504,20 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
         "patterns": tech.get("patterns", []),
         "bamboo": tech.get("bamboo") or {},
         "ma_stop_buy": tech.get("ma_stop_buy") or {},
+        # P1（2026-11-27 审查 §4.11）：补齐可选子评分模块，否则 scoring.py 的
+        # _NEUTRAL_KEYS=("chan","local","limit","chip") 会把"已算出的信号"归一成
+        # 中性 50——同一股票 /stock 与 /stock-technical 评分相差 13.8 分且跨档。
+        # 结构严格对齐 scoring 的消费口径：
+        #   chan_theory ← result["chan"]（chan_full_analysis 原始输出，含
+        #                 valid/maidian.buy_points/beichi）；
+        #   limit_analysis ← astock.limit_analysis 输出（streak_type/board_status/
+        #                 streak_volume）；
+        #   local_patterns ← detect_all_local_patterns 输出（patterns[].name/confidence）。
+        # chip 需融资融券/股东户数等额外网络数据，/stock 不取 → 显式省略；
+        # _score_chip({}) 返回 0 后归一化中性 50，与 /stock-technical 无 chip 数据时一致。
+        "chan_theory": result.get("chan"),
+        "limit_analysis": tech.get("limit_analysis"),
+        "local_patterns": tech.get("local_patterns"),
     }
 
     # 估值数据注入（反追涨杀跌）

@@ -49,7 +49,9 @@ def mock_ak(monkeypatch):
             return cfg.goodwill_by_date.get(date)
 
         @staticmethod
-        def stock_gpzy_pledge_ratio_em():
+        def stock_gpzy_pledge_ratio_em(date=None):
+            # P1（2026-11-27 审查 §4.9）：实现改为显式传 date（akshare 默认
+            # 20240906 是两年前的快照），mock 必须接受该参数。
             if cfg.pledge_raises:
                 raise RuntimeError("接口超时")
             return cfg.pledge_df

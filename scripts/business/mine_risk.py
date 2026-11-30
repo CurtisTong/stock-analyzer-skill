@@ -20,7 +20,7 @@ import argparse
 import json
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -33,6 +33,41 @@ _ZCFZQuarterSuffixes = ("1231", "0930", "0630", "0331")
 # 商誉接口按年报期查询；从最近年份倒推尝试（2026-11-03 实测：2025 期返回空，
 # 20241231 可用），最多回退 3 年
 _GOODWILL_DATES_TO_TRY = 3
+
+# P1（2026-11-27 审查 §4.9）：akshare 1.20.70 的 stock_gpzy_pledge_ratio_em
+# 默认 date="20240906"（约两年前），不传参永远查询旧快照，而 docstring/SKILL
+# 却称"最新交易日快照"。现显式计算最近的候选交易日并逐个回退。
+_PLEDGE_DATE_CANDIDATES = 5
+# 返回的 trade_date 距今天数超过该阈值 → 标记 degraded（数据陈旧，不阻断但可感知）
+_PLEDGE_STALE_DAYS = 10
+
+
+def _recent_weekday_dates(count: int = _PLEDGE_DATE_CANDIDATES, today: date | None = None) -> list:
+    """最近 count 个工作日（YYYYMMDD，最近优先），作为质押接口的候选交易日。
+
+    只做"最近若干自然日里的工作日"近似（不含节假日日历）：接口对非交易日
+    返回空/报错，逐个回退即可命中最近一个有数据的交易日。
+    """
+    base = today or date.today()
+    dates = []
+    offset = 0
+    while len(dates) < count:
+        day = base - timedelta(days=offset)
+        offset += 1
+        if day.weekday() < 5:  # 0-4 = 周一至周五
+            dates.append(day.strftime("%Y%m%d"))
+    return dates
+
+
+def _parse_trade_date(text) -> date | None:
+    """解析质押接口返回的 交易日期（YYYY-MM-DD / YYYYMMDD / YYYY/MM/DD）。"""
+    raw = str(text or "").strip()[:10]
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _normalize_code(code: str) -> str:
@@ -91,16 +126,33 @@ def fetch_goodwill(code: str) -> dict | None:
 
 
 def fetch_pledge_ratio(code: str) -> dict | None:
-    """大股东质押比例（百分比数值：75.09 = 75.09%，全市场最新交易日快照）。
+    """大股东质押比例（百分比数值：75.09 = 75.09%，最近可用交易日快照）。
+
+    P1（2026-11-27 审查 §4.9）：原实现直接 ``ak.stock_gpzy_pledge_ratio_em()``，
+    而 akshare 1.20.70 该函数默认 date="20240906" —— 永远查询约两年前的快照，
+    且返回的 trade_date 无 freshness 校验。现在显式计算最近候选交易日、
+    逐个显式传参回退，并对返回 trade_date 超出阈值的旧数据标 degraded。
 
     Returns:
-        {pledge_ratio_pct, trade_date, source} 或 None
+        {pledge_ratio_pct, trade_date, stale_days, degraded, source} 或 None
     """
     c = _normalize_code(code)
     try:
         ak = _ak()
-        df = ak.stock_gpzy_pledge_ratio_em()
+        df = None
+        used_date = ""
+        for date_str in _recent_weekday_dates():
+            try:
+                candidate = ak.stock_gpzy_pledge_ratio_em(date=date_str)
+            except Exception as e:  # 单日失败（非交易日/接口异常）继续回退
+                logger.debug("质押接口 %s 失败: %s", date_str, e)
+                continue
+            if candidate is not None and not candidate.empty:
+                df = candidate
+                used_date = date_str
+                break
         if df is None or df.empty:
+            logger.warning("质押数据不可用：最近 %s 个候选交易日均无数据", _PLEDGE_DATE_CANDIDATES)
             return None
         row = df[df["股票代码"].astype(str).str.zfill(6) == c]
         if row.empty:
@@ -109,12 +161,21 @@ def fetch_pledge_ratio(code: str) -> dict | None:
             return {
                 "pledge_ratio_pct": 0.0,
                 "trade_date": None,
+                "stale_days": None,
+                "degraded": False,
                 "source": "akshare stock_gpzy_pledge_ratio_em(无记录=0)",
             }
         r = row.iloc[0]
+        trade_date = str(r.get("交易日期") or "")
+        parsed = _parse_trade_date(trade_date) or _parse_trade_date(used_date)
+        stale_days = (date.today() - parsed).days if parsed else None
         return {
             "pledge_ratio_pct": float(r.get("质押比例") or 0),
-            "trade_date": str(r.get("交易日期") or ""),
+            "trade_date": trade_date,
+            "stale_days": stale_days,
+            # 超过阈值即标 degraded：消费方据此提示"快照可能不是最新交易日"，
+            # 不因此丢弃数据（陈旧 ≠ 缺失）。
+            "degraded": bool(stale_days is not None and stale_days > _PLEDGE_STALE_DAYS),
             "source": "akshare stock_gpzy_pledge_ratio_em",
         }
     except ImportError:
@@ -245,6 +306,10 @@ def get_mine_risk(code: str, revenue_yoy: float | None = None) -> dict:
     if pl is None:
         out["degraded"].append("pledge")
     else:
+        # P1（2026-11-27 审查 §4.9）：快照日期超出阈值时把字段标 degraded，
+        # 让"排雷"结论能区分"最新快照"与"两周前的旧快照"。
+        if pl.get("degraded"):
+            out["degraded"].append("pledge_stale")
         pr = pl.get("pledge_ratio_pct")
         if pr is not None and pr > RESEARCH_PLEDGE_THRESHOLD_PCT:
             out["flags"].append(f"质押比例 {pr:.1f}% > {RESEARCH_PLEDGE_THRESHOLD_PCT:.0f}% 高风险线")
@@ -289,6 +354,8 @@ def main():
     pl = result["pledge"]
     if pl:
         print(f"  质押比例: {pl['pledge_ratio_pct']:.1f}% | 交易日: {pl.get('trade_date') or '-'}")
+        if pl.get("degraded"):
+            print(f"  ⚠ 质押快照已 {pl.get('stale_days')} 天未更新（阈值 {_PLEDGE_STALE_DAYS} 天），时效性降级")
     else:
         print("  质押: 数据不可用（降级）")
     for f in result["flags"]:

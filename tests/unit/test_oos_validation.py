@@ -216,7 +216,11 @@ class TestGetValidationLayering:
         assert "未做外样本回测" in v["validation_note"]
 
     def test_returns_oos_verified_when_override_present(self, tmp_path: Path):
-        """有 OOS JSON → status 升级 + 额外字段透传"""
+        """有 OOS JSON → status 升级 + 额外字段透传。
+
+        review-2026-11-27 §4.4 P1：get_validation 改为用 pools 重算，单池 JSON
+        不再能自证 oos_verified，所以这里写满两个独立池（含指纹）。
+        """
         save_oos_result(
             "balanced",
             validation_status="oos_verified",
@@ -224,6 +228,19 @@ class TestGetValidationLayering:
             win_rate_pct=58.5,
             n_stocks=50,
             total_return_pct=4.32,
+            pool_type="default",
+            universe_fingerprint="aaaa1111",
+            extra={"sharpe_ratio": 1.2},
+        )
+        save_oos_result(
+            "balanced",
+            validation_status="oos_verified",
+            validation_note="✓ OOS 验证（50 只）：胜率 58.5% / 收益 +4.32%",
+            win_rate_pct=58.5,
+            n_stocks=50,
+            total_return_pct=4.32,
+            pool_type="large",
+            universe_fingerprint="bbbb2222",
             extra={"sharpe_ratio": 1.2},
         )
         v = get_validation("balanced")
@@ -320,10 +337,16 @@ class TestUpdateValidationAlwaysMultiPool:
     全部记录池达标才升级。
     """
 
-    def _run(self, capsys, results, *, n_codes=50, pool_type="default"):
+    def _run(self, capsys, results, *, n_codes=50, pool_type="default", universe_fingerprint=""):
         from multi_stock_backtest import _update_validation
 
-        _update_validation(results, n_codes=n_codes, pool_type=pool_type)
+        # review-2026-11-27 §4.4 P1：空指纹已判 in_sample，升级场景必须显式给指纹
+        _update_validation(
+            results,
+            n_codes=n_codes,
+            pool_type=pool_type,
+            universe_fingerprint=universe_fingerprint,
+        )
         out = capsys.readouterr().out
         return out
 
@@ -362,7 +385,7 @@ class TestUpdateValidationAlwaysMultiPool:
                 },
             }
         ]
-        _update_validation(results1, n_codes=50, pool_type="default")
+        _update_validation(results1, n_codes=50, pool_type="default", universe_fingerprint="aaaa1111")
         assert load_oos_overrides()["balanced"]["validation_status"] == "in_sample"
 
         # 第二池（large）也达标 → 联合判定升级
@@ -377,7 +400,7 @@ class TestUpdateValidationAlwaysMultiPool:
                 },
             }
         ]
-        _update_validation(results2, n_codes=40, pool_type="large")
+        _update_validation(results2, n_codes=40, pool_type="large", universe_fingerprint="bbbb2222")
         ov = load_oos_overrides()["balanced"]
         assert ov["validation_status"] == "oos_verified"
         assert "双池" in ov["validation_note"]
@@ -402,6 +425,7 @@ class TestUpdateValidationAlwaysMultiPool:
             ],
             n_codes=50,
             pool_type="default",
+            universe_fingerprint="aaaa1111",
         )
         self._run(
             capsys,
@@ -418,6 +442,7 @@ class TestUpdateValidationAlwaysMultiPool:
             ],
             n_codes=40,
             pool_type="large",
+            universe_fingerprint="bbbb2222",
         )
         assert load_oos_overrides()["balanced"]["validation_status"] == "oos_verified"
 
@@ -437,6 +462,7 @@ class TestUpdateValidationAlwaysMultiPool:
             ],
             n_codes=55,
             pool_type="default",
+            universe_fingerprint="aaaa1111",
         )
         ov = load_oos_overrides()["balanced"]
         assert ov["validation_status"] == "in_sample"

@@ -117,16 +117,24 @@ def render_text(result: dict) -> str:
 
     # 5. 综合评分
     if "score" in result:
-        s = result["score"]
-        score_val = s.get("score", 0)
-        grade = s.get("grade", "?")
-        score_icon = "🟢" if score_val >= 70 else "🟡" if score_val >= 50 else "🔴"
-        lines.append(f"\n{'━' * 40}")
-        lines.append(f"{score_icon} 综合评分: {score_val:.1f}  评级: {grade}")
-        if s.get("buy_signals"):
-            lines.append(f"   📌 买入信号: {'; '.join(s['buy_signals'][:3])}")
-        if s.get("sell_signals"):
-            lines.append(f"   ⚠️ 卖出信号: {'; '.join(s['sell_signals'][:3])}")
+        s = result.get("score")
+        # P1（2026-11-27 审查 §4.9 #1）：critical 域缺失/降级时 data_quality
+        # 信封会把 conclusion_keys 里的 score 置 None（--no-finance 必然触发），
+        # 原实现仍当成 dict 调 .get() → AttributeError，默认文本模式确定性崩溃。
+        # 降级时渲染"数据不足"摘要行，让"降结论强度"机制在文本模式可用。
+        if not isinstance(s, dict):
+            lines.append(f"\n{'━' * 40}")
+            lines.append("⚪ 综合评分: 数据不足，评分不可用（关键数据缺失/降级，结论强度已下调）")
+        else:
+            score_val = s.get("score", 0)
+            grade = s.get("grade", "?")
+            score_icon = "🟢" if score_val >= 70 else "🟡" if score_val >= 50 else "🔴"
+            lines.append(f"\n{'━' * 40}")
+            lines.append(f"{score_icon} 综合评分: {score_val:.1f}  评级: {grade}")
+            if s.get("buy_signals"):
+                lines.append(f"   📌 买入信号: {'; '.join(s['buy_signals'][:3])}")
+            if s.get("sell_signals"):
+                lines.append(f"   ⚠️ 卖出信号: {'; '.join(s['sell_signals'][:3])}")
 
     # 6. 回测附加（--with-backtest）
     if "backtest" in result:
@@ -167,30 +175,42 @@ def render_brief(result: dict) -> str:
     price = result.get("price", 0)
     change_pct = result.get("change_pct", 0)
 
-    s = result.get("score", {})
+    # P1（2026-11-27 审查 §4.9 #1）：data_quality 信封在 critical 域缺失/降级时
+    # 会把 score 置 None（--no-finance / K 线失败必然触发）。原实现
+    # result.get("score", {}) 得到 None 后继续 .get() → AttributeError。
+    # 现在显式降级为"评分不可用、暂不研判"，不再把缺失当 0 分误判为"谨慎回避"。
+    raw_score = result.get("score")
+    score_missing = not isinstance(raw_score, dict)
+    s: dict = {} if score_missing else dict(raw_score)  # type: ignore[arg-type]
     grade = s.get("grade", "?")
     score_val = s.get("score", 0)
     buy = s.get("buy_signals", [])
     sell = s.get("sell_signals", [])
 
-    # 一句话结论：以综合评分定基调（信号列表补充多空方向）
-    if score_val >= 75:
-        action = "关注买入"
-    elif score_val >= 55:
-        action = "观望"
+    if score_missing:
+        conclusion = (
+            f"⚪ {name}（{code}）现价 {price:.2f}（{change_pct:+.2f}%）｜"
+            "综合评分不可用（关键数据缺失/降级）｜暂不研判"
+        )
     else:
-        action = "谨慎回避"
-    if buy and not sell:
-        action = "关注买入"
-    elif sell and not buy:
-        action = "谨慎回避"
-    # 首行 emoji 按评级定调（涨跌已用 +/-% 数字表达）——此前按涨跌取 🟢/🔴，
-    # 评分为"谨慎回避"时前面却是 🟢，用户误读为多头方向。
-    trend_icon = "🟢" if score_val >= 75 else "🟡" if score_val >= 55 else "🔴"
-    conclusion = (
-        f"{trend_icon} {name}（{code}）现价 {price:.2f}（{change_pct:+.2f}%）｜"
-        f"综合评分 {score_val:.1f}（{grade}）｜{action}"
-    )
+        # 一句话结论：以综合评分定基调（信号列表补充多空方向）
+        if score_val >= 75:
+            action = "关注买入"
+        elif score_val >= 55:
+            action = "观望"
+        else:
+            action = "谨慎回避"
+        if buy and not sell:
+            action = "关注买入"
+        elif sell and not buy:
+            action = "谨慎回避"
+        # 首行 emoji 按评级定调（涨跌已用 +/-% 数字表达）——此前按涨跌取 🟢/🔴，
+        # 评分为"谨慎回避"时前面却是 🟢，用户误读为多头方向。
+        trend_icon = "🟢" if score_val >= 75 else "🟡" if score_val >= 55 else "🔴"
+        conclusion = (
+            f"{trend_icon} {name}（{code}）现价 {price:.2f}（{change_pct:+.2f}%）｜"
+            f"综合评分 {score_val:.1f}（{grade}）｜{action}"
+        )
 
     # 关键数据表（紧凑单行）
     parts = []
@@ -212,6 +232,9 @@ def render_brief(result: dict) -> str:
         if caliber:
             parts.append(f"EPS口径:{caliber}")
     body_lines = []
+    if score_missing:
+        # brief 精简格式下也要显式说明降级原因，避免"暂不研判"看起来像数据正常
+        body_lines.append("⚠ 关键数据缺失/降级：评分不参与研判，结论强度已下调")
     if parts:
         body_lines.append(" | ".join(parts))
     advice_parts = []
@@ -324,6 +347,14 @@ def _with_data_quality(result: dict, code: str) -> dict:
         for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
         if label in (result.get("data_failed") or [])
     ]
+    # P2（2026-11-27 审查 §4.9）：业务层已判定"有值但不可信"的域（财务字段残缺 /
+    # 财报过期）必须传给信封。原实现只映射 data_failed（整域缺失），
+    # 财务残缺时仍 status=ok / conclusions_allowed=true。
+    degraded = [
+        domain
+        for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
+        if label in (result.get("data_degraded") or [])
+    ]
     return dq.envelope(
         result,
         required=("quote", "kline", "finance"),
@@ -336,6 +367,7 @@ def _with_data_quality(result: dict, code: str) -> dict:
         },
         conclusion_keys=("score", "advice", "buy_signals", "sell_signals", "position_advice"),
         failed=failed,
+        degraded=degraded,
         code=code,
     )
 
