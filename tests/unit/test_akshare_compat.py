@@ -17,7 +17,6 @@ import pytest
 from fetchers._common import akshare_compat, akshare_probe
 from fetchers.kline import akshare_kline
 
-
 # ── fake akshare：用 SimpleNamespace 只暴露指定接口名 ──────────────────
 
 
@@ -71,15 +70,23 @@ def _fetch(monkeypatch, fake, scale: int = 240) -> list | None:
 class TestResolveHistFunc:
     def test_prefers_new_name_when_both_present(self):
         """新旧名同时存在时优先新名（akshare >= 1.20.70）。"""
-        new = lambda **kw: None
-        old = lambda **kw: None
+
+        def new(**kw):
+            return None
+
+        def old(**kw):
+            return None
+
         fake = SimpleNamespace(stock_zh_a_hist_em=new, stock_zh_a_hist=old)
         assert akshare_compat.get_stock_zh_a_hist(fake) is new
         assert akshare_compat.resolve_stock_zh_a_hist_name(fake) == "stock_zh_a_hist_em"
 
     def test_falls_back_to_old_name(self):
         """只有旧名时回退到 stock_zh_a_hist（兼容旧版 akshare）。"""
-        old = lambda **kw: None
+
+        def old(**kw):
+            return None
+
         fake = SimpleNamespace(stock_zh_a_hist=old)
         assert akshare_compat.get_stock_zh_a_hist(fake) is old
         assert akshare_compat.resolve_stock_zh_a_hist_name(fake) == "stock_zh_a_hist"

@@ -546,9 +546,7 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
                 "rsi_event_study 必须使用 technical.rsi.rsi_divergence_events（禁止本地 cooldown 副本）；"
                 "请检查 PYTHONPATH=scripts:. 与 PyYAML 依赖"
             )
-        div_days = {
-            ev["index"]: ev["type"] for ev in _project_divergence_events(closes, config=_RSI_CFG, series=r14)
-        }
+        div_days = {ev["index"]: ev["type"] for ev in _project_divergence_events(closes, config=_RSI_CFG, series=r14)}
         for t in range(warmup, n):
             v = r14[t]
             if v is None:

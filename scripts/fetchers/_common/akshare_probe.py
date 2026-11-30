@@ -115,8 +115,7 @@ def probe_kline() -> ProbeResult:
                 result = ProbeResult(
                     ok=False,
                     message=(
-                        f"akshare 日线接口 {iface_name} 列名变动: "
-                        f"缺失 {missing}，实际列 {sorted(actual_cols)}"
+                        f"akshare 日线接口 {iface_name} 列名变动: " f"缺失 {missing}，实际列 {sorted(actual_cols)}"
                     ),
                     missing_columns=missing,
                 )
