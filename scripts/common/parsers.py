@@ -90,8 +90,13 @@ TENCENT_FIELDS = {
     "turnover": 38,  # 换手率%
     "pe": 39,  # PE(动)
     "amplitude": 43,  # 振幅%
-    "total_cap": 44,  # 总市值(亿) -> parse_tencent_line 转"元"
-    "circulating_cap": 45,  # 流通市值(亿) -> parse_tencent_line 转"元"
+    # P0-2（2026-11-27 审查）：44 段是**流通市值**、45 段是**总市值**，原表取反。
+    # 证据：qt.gtimg.cn/q=sh600941 第 44 段=952.33、第 45 段=22893.70；
+    # 105.49×流通A股 902,767,867 ≈ 952 亿（=44），×总股本 21,702,251,023 ≈ 22893 亿（=45）。
+    # 交叉验证：本仓 87 个腾讯缓存里 46 个出现 total<circulating（总股本恒 ≥ 流通股本，
+    # 该关系不可能成立），只可能来自字段取反。东财 f116=总/f117=流通（见 eastmoney_quote.py）。
+    "circulating_cap": 44,  # 流通市值(亿) -> parse_tencent_line 转"元"
+    "total_cap": 45,  # 总市值(亿) -> parse_tencent_line 转"元"
     "pb": 46,  # PB
     "limit_up": 47,  # 涨停价
     "limit_down": 48,  # 跌停价

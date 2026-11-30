@@ -84,8 +84,22 @@ def get_events(code: str, days: int = 30) -> dict:
         summary_parts.append(f"💰 分红: {nearest.get('ex_date', '?')}")
     if result["shareholder"]:
         nearest = result["shareholder"][0]
-        direction = "增持" if nearest.get("direction") == "increase" else "减持"
-        summary_parts.append(f"👤 大股东{direction}: {nearest.get('end_date', '?')}")
+        # P1（2026-11-27 review §4.2/P1-11）：fetcher 端已按四分支返回
+        # increase/decrease/unchanged/unknown（见 fetchers/event/eastmoney_event.py
+        # 的 `direction` 赋值，其中 unchanged 注释明确写"真实 0：不变，不能误判减持"），
+        # 而这里原实现是 `"增持" if direction == "increase" else "减持"` 的二分——
+        # 把"持股不变"与"方向未知"都渲染成"大股东减持"，制造了不存在方向性结论。
+        # 现在四分支渲染；unknown/缺失只报"方向未知"，不下任何增减持结论。
+        direction = str(nearest.get("direction") or "").strip().lower()
+        if direction == "increase":
+            action = "增持"
+        elif direction == "decrease":
+            action = "减持"
+        elif direction == "unchanged":
+            action = "持股不变"
+        else:
+            action = "方向未知"
+        summary_parts.append(f"👤 大股东{action}: {nearest.get('end_date', '?')}")
     if result["violation"]:
         nearest = result["violation"][0]
         summary_parts.append(f"⚠️ 违规: {nearest.get('punish_date', '?')}")

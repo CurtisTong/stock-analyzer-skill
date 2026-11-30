@@ -86,14 +86,22 @@ kline_sources:
     timeout: 15
     max_datalen: 1024
 
+  # P0-2 收口 (2026-11-27 review §4.2)：pytdx 不支持复权（返回不复权数据，
+  # fetcher 内已显式标注 adjust="none"）。原 priority=5 高于 efinance(4)/
+  # akshare(3)/tushare(2)/baostock(1)，即**不复权源压过前复权源**，除权日
+  # OHLC 跳变会污染 MA/MACD 与回测收益口径。
+  # 不复权源必须排在前复权源之后：降为 0.5（低于所有前复权源的 1，
+  # 仅高于同为不复权、作为最后兜底的 sina=0）。数字越大优先级越高，
+  # 排序由 DataFetcherManager 的 `sorted(priority, reverse=True)` 实现，支持小数。
   pytdx:
-    priority: 5
+    priority: 0.5
     enabled: true
     timeout: 5
     max_datalen: 800
     # 局域网通达信端口直连，K 线全市场 + 历史回溯深度大
     # 需要：pip install pytdx + 本地通达信客户端开启 7709 端口
-    # v1.24.0 优先级 9 → 5：公开服务器行情命令失效风险，同 quote 域说明
+    # v1.24.0 优先级 9 → 5；v1.34.1（review §4.2）再由 5 → 0.5：不复权，必须排在
+    # 前复权源之后（公开服务器行情命令失效风险同 quote 域说明）。
 
   eastmoney:
     priority: 8

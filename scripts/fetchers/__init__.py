@@ -50,6 +50,34 @@ def _try_import(module_name, class_name):
         return None
 
 
+def _apply_domain_source_config(domain: str, fetchers: list) -> list:
+    """把 data_source.yaml 对应配置节应用到本域 fetcher（P1，2026-11-27 review §4.4）。
+
+    为什么必须加在这一层：
+    flow/lhb/event/chip/block_trade/limit_up/ipo/cb 这 8 个域的 fetcher 返回类型
+    各不相同，走不了 DataFetcherManager 的同数据多源故障转移，生产入口是
+    ``get_xxx_fetchers()`` 取裸列表 + ``fetch_with_breaker``；而
+    ``get_xxx_manager()`` **全仓零调用方**（manager 里的
+    ``_apply_source_config`` 因此从未被执行）——于是这 8 域的
+    priority/timeout/retry/enabled 配置从未生效（实测 limit_up fetcher
+    ``retry=3`` 而 YAML 写 2、flow 的 sina ``priority=8`` 而 YAML 写 3、
+    ``enabled: false`` 关不掉），与 YAML 首行"运行时优先级以此文件为准"直接矛盾。
+
+    方案取侵入更小的一种：在工厂返回前复用
+    ``DataFetcherManager._apply_source_config`` 的现成逻辑（按 provider 键覆盖
+    priority/timeout/retry/max_datalen/enabled）。不改公开函数签名、不引入
+    manager 实例、不动降级链与熔断器行为；只改属性、不重排列表顺序，
+    需要按优先级遍历的调用方（``fetch_with_fallback`` / 各域聚合入口）本就自行排序。
+    """
+    section = _DOMAIN_SECTIONS.get(domain)
+    if not section:
+        return fetchers
+    cfg = _load_source_config(section)
+    if cfg:
+        DataFetcherManager._apply_source_config(fetchers, cfg)
+    return fetchers
+
+
 # ═══════════════════════════════════════════════════════════════
 # 数据域: quote（行情）
 # ═══════════════════════════════════════════════════════════════
@@ -181,6 +209,9 @@ def get_flow_fetchers() -> list:
 
         fetchers.extend([NorthboundFlowFetcher(), StockFlowFetcher(), SinaNorthboundFlowFetcher()])
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("flow", fetchers)
         _fetcher_cache["flow"] = fetchers
         return fetchers
 
@@ -203,6 +234,9 @@ def get_lhb_fetchers() -> list:
 
         fetchers.extend([LhbDetailFetcher(), LhbSeatFetcher()])
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("lhb", fetchers)
         _fetcher_cache["lhb"] = fetchers
         return fetchers
 
@@ -245,6 +279,9 @@ def get_event_fetchers() -> list:
             ]
         )
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("event", fetchers)
         _fetcher_cache["event"] = fetchers
         return fetchers
 
@@ -267,6 +304,9 @@ def get_chip_fetchers() -> list:
 
         fetchers.extend([MarginFetcher(), HolderFetcher(), TopHolderFetcher()])
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("chip", fetchers)
         _fetcher_cache["chip"] = fetchers
         return fetchers
 
@@ -289,6 +329,9 @@ def get_cb_fetchers() -> list:
 
         fetchers.append(ConvertibleBondFetcher())
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("cb", fetchers)
         _fetcher_cache["cb"] = fetchers
         return fetchers
 
@@ -311,6 +354,9 @@ def get_ipo_fetchers() -> list:
 
         fetchers.append(IpoCalendarFetcher())
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("ipo", fetchers)
         _fetcher_cache["ipo"] = fetchers
         return fetchers
 
@@ -333,6 +379,9 @@ def get_block_trade_fetchers() -> list:
 
         fetchers.append(BlockTradeFetcher())
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("block_trade", fetchers)
         _fetcher_cache["block_trade"] = fetchers
         return fetchers
 
@@ -355,6 +404,9 @@ def get_limit_up_fetchers() -> list:
 
         fetchers.append(LimitUpReasonFetcher())
 
+        # P1（2026-11-27 review §4.4）：本域生产路径不走 manager，
+        # 配置必须在此处显式应用，否则 priority/timeout/retry/enabled 全部失效。
+        fetchers = _apply_domain_source_config("limit_up", fetchers)
         _fetcher_cache["limit_up"] = fetchers
         return fetchers
 
@@ -471,8 +523,10 @@ def _get_or_create(domain: str, factory, source_section: str | None = None) -> D
             cfg = _load_source_config(source_section) if source_section else {}
             manager = DataFetcherManager(factory(), source_config=cfg)
             # P2：把配置是否生效直接挂在 manager 上，调用方可随时自查
-            manager.source_config_applied = (
-                bool(_source_config_status.get(source_section, False)) if source_section else True
+            setattr(  # noqa: B010 - 动态挂载审计标记，DataFetcherManager 未声明该属性
+                manager,
+                "source_config_applied",
+                (bool(_source_config_status.get(source_section, False)) if source_section else True),
             )
             _managers[domain] = manager
         return _managers[domain]

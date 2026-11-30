@@ -143,12 +143,23 @@ def is_trading_hours() -> bool:
     - 拆分上午 9:30-11:30 / 下午 13:00-15:00（午休 11:30-13:00 判为非交易时段）
     - 节假日从 data/a_share_holidays.json 读取，文件不存在时降级到"仅周末判断"
 
+    review P2（2026-11-27 §4.1）：时区口径统一为**北京时间**。
+    原实现用 ``dev.clock.now()``（= ``datetime.now()``，本机时区），而本模块
+    ``market_now()`` 的注释明确要求"交易日类口径必须用北京时间"——海外/CI 主机
+    （UTC）在 UTC 02:00 = 北京 10:00 盘中会判成"非交易时段"，进而让
+    ``get_quote_cache_ttl()`` 返回 900s（盘后 TTL），行情最多旧 15 分钟，
+    而 ``quote.py`` 又把这个 900 当 ``staleness_ttl``，等于自己给自己发"新鲜"证明。
+
+    收盘边界按"15:00:00 起算收盘"：``< 15*60`` 排除 15:00 整点
+    （连续竞价 14:57-15:00 收盘集合竞价结束于 15:00:00）。
+
     Returns:
         True 当前处于 A 股正常交易时段；False 非交易时段（含周末/午休/节假日）
     """
-    from dev.clock import now as _now
+    from dev.clock import market_now
 
-    now = _now()
+    # market_now() 内部已处理测试注入的无参时钟（TypeError 回退），不破坏 freeze_time。
+    now = market_now()
 
     # 1. 周末
     if now.weekday() >= 5:
@@ -161,7 +172,8 @@ def is_trading_hours() -> bool:
     # 3. 交易时段（按上交所/深交所规则）：9:30-11:30 + 13:00-15:00
     current_minutes = now.hour * 60 + now.minute
     morning = 9 * 60 + 30 <= current_minutes <= 11 * 60 + 30
-    afternoon = 13 * 60 <= current_minutes <= 15 * 60
+    # 15:00 整点属于收盘时刻，不算盘中（原 <= 会把 15:00-15:00:59 判成交易时段）
+    afternoon = 13 * 60 <= current_minutes < 15 * 60
     return morning or afternoon
 
 

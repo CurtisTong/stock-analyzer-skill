@@ -4,6 +4,7 @@ import logging
 
 
 from common import BaseFetcher, NOT_HANDLED, http_get_with_headers, plain_code, to_float
+from common.fetcher_base import _NotHandled
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
@@ -12,7 +13,7 @@ logger = logging.getLogger(__name__)
 XUEQIU_URL = "https://stock.xueqiu.com/v5/stock/quote.json?symbol={symbol}&extend=detail"
 
 
-def _to_xueqiu_symbol(code: str) -> str:
+def _to_xueqiu_symbol(code: str) -> "str | _NotHandled":
     """转换为雪球代码格式：600989.SH / SH600989 / 600989 -> SH600989。
 
     P1-12 (2026-11-21 review §3.1 #12)：
@@ -73,11 +74,12 @@ class XueqiuQuoteFetcher(BaseFetcher):
     def __init__(self):
         super().__init__("xueqiu_quote", priority=8)
 
-    def fetch(self, code: str, **kwargs) -> dict | None:
+    def fetch(self, code: str, **kwargs) -> "dict[str, object] | list[object] | _NotHandled | None":
         symbol = _to_xueqiu_symbol(code)
         # P1-12：跨市场代码本源不处理，返回哨兵让 manager 跳过（记 not_handled 血缘）
         if symbol is NOT_HANDLED:
             return NOT_HANDLED
+        assert isinstance(symbol, str)  # 收窄类型：上面已排除 _NotHandled 哨兵
         url = XUEQIU_URL.format(symbol=symbol)
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",

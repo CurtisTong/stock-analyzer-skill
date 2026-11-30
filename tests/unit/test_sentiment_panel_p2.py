@@ -42,7 +42,8 @@ def pool_data(monkeypatch):
 
     def fake_fetch(endpoint, date):
         calls["n"] += 1
-        return limit if endpoint == "getTopicZTPool" else broken
+        # review P1（2026-11-27 §4.2）：_fetch_pool 现返回 (pool, ok)。
+        return (limit if endpoint == "getTopicZTPool" else broken), True
 
     monkeypatch.setattr(panel, "_fetch_pool", fake_fetch)
     # 测试隔离：重置模块级缓存（共享 state，monkeypatch 不会自动清理）
@@ -141,7 +142,8 @@ class TestSnapshotSchema:
             return {"_degraded": False, "limit_down_count": 7}
 
         def fake_pool(endpoint, date):
-            return [{"c": "600989", "n": "宝丰能源", "hybk": "煤炭", "lbc": 1}]
+            # review P1（§4.2）：_fetch_pool 现返回 (pool, ok)
+            return [{"c": "600989", "n": "宝丰能源", "hybk": "煤炭", "lbc": 1}], True
 
         monkeypatch.setattr(breadth, "get_limit_data", ok_limit_data)
         monkeypatch.setattr(panel, "_fetch_pool", fake_pool)

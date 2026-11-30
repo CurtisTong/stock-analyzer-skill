@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Optional
+from typing import Any, Optional
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,31 @@ from .config import get_config
 def _now_iso() -> str:
     """获取当前时间的 ISO 格式字符串。"""
     return datetime.now().isoformat()
+
+
+def _stamp_fetch_time(result):
+    """把**取数时刻**固化进 fetcher 原始 dict / dict 列表（P1，2026-11-27 review §4.3）。
+
+    为什么必须在写缓存前打戳：
+    `_dict_to_quote` / `_dict_to_kline_bar` / `_dict_to_finance` 全部用
+    ``d.get("fetch_time") or _now_iso()`` 兜底，而 ``scripts/fetchers/`` 全目录
+    **没有任何 fetcher 写 fetch_time**，缓存里存的又是 fetcher 原始 dict —— 于是
+    **缓存命中时数据时间被重置为"读取时刻"**，``data_quality`` 的
+    ``staleness_seconds ≈ 0``、``stale`` 判级永不触发（``/stock`` 的 JSON ``data_time``
+    与「缓存命中旧价不再渲染成 ok」的承诺一起空转）。
+
+    注意约束：仍然缓存 fetcher 原始 dict，这里只是**追加一个键**，不改用
+    ``to_dict()``（:146-151 记录过"缓存 to_dict() 再读回会双重归一化：
+    市值/成交额 ×10000"的坑），归一化链路完全不变。
+
+    单次请求拿到的一批记录共用一个时间戳：同一批数据的取数时刻本来就相同。
+    """
+    stamp = _now_iso()
+    if isinstance(result, dict):
+        return {**result, "fetch_time": stamp}
+    if isinstance(result, list):
+        return [{**r, "fetch_time": stamp} if isinstance(r, dict) else r for r in result]
+    return result
 
 
 # v1.3.1: 缓存已迁入 common.cache，此处仅作兼容 shim（见 data.cache）
@@ -154,11 +179,18 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
     if result is None or not isinstance(result, dict):
         return None
 
+    # P1（2026-11-27 review §4.3）：取数时刻在**进入缓存之前**固化。
+    # 直连路径（use_cache=False）与缓存写盘共用同一份 dict，保证两条路径的
+    # fetch_time 都是"数据取回时刻"，而不是"解析/读取时刻"。
+    result = _stamp_fetch_time(result)
+
     quote = _dict_to_quote(result)
 
     if use_cache and quote.has_basic_data():
         # 缓存 fetcher 原始 dict（未归一化），读取时由 _dict_to_quote 单次归一化，
         # 避免 to_dict() 已归一化值被二次 ×100/×10000/÷1e8。
+        # P1（§4.3）：result 已由 _stamp_fetch_time() 带上取数时刻，缓存命中时
+        # fetch_time 才不会被 _dict_to_quote 的 `or _now_iso()` 兜底成读取时刻。
         cache.set_json(key, result)
 
     return quote
@@ -184,7 +216,9 @@ def _get_quotes_tencent_batch(codes: list) -> dict:
     out = {}
     for code, d in raw.items():
         try:
-            out[normalize_quote_code(code)] = _dict_to_quote(d)
+            # P1（§4.3）：批量路径同样固化取数时刻（本路径不落盘，但 Quote.fetch_time
+            # 必须与真实取数时刻一致，不能被解析时刻替代）。
+            out[normalize_quote_code(code)] = _dict_to_quote(_stamp_fetch_time(d))
         except Exception as exc:
             from common.exceptions import log_silent_fallback
 
@@ -265,7 +299,7 @@ def get_kline(
     # P0-2：显式要求复权口径时把它编入缓存键，前复权/不复权互不污染。
     # 默认 adjust="" 保持旧键语义（不破坏既有缓存与调用方）。
     requested_adjust = (adjust or "").strip().lower()
-    key_params = {"scale": scale, "datalen": datalen}
+    key_params: dict[str, Any] = {"scale": scale, "datalen": datalen}
     if requested_adjust:
         key_params["adjust"] = requested_adjust
     key = cache.cache_key_for_stock("kline", code, **key_params)
@@ -289,6 +323,11 @@ def get_kline(
     records = _kline_manager.fetch(code, scale=scale, datalen=datalen)
     if not records or not isinstance(records, list):
         return []
+
+    # P1（2026-11-27 review §4.3）：取数时刻在转换/写缓存前固化。
+    # K 线缓存 TTL 内命中很常见（日 K 3600s），不固化就会把"上次取数时间"
+    # 变成"这次读取时间"，data_quality 判不出旧 K 线。
+    records = _stamp_fetch_time(records)
 
     bars = [_dict_to_kline_bar(r, code) for r in records if isinstance(r, dict)]
 
@@ -321,9 +360,9 @@ def get_kline(
                 code,
             )
         else:
-            cache_records = [
-                {**r, "adjust": _infer_kline_adjust(r)} if isinstance(r, dict) else r for r in records
-            ]
+            # P1（§4.3）：records 已由 _stamp_fetch_time() 带上取数时刻，这里只追加
+            # 复权口径，缓存命中时 _dict_to_kline_bar 不再用读取时刻兜底 fetch_time。
+            cache_records = [{**r, "adjust": _infer_kline_adjust(r)} if isinstance(r, dict) else r for r in records]
             cache.set_json(key, cache_records)
 
     return bars
@@ -437,6 +476,11 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
         log_silent_fallback("__init__.get_finance", exc)
         pass
 
+    # P1（2026-11-27 review §4.3）：财务缓存 TTL 6 小时，命中率高于行情；
+    # 不固化取数时刻，缓存命中时 FinanceRecord.fetch_time 会被 _dict_to_finance
+    # 的 `or _now_iso()` 改写成"读取时刻"，财务数据的实际新鲜度不可追溯。
+    result = _stamp_fetch_time(result)
+
     records = [_dict_to_finance(r) for r in result if isinstance(r, dict)]
     meta.actual_periods = len(records)
     meta.source = records[0].source if records else ""
@@ -458,7 +502,8 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
 
     if use_cache and records:
         # 缓存原始 fetcher 输出（元单位），非 to_dict()（亿元），
-        # 否则读取时 _dict_to_finance 会再次 /1e8 导致绝对值归零
+        # 否则读取时 _dict_to_finance 会再次 /1e8 导致绝对值归零。
+        # P1（§4.3）：result 已带 fetch_time，缓存命中时数据时间不再是读取时刻。
         cache.set_json(key, result)
 
     return records, meta
@@ -537,6 +582,8 @@ def _dict_to_quote(d: dict) -> Quote:
             _normalize_quote_code(d.get("code", "")),
         ),
         source=source,
+        # P1（2026-11-27 review §4.3）：fetch_time 由上层 _stamp_fetch_time() 固化；
+        # 此处的 `or _now_iso()` 只兜底"未经 data 层取数"的直接构造方（如手工 dict）。
         fetch_time=d.get("fetch_time") or _now_iso(),
         is_suspended=bool(d.get("is_suspended", False)),
         limit_up=to_float(d.get("limit_up")),
@@ -639,6 +686,8 @@ def _dict_to_kline_bar(d: dict, code: str = "") -> KlineBar:
         amount=_normalize_amount(to_float(d.get("amount")), source),
         pct_chg=to_float(d.get("pct_chg")),
         source=source,
+        # P1（§4.3）：同 _dict_to_quote，取数时刻由 get_kline() 里的
+        # _stamp_fetch_time() 固化，此处仅兜底未经 data 层的直接构造。
         fetch_time=d.get("fetch_time") or _now_iso(),
         adjust=_infer_kline_adjust(d),  # P0-2：复权口径随 bar 落盘，下游可识别
     )
@@ -735,6 +784,8 @@ def _dict_to_finance(d: dict) -> FinanceRecord:
         violation_penalty=_maybe_float(FIELD_MAP["violation_penalty"]),
         audit_opinion=str(_find(FIELD_MAP["audit_opinion"])),
         source=d.get("source", ""),
+        # P1（§4.3）：财务同样由 get_finance() 的 _stamp_fetch_time() 固化取数时刻，
+        # 此处仅兜底未经 data 层的直接构造。
         fetch_time=d.get("fetch_time") or _now_iso(),
         # 绝对值 + 计算字段
         total_revenue=total_revenue,
