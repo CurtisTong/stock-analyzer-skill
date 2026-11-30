@@ -55,22 +55,45 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Added
-
 - **RSI 事件与结构信号**（P1，`technical/rsi.py`）：新增 `rsi_series`（O(n)）、`rsi_events`（边沿触发、无前瞻）、底/顶背离（`_find_swing_points(confirm=True)`，确认延迟 5 根）、趋势回调（RSI14<40 & MA5>MA20）、20 日波动分层、复权/涨跌停 `quality/distortion` 标记、多周期上下文。`rsi_features(bars=..., code=...)` 只增字段。
 - **信号语义按 T+1 证据收紧**（`signals.py`）：底背离/趋势回调为独立正向项；超卖改"需确认"且低波股抑制；`>70` 移出卖出列表（仅"不追高"）；顶背离不作卖出；结构化字段新增 `rsi_oversold_confirmed/rsi_bottom_divergence/rsi_top_divergence/rsi_trend_pullback/rsi_volatility_bucket`。
 - **P2 评分门槛**（`scoring.py::_score_rsi`，2026-11-30 T+1 评分回测后默认开启）：低波/强势市超卖归零、MA 空头 ×0.6、背离/趋势回调加分（合计封顶 8）、极端阈值归中性；`rsi.adaptive.enabled` 提供分位自适应阈值 opt-in。
 - **P3 监控闭环**：新增 `scripts/monitor/rsi_alerts.py`（事件→提醒文案→`NotificationManager.send`）；快照行新增 `rsi/rsi_zone`；`experts_cli.kline_features` 新增 `rsi_zone/rsi_divergence/rsi_trend_pullback/rsi_volatility_bucket/rsi_quality` 证据链。
 - **T+1 事件研究脚本**：新增 `scripts/rsi_event_study.py`（离线/联网、T+1 与 t 收盘对照、环境分层、BH-FDR、成本、JSON 明细），已加入 `commands.json` 与 `script-catalog.md`。
+- **technical**: RSI 评分门槛经 T+1 回测默认开启
+- **technical**: RSI P2 验证与背离合计封顶
+- **technical**: RSI P0-P3 口径收敛与事件闭环
+- **data**: 数据获取风控分级与数据源五维评分
+- **data**: 新增铝价氧化铝价差数据并接入周期分析
+- **scripts**: E₀ 敞口闸计算固化为带口径函数
+- **scripts**: 事件研究统计工具落地仓库权威实现
+- **scripts**: 添加 DeepSeek Harness 技能支持
+- **sched**: 注册 08:45 取数探针并补槽位归属表
+- **data**: get_kline 支持 require_date，区分「数据没到」与「没有数据」
+- **quote**: 美股指数接到腾讯源，us:^gspc 不再依赖 yfinance/雪球
+- **sched**: 新增调度基础设施 is_trading_day 与心跳 runner（P0）
+- **research**: announcements/events 接入数据完整性信封
+- **scripts**: 数据完整性降级改行级计数
+- **scripts**: 记录胜出数据源，首行显示真实 provider
+- **backtest**: 回测结果接入数据完整性信封
+- **ci**: 静默吞错 lint 全仓清零，CI 改为一律阻断
+- **sector**: sector/technical 接入数据完整性信封
+- **ci**: 静默吞错 lint 支持分批目录阻断并清零第一批
+- **market**: quote/kline 接入数据完整性信封
+- **data**: 新增板块语义扫描工具并修正 12 处归类错配
+- **scripts**: 加数据完整性信封，降级时禁止仓位建议
+- **data**: tag sector confidence and PE percentile caliber
+- **experts**: attach an evidence chain to every debate vote
+- **portfolio**: make health default output a one-screen summary
 
 ### Changed
-
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
 - **RSI 计算实现收敛**：`technical/rsi.py` 为唯一实现；`backtest/engine._calc_rsi` 改为薄封装（保留函数名/签名），**修复完全平坦序列返回 100 的行为漂移**（现返回 50）。
 - **口径 docstring 更正**：Wilder 与通达信/同花顺 SMA 公式数学恒等，真实差异来自初始化/预热与 2 位小数舍入；真正会大幅分叉的是 Cutler/EMA 口径（约 15%–17% 判定相反）。
 - **报告/摘要接线**：`technical.py` RSI 段新增背离/趋势回调/多周期/数据质量行；`stock_analysis` 摘要保留完整 `rsi_data`；screener 结果新增 `rsi_zone`。
+- **data**: 全市场行情改腾讯批量预取，5382 只 10.2s
 
 ### Fixed（2026-11-27 分模块深度审查 P0 × 5 + P1 × 30）
-
 - **分模块深度审查（2026-11-27）P0 × 5 + P1 × 30 全量修复**（报告见 `docs/code-review-2026-11-27.md`，12 模块并行审查 + 关键项二次独立复现）：
   - **P0-1 CI 门禁从未生效**：`gen_script_catalog --check`（`chan.py` 模块 docstring 排在 import 之后 → 描述生成为"（无描述）"）、`lint_silent_excepts --strict`（2 处裸 except）、`black --check`（53 文件未格式化）在干净 HEAD 上恒失败，导致其后 mypy ×3 与 48%/57% 覆盖率门禁**从未执行**。已修三处根因并补齐 mypy 层 27 处类型错误（`market_breadth` 涨跌停 Optional 收敛、`xueqiu` NOT_HANDLED 哨兵类型、`data_quality` 内部 degraded 变量重名、`health_report`/`dispatch`/`macro`/`data` 等），三层 mypy 全绿。
   - **P0-2 腾讯行情总市值/流通市值字段取反**（`common/parsers.py` 44/45 段）：A 股总股本恒 ≥ 流通股本，而本仓 87 个腾讯缓存样本中 46 个出现"总市值 < 流通市值"；修复后实测中国移动 `total_cap=22639.79 亿 / circulating_cap=941.77 亿`（修复前颠倒）。同时 bump 缓存数据格式版本 v4→v5，让修复前写入的脏市值自动失效重拉。
@@ -84,19 +107,24 @@
   - **P1 工程化**：`setup-test` 不再在 `--check` 前跑写模式同步（否则版本漂移被静默修好而非拦住）；Release 支持"npm 已有同版本 → publish skipped 时仍创建 GitHub Release"且 validate 补版本/契约门禁；`gen_changelog --append` 按条目级去重并定位首个 `[Unreleased]` 段（清理 CHANGELOG 尾部重复旧段，新增 `--check` 唯一性门禁）；pre-commit 的 `check-allowed-tools` 自行补 fixture（干净 checkout 不再恒红）；`scheduled_task` 增加 stale-running 判定与 deadline 告警（进程被杀不再永久静默 skip）；测试侧修时间耦合用例（盘中必红）、新增 fetcher 血缘重置 fixture（根治"单独跑绿、全量跑红"的顺序耦合）。
   - **P1 契约与可观测性**：`market_breadth`/`monitor` 支持 `-j`；`strategy_performance`/`sentiment_panel` 子命令 `-j` 不再覆盖全局；`calibration_sync`/`calibration_backfill`/`perf_bench` 实现 JSON 输出（此前"接受 -j 却忽略"）。
   - 验证：全量 **3704 passed / 17 skipped**；`black --check`（549 文件）、`ruff`、`lint_silent_excepts --strict`、三层 `mypy`、`sync_version`/`sync_skill_test_versions`/`sync_skill_count`/`gen_script_catalog`（含 `--check-json`）/`validate_contracts`/`gen_changelog --check`/`sync_ci_precommit` 全部通过。
-
 - **`stock.py` 数据完整性信封误判 K 线域缺失**（`_with_data_quality`）：`field_map` 把 K 线域映射到不存在的 `kline` 键，而业务层实际产出 `kline_count`，导致 `_present()` 恒判缺失 → `status=partial` → `score` 等结论字段被按设计清空为 `null`（即使已取到 240 根 K 线）。映射改为 `kline_count` 后恢复正常：实测 CLI `status=ok`、`conclusions_allowed=true`、综合评分 45.2；补 4 项回归测试锁定"有值保留评分 / 真缺 K 线仍清空评分"，全量单测 2803 passed。
 
 ### Docs
-
 - **投资专家视角**（methodology.md / docs/strategy-validation.md / docs/positioning.md / experts/*.md）：用 `data/strategy_oos_validation.json` 真实数据替换过期的 OOS 数字与虚构 `oos_verified` 示例，明确"全部 in_sample、外样本双池全负、非收益承诺"；补齐宇宙指纹校验、双池运行入口与多池联合判定闸门；新增「证据等级与偏差防护」章节（回测过拟合 / 幸存者偏差 / 样本量不足 / 选择性披露）；修复不存在的 `experts/yaml/industry_thresholds.yaml` 与失效案例报告链接；纠正 debate 长线 5 / 短线 3 人数、legacy 子分机制口径与「五层框架含第 6 层」结构矛盾。
 - **用户专家视角**（README.md / docs/quick-start.md / docs/user-guide.md / docs/tutorials/ / docs/src/*.md）：README 首屏补齐「适不适合我」判定；5 分钟上手改用实跑真实输出并清除占位符；数据源挂 / 网络断 / 代码错三类错误统一为「症状 / 根因 / 下一步」+ `init_pool.py --default` 兜底；含买卖 / 仓位结论处补齐风险提示；12 个 gitbook skill 页从存根改造为可独立决策的介绍页；纠正 user-guide 中端点定义位置与过期测试数字 / 版本示例。
 - **产品专家视角**（docs/product-architecture.md / docs/INDEX.md / docs/persona.md / docs/developer-guide.md / docs/api-reference.md / docs/scheduling.md / docs/code-review-2026-11-21.md）：架构事实核对（fetcher 双口径 37 对外 / 39 实测、CircuitBreaker 定义位置、11 数据域）；表格拆至 ≤5 列、决策流程改 mermaid；INDEX 文档数 41→81、版本与维护责任对齐；新增「添加新策略」「添加新专家」扩展路径；删除不存在的 `@silent_fallback` 装饰器示例，补齐 screener / stock CLI 与 OOS JSON 契约。
 - **交叉口径收尾**（lead）：README 速查表「16 份专家圆桌」→「8 位活跃专家圆桌」、footer 日期对齐 CHANGELOG；CLAUDE.md「跨 7 数据域」纠正为 11；positioning.md 版本行 v1.33.0→v1.33.1 并标注修订日期；fetcher 数量差异采用「对外 37 / 源码实测 39」双口径并在架构文档承担核对责任。
 - 验证：定位一致性测试 22 passed；版本同步门禁一致；326 条相对链接 0 失效；全量测试 3371 passed / 13 skipped（与基线一致，基线 2 项网络依赖用例为偶发波动）。
+- 新增分模块深度审查报告与修复记录
+- 新增免费数据工具调研与落地方案
+- 深度优化投资用户产品三专家视角项目文档
+- 记录整体代码审查与修复
+- **skills**: 写清 data_quality 与 degraded_fields 的关系
+- **readme**: lead with the daily portfolio and market entries
+- **stock**: add a dedicated quick-mode report template
+- **positioning**: establish single source of truth and drop unverified claims
 
 ### Testing
-
 - 新增 `tests/unit/test_rsi_config.py`（12 项）与 `tests/unit/test_rsi_p1.py`（23 项）：默认值/一致性/事件无前瞻/背离/趋势回调/波动/失真/质量/P2 门槛/信号语义/报告/提醒/自适应阈值。
 - T+1 复跑：底背离 10 日 +11.7pp（q=0.087）、趋势回调 20 日 +17.0pp（q=0.042）；超卖/多周期/超买/顶背离均不升级为独立买卖信号（`reports/rsi-t1-study-2026-11-29.md`）。
 - P2 补充验证（`scripts/rsi_p2_validation.py`）：MACD 同向背离重叠 22.4%（<60%）；底背离高波组 10 日胜率仅 48%（低/中波 ~68%）；自适应阈值信号重叠 0–69%、不稳定（保持关闭）；评分门槛截面相关性 0.9957（>0.98）。
@@ -104,6 +132,91 @@
 - RSI 截面 IC（T+1 10 日）：76 个截面平均 IC +0.0262、ICIR 0.1、H1/H2≈0 → 原值非强横截面因子，暂不接入 factor_ic live overlay。
 - **MACD/RSI 背离合计封顶**：MACD 已给底背离加分时，RSI 侧不重复加分（`_score_rsi(macd_bottom_divergence=...)`）。
 - 全量回归：**2900 unit + 332 integration + 271 contracts + 63 e2e passed**；`ruff`、`black --check`（新增/RSI 相关文件；`backtest/engine.py` 既存格式差异除外）、`lint_silent_excepts --strict`、`gen_script_catalog --check`、`sync_version --check` 通过。
+- **monitor**: back_to_80字段用null不用0，对齐权威账本
+- **monitor**: 账本重建流程封装回归测试
+- **monitor**: 持仓闸门账户级恒等校验回归测试
+- **monitor**: 盘前价格基准日假红回归测试
+- **portfolio**: 健康报告用例隔离 scripts/data，删除空断言分支
+- **data**: 全市场池主板归属用例改为纯打桩并锁定主板合计
+- block outbound network in unit tests
+- **screener**: stub the event factor so unit tests stay offline
+- use relative dates and deterministic portfolio fixtures
+
+### Fixed
+- **scripts**: 修复 rebase 后暴露的 mypy 类型错误
+- **scripts**: 补 verify_sector_names 吞错日志与 import 顺序
+- **ci**: 恢复 CI 门禁与发版链路的真实拦截力
+- **business**: 收口 OOS 验证、宏观门限与降级可见性
+- **scripts**: 统一 CLI 机器可读契约（失败出 JSON + 非 0 退出）
+- **portfolio**: 修正回撤熔断权益口径与回测净收益口径
+- **data**: 修正腾讯市值字段取反与数据时间链语义
+- **scripts**: 清理 dev 脚本裸 except 使 strict lint 归零
+- **scripts**: 修复个股分析 K 线域误判缺失清空评分
+- **ci**: 执行口径测试改 fixture 注入消除账本漂移
+- **sleeve**: E₀ 回归基准三腿 0.7621 → 两腿 0.4379
+- **ci**: 修复外部 monitor 测试缺依赖导致的 CI 失败
+- **scripts**: β 输出强制带算法与数据源标识
+- **market**: 宽度降级时涨跌停字段改 null 不填 0
+- **macro**: CBOE VIX 脏报文整字段丢弃并标 dirty
+- **macro**: VIX 改用真实报价时间并加数据新鲜度断言
+- **scripts**: 修复CLI契约与技术分析误报
+- **portfolio**: 修复风控接线与输入校验
+- **backtest**: 修正回测口径与样本外验证
+- **data**: 修复复权口径与数据层静默错误
+- **ci**: 修复覆盖率与发布门禁假绿
+- **data**: DataNotReadyError 补 details.attempts 字段对齐规格
+- **portfolio**: 单只缺报价也标注"当日可能无法成交"
+- **portfolio**: 自选股按目标区间判定状态，未持仓不再报"已破止损"
+- **sched**: 节假日表整年缺失告警，--no-cache 真正生效
+- **scripts**: 静默降级日志按同因去重，可选依赖缺失降为 debug
+- **market**: 美债10Y 与 VIX 接入东财/CBOE 官方源
+- **market**: 美元指数与 VIX 补可用兜底源
+- **market**: 宏观指标加新浪外盘兜底，覆盖黄金/原油/离岸人民币
+- **scripts**: 显式降级域与整域缺失冲突时只算 missing
+- **scripts**: 信封支持显式降级域，screener 按报价缺失判级
+- **data**: 未知板块名报错退出，删除四条无池子的死规则
+- **data**: 按研判抽查结论修正 7 处语义错配并补 7 条近似归属
+- **data**: is_st 补退市判定并剔除池内 ST/退市标的
+- **data**: 语义工具补双口径计数、豁免理由字段与审计复现入口
+- **data**: 重建板块池电力/光伏/新能源三块并补齐映射表
+- **data**: 修复全市场池主板股被静默丢弃
+- **data**: lhb 直接运行时 scripts/data 遮蔽 stdlib types
+- **portfolio**: 回撤熔断改用权益口径消除假熔断
+- **market**: treat zero-zero breadth as a total failure
+- **experts**: guard breadth None in build_stock_data
+
+### CI/CD
+- 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
+- **install**: provision deps before the install smoke gate
+- **install**: add offline install smoke gate
+
+### Maintenance
+- black 格式化合并后的新增文件
+- 全仓 black 格式化 + 忽略知识图谱产物
+- **ci**: 忽略分析 skill 生成的 reports 报告产物
+- **test**: 修正歧义变量名l以满足ruff E741
+- **data**: 因子 IC 移出 tracked 并加不可用守卫
+
+### Other
+- merge: fixture 化执行口径测试 + E0 两腿基准
+- merge: 同步主干 CHANGELOG 自动更新
+- merge: 合入 β 算法数据源标识守卫
+- merge: 合并远程 CHANGELOG 自动更新
+- merge: 合并 origin/feat/sched-runner
+- merge: 合并 origin/feat/kline-require-date
+- merge: 合并 origin/feat/us-index-tencent
+- merge: 合并 origin/fix/health-tests（内容已随 release 集成）
+- Merge remote-tracking branch 'gh/fix/log-dedupe' into rel2
+- Merge remote-tracking branch 'gh/chore/factor-ic-untracked' into rel2
+- Merge remote-tracking branch 'gh/fix/sector-semantics' into rel2
+- Merge remote-tracking branch 'gh/fix/macro-extra-sources' into rel2
+- Merge remote-tracking branch 'gh/fix/macro-sina-fallback' into rel2
+- Merge remote-tracking branch 'gh/ci/coverage-gates' into rel2
+- Merge remote-tracking branch 'gh/feat/p0-4c-strict-batching' into rel2
+- Merge remote-tracking branch 'gh/feat/p0-4a-data-quality' into rel2
+- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
+- v1.33.0 — positioning convergence and reviewable evidence
+- Merge CI auto CHANGELOG update (d12f65b)
 
 ## [1.33.1] - 2026-11-09（市场宽度 0/0 视同整体失败：禁止用哨兵 0.5 冒充真实宽度）
 
