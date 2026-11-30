@@ -149,6 +149,7 @@
 - **readme**: lead with the daily portfolio and market entries
 - **stock**: add a dedicated quick-mode report template
 - **positioning**: establish single source of truth and drop unverified claims
+- **technical**: 补北交所与停牌样本实测结论
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -217,6 +218,7 @@
 - **technical**: 修复 RSI 失真抑制与背离证据链
 - **scripts**: 兼容 akshare 接口改名避免数据源失效
 - **technical**: RSI 提醒过滤预热期并对齐证据基线
+- **technical**: RSI 标记停牌缺口并警示复牌跳空
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
