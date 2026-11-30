@@ -55,7 +55,6 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-11-30 RSI 自我迭代可用性审查整改，8 项）
-
 - **评分回测对照臂失效**（`rsi_score_backtest.py`）：`cfg_off` 直接继承 `rsi.yaml` 的新默认 `scoring.enabled=true`，导致"门槛关/开"两臂同状态、默认开启的依据不可复现。新增 `build_arms()` 两臂显式置位，两臂结果相同则报告打警告；快照缺失时给出 `--dump-bars` 生成提示。
 - **证据脚本与上线检测器分叉**（`rsi_event_study.py`）：删除本地 `detect_div` 副本（缺 `bottom_context_rsi`/`top_context_rsi` 过滤与 `cooldown`），改为直接调用 `technical.rsi.detect_divergence`；导入失败即报错，禁止静默降级。新增 `--dump-bars` 固化离线快照，便于精确复跑与归档。
 - **`divergence.cooldown` 是死配置**：`rsi_events` 实施事件级 cooldown（同方向确认间隔 <N 根抑制），与证据脚本共用同一参数。
@@ -99,6 +98,8 @@
 - **data**: tag sector confidence and PE percentile caliber
 - **experts**: attach an evidence chain to every debate vote
 - **portfolio**: make health default output a one-screen summary
+- **technical**: 新增 RSI 事件提醒 CLI 与命令目录
+- **technical**: RSI 评分门槛经 T+1 回测默认开启
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
@@ -198,6 +199,7 @@
 - **portfolio**: 回撤熔断改用权益口径消除假熔断
 - **market**: treat zero-zero breadth as a total failure
 - **experts**: guard breadth None in build_stock_data
+- **technical**: 修复 RSI 证据链与失真判定并回滚评分门槛
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
