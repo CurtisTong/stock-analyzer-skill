@@ -4,6 +4,7 @@
 """
 
 from common import clamp, to_float
+from common.exceptions.silent_fallback import log_silent_fallback
 from config.loader import safe_get
 from config.rsi import get_rsi_config
 
@@ -816,13 +817,31 @@ def detect_market_environment(index_quote=None, recent_quotes=None, index_kline=
             "confidence": "高"|"中"|"低",
             "signals": [...],
             "weight_adjustments": {...},
+            # 仅在 experts 不可导入的降级路径出现：
+            "degraded": ["market_detector_import"],
         }
     """
-    from experts.market_detector import detect_market_state as _detect
-
     state = "震荡"
     confidence = "低"
     signals = []
+
+    # P0-1（docs/code-review-2026-11-30.md §5）：市场状态唯一权威实现在项目根
+    # `experts/`。以 `python3 scripts/x.py` 启动时 sys.path[0] 只含 scripts/，
+    # 入口未注入项目根会让这里 ImportError；旧实现由业务层静默吞掉 → 市场环境
+    # 恒回退"震荡"、评分偏移且 data_quality=ok。现在导入失败必须显性降级：
+    # 返回 `degraded` 标记 + 可见信号，由调用方写入 data_warnings/data_quality。
+    try:
+        from experts.market_detector import detect_market_state as _detect
+    except ImportError as exc:
+        log_silent_fallback("technical.scoring.detect_market_environment", exc)
+        signals.append("市场环境判定降级（experts 不可用）")
+        return {
+            "state": "震荡",
+            "confidence": "低",
+            "signals": signals,
+            "weight_adjustments": _market_weight_adjustments("震荡"),
+            "degraded": ["market_detector_import"],
+        }
 
     # M4: 空 dict 或缺失 price 的行情视为无效（不视为"窄幅"，掩盖数据缺失）
     has_quote = bool(index_quote and isinstance(index_quote, dict) and to_float(index_quote.get("price")) > 0)

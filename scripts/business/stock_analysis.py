@@ -546,19 +546,40 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
 
     # 检测市场环境：复用已获取的大盘行情，避免重复请求
     market_state = "震荡"
+    # P0-1（docs/code-review-2026-11-30.md §5）：市场环境层降级必须可见。
+    # 旧实现只用 log_silent_fallback 吞掉异常，最终输出 data_quality=ok、
+    # 评分按默认"震荡"偏移，用户与 LLM 都无法察觉。
+    market_env_degraded: list[str] = []
     try:
         if index_quote is None:
             index_quote = get_quote("sh000001")
         if index_quote:
             env = detect_market_environment(index_quote.to_dict())
             market_state = env.get("state", "震荡")
+            market_env_degraded = list(env.get("degraded") or [])
+            if market_env_degraded:
+                warning = (
+                    "⚠ 市场环境判定降级（experts 不可用），评分按默认震荡环境计算，档位/权重可能偏移，结论强度已下调"
+                )
+                result.setdefault("data_warnings", []).append(warning)
+                logger.warning("市场环境判定降级: %s", market_env_degraded)
             logger.debug("市场环境: %s (置信度: %s)", market_state, env.get("confidence"))
     except Exception as e:
         log_silent_fallback("stock_analysis._calculate_composite_score", e)
+        market_env_degraded = ["market_state_unavailable"]
+        warning = "⚠ 市场环境判定失败（大盘行情/判定不可用），评分按默认震荡环境计算，档位/权重可能偏移，结论强度已下调"
+        result.setdefault("data_warnings", []).append(warning)
         logger.debug("获取大盘行情失败，使用默认市场环境: %s", e)
 
     stock_type = profile.get("type", "普通股")
     score_result = composite_score(features, stock_type=stock_type, market_state=market_state)
+
+    if market_env_degraded:
+        # 显式标记：正常路径不新增任何键（输出契约不变），降级路径在
+        # score_result 内留下可机读标记（data_quality 之外的第二处证据）。
+        score_result["market_state"] = market_state
+        score_result["degraded"] = market_env_degraded
+        score_result["degradation_scope"] = "market_environment"
 
     return score_result
 

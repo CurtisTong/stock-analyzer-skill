@@ -16,7 +16,12 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# P0-1（docs/code-review-2026-11-30.md §5）：以 `python3 scripts/stock.py` 启动时
+# sys.path[0] 只有 scripts/，项目根的 `experts/` 不可见 → 市场环境判定静默回退
+# "震荡"、评分系统性偏移。与 backtest.py / market_anchor.py / screener.py 同款：
+# 同时注入 scripts/ 与项目根（`common` 内还有一层统一注入作为双重保险）。
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 项目根（含 experts/）
 
 from business import StockAnalysisService
 from common.cli_base import create_parser, handle_errors
