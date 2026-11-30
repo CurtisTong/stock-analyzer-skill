@@ -156,6 +156,7 @@
 - block outbound network in unit tests
 - **screener**: stub the event factor so unit tests stay offline
 - use relative dates and deterministic portfolio fixtures
+- **ci**: 加固筹码网络测试与冒烟脚本环境探测
 
 ### Fixed
 - **scripts**: 修复 rebase 后暴露的 mypy 类型错误
@@ -200,6 +201,8 @@
 - **market**: treat zero-zero breadth as a total failure
 - **experts**: guard breadth None in build_stock_data
 - **technical**: 修复 RSI 证据链与失真判定并回滚评分门槛
+- **technical**: 修复 RSI 失真抑制与背离证据链
+- **scripts**: 兼容 akshare 接口改名避免数据源失效
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
