@@ -32,8 +32,8 @@ _OPTIONAL_DEPS = frozenset(
 # 2) 真实故障（网络/接口改版）：**完整 location 纳入 key + 时间窗限速**，
 #    窗口过后再次 warning。旧实现按 (模块, 异常类型) 永久去重，一次早期瞬时
 #    错误会永久占掉告警名额，后续同模块真实故障全部降 debug 且永不再报。
-_SEEN: set[tuple[str, str]] = set()                    # 可选依赖：永久去重键
-_LAST_WARN: dict[tuple[str, str], float] = {}          # 真实故障：(location, 异常类型) -> 上次 warning 时刻
+_SEEN: set[tuple[str, str]] = set()  # 可选依赖：永久去重键
+_LAST_WARN: dict[tuple[str, str], float] = {}  # 真实故障：(location, 异常类型) -> 上次 warning 时刻
 _SEEN_LOCK = threading.Lock()
 _NON_OPTIONAL_WINDOW_SECONDS = 60.0  # 真实故障告警时间窗（秒）
 

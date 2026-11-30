@@ -166,8 +166,7 @@ def _record_failure() -> None:
         count = _consecutive_failures
         now = time.monotonic()
         should_backoff = (
-            count >= _IP_BAN_FAILURE_THRESHOLD
-            and now - _last_backoff_ts >= _IP_BAN_BACKOFF_INTERVAL_SECONDS
+            count >= _IP_BAN_FAILURE_THRESHOLD and now - _last_backoff_ts >= _IP_BAN_BACKOFF_INTERVAL_SECONDS
         )
         if should_backoff:
             # 锁内更新时间戳，避免并发失败同时判定"该退避"而集体 sleep

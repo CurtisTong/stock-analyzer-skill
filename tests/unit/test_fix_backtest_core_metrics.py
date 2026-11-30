@@ -44,8 +44,7 @@ class TestBenchmarkFirstPeriod:
         dates, _ = _fetch_benchmark_returns("sh000300", days=10)
         assert dates
         assert dates[0] == bars[MIN_HISTORY].day, (
-            f"基准首日应为首个选股日 {bars[MIN_HISTORY].day}，实际 {dates[0]}"
-            "（旧实现晚一天导致首期记 0）"
+            f"基准首日应为首个选股日 {bars[MIN_HISTORY].day}，实际 {dates[0]}" "（旧实现晚一天导致首期记 0）"
         )
 
     def test_first_period_benchmark_return_not_zero(self, monkeypatch):
@@ -58,9 +57,7 @@ class TestBenchmarkFirstPeriod:
         monkeypatch.setattr(data, "get_kline", lambda code, scale=240, datalen=80: bars)
 
         dates, returns = _fetch_benchmark_returns("sh000300", days=10)
-        out = _slice_benchmark_by_period(
-            dates, returns, [{"start": bars[MIN_HISTORY].day, "holding_days": 3}], 3
-        )
+        out = _slice_benchmark_by_period(dates, returns, [{"start": bars[MIN_HISTORY].day, "holding_days": 3}], 3)
         expected = (bars[MIN_HISTORY + 3].close / bars[MIN_HISTORY].close - 1) * 100
         assert out[0] != 0.0
         assert out[0] == pytest.approx(expected, abs=1e-6)
@@ -88,13 +85,9 @@ class TestExcessReturnUnits:
             }
 
         monkeypatch.setattr(backtest.metrics, "simulate_strategy", _fake_simulate)
-        monkeypatch.setattr(
-            backtest.metrics, "_fetch_benchmark_returns", lambda code, days: (dates, bm_daily)
-        )
+        monkeypatch.setattr(backtest.metrics, "_fetch_benchmark_returns", lambda code, days: (dates, bm_daily))
 
-        report = backtest.run_backtest(
-            "balanced", ["sh600519"], top_n=1, days=5, rounds=5, benchmark="sh000300"
-        )
+        report = backtest.run_backtest("balanced", ["sh600519"], top_n=1, days=5, rounds=5, benchmark="sh000300")
         assert "error" not in report
 
         ppy = 252  # holding_days = days // rounds = 1
@@ -108,12 +101,10 @@ class TestExcessReturnUnits:
         expected_excess = strat_sharpe - bm_sharpe
 
         assert report["beta"] == pytest.approx(beta, abs=0.02)
-        assert report["alpha"] == pytest.approx(alpha, abs=0.02), (
-            f"alpha 应把 rf 换算成百分数：期望 {alpha:.2f}，实际 {report['alpha']}"
-        )
-        assert report["excess_sharpe"] == pytest.approx(expected_excess, abs=0.02), (
-            "超额夏普必须用百分数口径的 rf"
-        )
+        assert report["alpha"] == pytest.approx(
+            alpha, abs=0.02
+        ), f"alpha 应把 rf 换算成百分数：期望 {alpha:.2f}，实际 {report['alpha']}"
+        assert report["excess_sharpe"] == pytest.approx(expected_excess, abs=0.02), "超额夏普必须用百分数口径的 rf"
 
 
 class TestCliTopAdjustment:

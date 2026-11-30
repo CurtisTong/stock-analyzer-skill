@@ -14,7 +14,6 @@ import pytest
 from data import _dict_to_kline_bar
 from data.types import KlineBar
 
-
 # ---------- P0-2：优先级 ----------
 
 
@@ -138,9 +137,9 @@ def test_config_load_failure_warns_and_marks_manager(monkeypatch, caplog):
 
     assert cfg == {}, "配置加载失败应退回空配置"
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("quote_sources" in msg and "加载失败" in msg for msg in warnings), (
-        "配置加载失败必须至少 warning 级告警（P2）"
-    )
+    assert any(
+        "quote_sources" in msg and "加载失败" in msg for msg in warnings
+    ), "配置加载失败必须至少 warning 级告警（P2）"
     assert getattr(mgr, "source_config_applied", None) is False, "manager 必须暴露配置未生效标记"
     assert fetchers_mod.is_source_config_applied("quote") is False
 

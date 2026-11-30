@@ -19,6 +19,7 @@
   本工具未实现，不得据此声称「独立」。
 - p 值为 None（缺失）时跳过、结果写 None，绝不填 0——0 会被误读成「高度显著」。
 """
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -101,8 +102,7 @@ def multipletests(pvals: list[float | None], *, method: str = "holm", alpha: flo
     reject: list[bool | None] = [None] * len(pvals)
     corrected: list[float | None] = [None] * len(pvals)
     if m == 0:
-        return {"reject": reject, "pvals_corrected": corrected, "method": method,
-                "alpha": alpha, "n_tests": 0}
+        return {"reject": reject, "pvals_corrected": corrected, "method": method, "alpha": alpha, "n_tests": 0}
 
     indexed = sorted(((p, i) for i, p in enumerate(pvals) if p is not None), key=lambda x: x[0])
     running_max = 0.0
@@ -112,12 +112,12 @@ def multipletests(pvals: list[float | None], *, method: str = "holm", alpha: flo
         corrected[orig_i] = adj
         reject[orig_i] = adj < alpha
 
-    return {"reject": reject, "pvals_corrected": corrected, "method": method,
-            "alpha": alpha, "n_tests": m}
+    return {"reject": reject, "pvals_corrected": corrected, "method": method, "alpha": alpha, "n_tests": m}
 
 
-def with_metadata(result: dict, *, benchmark: str | None, codes: list[str] | None,
-                  window: int | None, n: int | None) -> dict:
+def with_metadata(
+    result: dict, *, benchmark: str | None, codes: list[str] | None, window: int | None, n: int | None
+) -> dict:
     """给结果附加口径元数据 benchmark/codes/window/n 四字段。
 
     这四字段是 2026-11-22「三套 β 排序打架」的根因——当时每套数都没记录

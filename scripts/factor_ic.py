@@ -43,8 +43,7 @@ def cmd_evaluate(args):
     _st = ic_status()
     if _st["stale"]:
         print(
-            f"⚠️ 现有 IC 不可用（reason={_st['reason']}）："
-            "本次不调整权重，评估结果需 --save 才会写入",
+            f"⚠️ 现有 IC 不可用（reason={_st['reason']}）：" "本次不调整权重，评估结果需 --save 才会写入",
             flush=True,
         )
 
@@ -140,10 +139,7 @@ def cmd_evaluate(args):
         load_ic()  # 保存后重新评估，供下游看到 ic_stale 的真实值
         _st = ic_status()
         print(f"\n✅ IC 已保存到 {IC_FILE}")
-        print(
-            f"ic_stale={str(bool(_st['stale'])).lower()} · reason={_st['reason']} · "
-            f"updated={_st['updated']}"
-        )
+        print(f"ic_stale={str(bool(_st['stale'])).lower()} · reason={_st['reason']} · " f"updated={_st['updated']}")
     return 0
 
 

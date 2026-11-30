@@ -71,9 +71,7 @@ class TestP1FixedKeyLock:
         """真正的跨进程互斥：子进程获取同 key 的锁必须等父进程释放。"""
         scripts_dir = Path(cache.__file__).resolve().parent.parent
         env = dict(os.environ)
-        env["PYTHONPATH"] = os.pathsep.join(
-            [str(scripts_dir), env.get("PYTHONPATH", "")]
-        ).rstrip(os.pathsep)
+        env["PYTHONPATH"] = os.pathsep.join([str(scripts_dir), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
         child = (
             "import sys, time\n"
             "from pathlib import Path\n"

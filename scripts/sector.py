@@ -186,7 +186,6 @@ def print_table(quotes: list, finance: dict):
         )
 
 
-
 def _with_data_quality(result: dict) -> dict:
     """P0-4b：板块明细加 data_quality；stocks 里报价缺失 → quote 域降级。
 
@@ -203,6 +202,7 @@ def _with_data_quality(result: dict) -> dict:
         failed=failed,
         degraded=degraded,
     )
+
 
 def main():
     parser = create_parser(description="板块查询")

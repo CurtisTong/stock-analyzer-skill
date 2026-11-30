@@ -93,7 +93,8 @@ class TestDshSkillLinks(unittest.TestCase):
             skill_md = link / "SKILL.md"
             self.assertTrue(skill_md.is_file(), f"{name}: SKILL.md 不可解析")
             self.assertEqual(
-                skill_md.resolve(), ROOT / "skills" / name / "SKILL.md",
+                skill_md.resolve(),
+                ROOT / "skills" / name / "SKILL.md",
                 f"{name}: 链接必须指向 skills/ 权威源",
             )
 

@@ -81,3 +81,7 @@ scripts/data/snapshots/
 
 # 调度运行状态（幂等键/锁），不入库
 scripts/data/.run/
+
+# 2026-11-27 审查：知识图谱产物（30MB，可重生成）与分析图表不纳入版本库
+/graphify-out/
+/*.png

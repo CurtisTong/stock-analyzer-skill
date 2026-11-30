@@ -112,23 +112,23 @@ class TestWalkForwardOosCalendar:
         # 核心断言：窗口之间 OOS 日期互不相同（旧实现 5 段完全重合）
         for w in range(cfg.n_windows):
             for v in range(w + 1, cfg.n_windows):
-                assert set(oos_starts[w]).isdisjoint(oos_starts[v]), (
-                    f"窗口 {w} 与 {v} 的 OOS 日期重叠：{oos_starts[w][:2]} / {oos_starts[v][:2]}"
-                )
+                assert set(oos_starts[w]).isdisjoint(
+                    oos_starts[v]
+                ), f"窗口 {w} 与 {v} 的 OOS 日期重叠：{oos_starts[w][:2]} / {oos_starts[v][:2]}"
 
         # 按时间递进：后一窗口的首个 OOS 日必须晚于前一窗口的末个 OOS 日
         for w in range(cfg.n_windows - 1):
-            assert max(oos_starts[w]) < min(oos_starts[w + 1]), (
-                f"窗口 {w+1} 的 OOS 应严格晚于窗口 {w}：{max(oos_starts[w])} >= {min(oos_starts[w+1])}"
-            )
+            assert max(oos_starts[w]) < min(
+                oos_starts[w + 1]
+            ), f"窗口 {w+1} 的 OOS 应严格晚于窗口 {w}：{max(oos_starts[w])} >= {min(oos_starts[w+1])}"
 
         # 同一窗口内：IS 末根日期 < OOS 首根日期（IS 不含自己的 OOS）
         for w in range(cfg.n_windows):
             is_dates = _starts(is_pair[w][1])
             assert is_dates and oos_starts[w]
-            assert max(is_dates) < min(oos_starts[w]), (
-                f"窗口 {w} 的 IS 覆盖了 OOS：IS末={max(is_dates)} OOS首={min(oos_starts[w])}"
-            )
+            assert max(is_dates) < min(
+                oos_starts[w]
+            ), f"窗口 {w} 的 IS 覆盖了 OOS：IS末={max(is_dates)} OOS首={min(oos_starts[w])}"
 
     def test_all_windows_use_same_total_days(self, monkeypatch):
         """所有窗口的 IS/OOS 都传 max_total_days → datalen 恒定（旧实现 10 次调用 5 种深度）。"""

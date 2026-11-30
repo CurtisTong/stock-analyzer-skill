@@ -10,6 +10,7 @@ snapshot() 改读 LEVELS（第1/2条）、仓位估算与权威分开（第3条�
 
 共享脚本在仓库外 stock-team/monitor/，用 importlib 按路径加载。
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -57,10 +58,13 @@ def _levels_fixture(position_pct=60.1, codes=("sz159845", "sz159934", "sh600000"
     """内存账本 fixture：非 `_` 且带 qty 的条目 = 持仓；_meta.combined 权威字段可注入。"""
     levels = {
         "_meta": {
-            "updated": "2026-11-24T21:42:00", "price_date": "2026-11-24",
+            "updated": "2026-11-24T21:42:00",
+            "price_date": "2026-11-24",
             "combined": {
-                "total_assets": 100000.0, "market_value": position_pct * 1000.0,
-                "cash": (100.0 - position_pct) * 1000.0, "position_pct": position_pct,
+                "total_assets": 100000.0,
+                "market_value": position_pct * 1000.0,
+                "cash": (100.0 - position_pct) * 1000.0,
+                "position_pct": position_pct,
             },
             "accounts": {},
         },
@@ -72,6 +76,7 @@ def _levels_fixture(position_pct=60.1, codes=("sz159845", "sz159934", "sh600000"
 
 def _isolate(mh, monkeypatch, levels=None):
     """注入报价/K线/账本 fixture，完全隔离本机真实数据。"""
+
     def fake_quote(code):
         return {"price": 2.5, "change_pct": 1.0, "open": 2.5, "prev_close": 2.475}
 
@@ -92,9 +97,7 @@ class TestSnapshotReadsLevels:
         s = mh.snapshot("盘前")
         # 权威仓位派生自 fixture，不是硬编码；估算仓位（实时市值/实时总资产）单列
         assert s["position_pct"] is not None
-        assert s["position_pct_book"] == pytest.approx(
-            levels["_meta"]["combined"]["position_pct"], abs=1e-9
-        )
+        assert s["position_pct_book"] == pytest.approx(levels["_meta"]["combined"]["position_pct"], abs=1e-9)
         assert s["book_price_date"] == levels["_meta"]["price_date"]
         assert "price_date_source" in s
 
@@ -112,6 +115,7 @@ class TestSnapshotReadsLevels:
     def test_no_portfolio_dependency(self, mh):
         # snapshot() 源码不再出现 PORTFOLIO 取数
         import inspect
+
         src = inspect.getsource(mh.snapshot)
         assert "PORTFOLIO.read_text" not in src
 
@@ -136,7 +140,8 @@ class TestGatePortfolioDowngraded:
         """闸门2b：portfolio.json 漂移只 WARN，不让历史文件决定闸门红绿。"""
         ledger = {
             "_meta": {
-                "updated": "2026-11-23T23:50:00", "price_date": "2026-11-23",
+                "updated": "2026-11-23T23:50:00",
+                "price_date": "2026-11-23",
                 "combined": {"total_assets": 1000.0, "market_value": 700.0, "cash": 300.0, "position_pct": 70.0},
                 "accounts": {},
             },

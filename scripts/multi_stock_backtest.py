@@ -490,8 +490,7 @@ def _update_validation(
             eff_n = n_codes
         if eff_n != n_codes:
             print(
-                f"   🔍 {sname}: 真实入池 {eff_n} 只（请求 {n_codes} 只；"
-                "差额为 K 线不足/末根陈旧股票，被引擎丢弃）"
+                f"   🔍 {sname}: 真实入池 {eff_n} 只（请求 {n_codes} 只；" "差额为 K 线不足/末根陈旧股票，被引擎丢弃）"
             )
 
         # 1) 记录本池结果（accumulate 到 pools 嵌套结构）
@@ -531,9 +530,7 @@ def _update_validation(
         # P1-16：指纹此前只打印不校验，现在纳入多池联合判定——
         # 两池指纹相同/高度重合（同一批代码换 pool_type 重跑）强制 in_sample。
         pool_fingerprints = {
-            pt: str(p.get("universe_fingerprint") or "")
-            for pt, p in pools.items()
-            if isinstance(p, dict)
+            pt: str(p.get("universe_fingerprint") or "") for pt, p in pools.items() if isinstance(p, dict)
         }
         status, note = evaluate_multi_pool(pool_results, pool_fingerprints)
         # 指纹审计行（v1.31）：各池的真实宇宙指纹，供"双池是否同一宇宙"核对

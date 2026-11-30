@@ -17,6 +17,7 @@ PKG_ROOT = Path(__file__).resolve().parent.parent.parent
 class TestSectorSummaryHandleErrors:
     def test_fetch_exception_exits_1_with_message(self, monkeypatch, capsys):
         """[review P3] main 未接 handle_errors 时异常直接冒 traceback。"""
+
         def boom(*args, **kwargs):
             raise ValueError("模拟板块抓取失败")
 

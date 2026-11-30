@@ -146,10 +146,7 @@ def classify_stock(fin_record=None, quote_record=None, kline_records=None):
 
         # 4. 周期股（增速波动大+毛利偏低）
         elif (
-            profit_growth is not None
-            and gross_margin is not None
-            and abs(profit_growth) > 50
-            and 0 < gross_margin < 25
+            profit_growth is not None and gross_margin is not None and abs(profit_growth) > 50 and 0 < gross_margin < 25
         ):
             stock_type = "周期股"
             reasons.append(f"净利增速波动大({profit_growth:.0f}%)")

@@ -6,6 +6,7 @@
 
 check_holdings.py 位于仓库外共享目录 stock-team/monitor/，用 importlib 按路径加载。
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -43,23 +44,48 @@ def _base_ledger():
             "price_date": "2026-11-23",
             "accounts": {
                 "5938": {
-                    "broker": "A", "total_assets": 424415.95, "market_value": 306583.20,
-                    "cash_available": 117832.75, "position_pct": 72.2, "day_pnl": None,
+                    "broker": "A",
+                    "total_assets": 424415.95,
+                    "market_value": 306583.20,
+                    "cash_available": 117832.75,
+                    "position_pct": 72.2,
+                    "day_pnl": None,
                 },
                 "5331": {
-                    "broker": "B", "total_assets": 282943.97, "market_value": 204388.80,
-                    "cash_available": 78555.17, "position_pct": 72.2, "day_pnl": None,
+                    "broker": "B",
+                    "total_assets": 282943.97,
+                    "market_value": 204388.80,
+                    "cash_available": 78555.17,
+                    "position_pct": 72.2,
+                    "day_pnl": None,
                 },
             },
             "combined": {
-                "total_assets": 707359.92, "market_value": 510972.0, "cash": 196387.92,
-                "position_pct": 72.2, "day_pnl": None, "day_pnl_pct": None, "float_pnl": None,
+                "total_assets": 707359.92,
+                "market_value": 510972.0,
+                "cash": 196387.92,
+                "position_pct": 72.2,
+                "day_pnl": None,
+                "day_pnl_pct": None,
+                "float_pnl": None,
             },
         },
-        "sh600000": {"name": "测试A", "qty": 10000, "cost_avg": 10.0, "px": 20.0,
-                     "pct_of_assets": 28.27, "accounts": {"5938": 10000}},
-        "sz000001": {"name": "测试B", "qty": 15539, "cost_avg": 20.0, "px": 20.0,
-                     "pct_of_assets": 43.93, "accounts": {"5331": 15539}},
+        "sh600000": {
+            "name": "测试A",
+            "qty": 10000,
+            "cost_avg": 10.0,
+            "px": 20.0,
+            "pct_of_assets": 28.27,
+            "accounts": {"5938": 10000},
+        },
+        "sz000001": {
+            "name": "测试B",
+            "qty": 15539,
+            "cost_avg": 20.0,
+            "px": 20.0,
+            "pct_of_assets": 43.93,
+            "accounts": {"5331": 15539},
+        },
     }
 
 

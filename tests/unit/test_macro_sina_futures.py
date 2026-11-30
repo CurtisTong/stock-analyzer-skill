@@ -17,7 +17,6 @@ import pytest
 
 import macro_indicators as mi
 
-
 # ═══════════════════════════════════════════════════════════════
 # Mock HTTP 响应
 # ═══════════════════════════════════════════════════════════════
@@ -25,9 +24,27 @@ import macro_indicators as mi
 
 def _rt_payload(code: str, name: str, price: float, settle: float, date: str) -> str:
     """构造新浪 nf_ 实时快照（字段 8=最新价, 10=昨结算, 17=日期）。"""
-    parts = [name, "010000", "21410.000", "21755.000", "21390.000", "0.000",
-             "21585.000", "21600.000", f"{price:.3f}", "0.000", f"{settle:.3f}",
-             "2", "3", "258936.000", "146610", "沪", name, date, "1"]
+    parts = [
+        name,
+        "010000",
+        "21410.000",
+        "21755.000",
+        "21390.000",
+        "0.000",
+        "21585.000",
+        "21600.000",
+        f"{price:.3f}",
+        "0.000",
+        f"{settle:.3f}",
+        "2",
+        "3",
+        "258936.000",
+        "146610",
+        "沪",
+        name,
+        date,
+        "1",
+    ]
     return f'var hq_str_{code}="{",".join(parts)}";'
 
 
@@ -36,14 +53,24 @@ _AO_RT = _rt_payload("nf_AO0", "氧化铝连续", 2609.0, 2619.0, "2026-11-21")
 
 
 def _hist_payload(sym: str, closes: list[float]) -> str:
-    rows = [{"d": f"2026-11-{i+1:02d}", "o": str(c), "h": str(c),
-             "l": str(c), "c": str(c), "v": "100", "p": "100", "s": str(c)}
-            for i, c in enumerate(closes)]
+    rows = [
+        {
+            "d": f"2026-11-{i+1:02d}",
+            "o": str(c),
+            "h": str(c),
+            "l": str(c),
+            "c": str(c),
+            "v": "100",
+            "p": "100",
+            "s": str(c),
+        }
+        for i, c in enumerate(closes)
+    ]
     return "/*<script>location.href='//sina.com';</script>*/\nvar _%s=(%s);" % (sym, json.dumps(rows))
 
 
 _AL_HIST = [21000.0 + i * 10 for i in range(250)]  # 21000..22490
-_AO_HIST = [2700.0 - i for i in range(250)]        # 2700..2451
+_AO_HIST = [2700.0 - i for i in range(250)]  # 2700..2451
 
 
 class _Resp(io.BytesIO):
@@ -248,10 +275,19 @@ class TestFetchAllContract:
     def test_new_fields_present_and_no_history(self, monkeypatch):
         monkeypatch.setattr("urllib.request.urlopen", _mock_urlopen)
         for name in (
-            "fetch_treasury_10y", "fetch_usd_index", "fetch_usd_cny", "fetch_vix",
-            "fetch_gold", "fetch_brent_oil", "fetch_wti_oil", "fetch_lithium",
-            "fetch_margin_total", "fetch_if_basis", "fetch_ic_basis",
-            "fetch_ih_basis", "fetch_erp_sh300",
+            "fetch_treasury_10y",
+            "fetch_usd_index",
+            "fetch_usd_cny",
+            "fetch_vix",
+            "fetch_gold",
+            "fetch_brent_oil",
+            "fetch_wti_oil",
+            "fetch_lithium",
+            "fetch_margin_total",
+            "fetch_if_basis",
+            "fetch_ic_basis",
+            "fetch_ih_basis",
+            "fetch_erp_sh300",
         ):
             monkeypatch.setattr(mi, name, lambda *a, **k: None, raising=False)
 
@@ -271,10 +307,19 @@ class TestFetchAllContract:
 
         monkeypatch.setattr("urllib.request.urlopen", boom)
         for name in (
-            "fetch_treasury_10y", "fetch_usd_index", "fetch_usd_cny", "fetch_vix",
-            "fetch_gold", "fetch_brent_oil", "fetch_wti_oil", "fetch_lithium",
-            "fetch_margin_total", "fetch_if_basis", "fetch_ic_basis",
-            "fetch_ih_basis", "fetch_erp_sh300",
+            "fetch_treasury_10y",
+            "fetch_usd_index",
+            "fetch_usd_cny",
+            "fetch_vix",
+            "fetch_gold",
+            "fetch_brent_oil",
+            "fetch_wti_oil",
+            "fetch_lithium",
+            "fetch_margin_total",
+            "fetch_if_basis",
+            "fetch_ic_basis",
+            "fetch_ih_basis",
+            "fetch_erp_sh300",
         ):
             monkeypatch.setattr(mi, name, lambda *a, **k: None, raising=False)
 

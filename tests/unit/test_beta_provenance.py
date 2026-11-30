@@ -1,4 +1,5 @@
 """β 口径闸门回归测试（errata #19，全 hermetic，不联网不读账本）。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -20,7 +21,7 @@ def _good(**overrides):
         "n": 60,
         "n_kind": "returns",
         "n_bars": 400,
-        "start_idx": 340,   # = 400 - 60，末 60 个收益的下标 340..399（需 339..399 共 61 根）
+        "start_idx": 340,  # = 400 - 60，末 60 个收益的下标 340..399（需 339..399 共 61 根）
         "end_idx": 399,
     }
     rec.update(overrides)
@@ -51,9 +52,7 @@ def test_all_four_labeled_windows_hit_signature(w, n):
 
 def test_closes_kind_expects_window_plus_one():
     # closes 口径：末 61 根收盘价下标 339..399
-    assert bp.check_beta_provenance(
-        _good(n=61, n_kind="closes", start_idx=339, end_idx=399)
-    )["ok"] is True
+    assert bp.check_beta_provenance(_good(n=61, n_kind="closes", start_idx=339, end_idx=399))["ok"] is True
     assert bp.check_beta_provenance(_good(n=60, n_kind="closes"))["ok"] is False
 
 

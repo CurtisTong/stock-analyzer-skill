@@ -30,11 +30,7 @@ def lint_mod():
 def _write_bad(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "def f():\n"
-        "    try:\n"
-        "        return 1\n"
-        "    except Exception:\n"
-        "        return 0\n",
+        "def f():\n" "    try:\n" "        return 1\n" "    except Exception:\n" "        return 0\n",
         encoding="utf-8",
     )
 

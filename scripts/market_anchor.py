@@ -988,14 +988,10 @@ def to_markdown(payload: dict) -> str:
                 lines.append(f"- 碳酸锂: ¥{lithium}/吨" f"{_source_tag(macro, 'lithium_carbonate_cny_t')}")
             if aluminum is not None:
                 pct_suffix = f" (近1年分位 {al_pct}%)" if al_pct is not None else ""
-                lines.append(
-                    f"- 沪铝: ¥{aluminum}/吨{pct_suffix}" f"{_source_tag(macro, 'aluminum_cny_t')}"
-                )
+                lines.append(f"- 沪铝: ¥{aluminum}/吨{pct_suffix}" f"{_source_tag(macro, 'aluminum_cny_t')}")
             if alumina is not None:
                 pct_suffix = f" (近1年分位 {ao_pct}%)" if ao_pct is not None else ""
-                lines.append(
-                    f"- 氧化铝: ¥{alumina}/吨{pct_suffix}" f"{_source_tag(macro, 'alumina_cny_t')}"
-                )
+                lines.append(f"- 氧化铝: ¥{alumina}/吨{pct_suffix}" f"{_source_tag(macro, 'alumina_cny_t')}")
             if spread is not None:
                 pct_suffix = f" (近1年分位 {spread_pct}%)" if spread_pct is not None else ""
                 lines.append(

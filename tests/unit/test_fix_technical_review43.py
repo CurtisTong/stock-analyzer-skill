@@ -17,7 +17,6 @@ from technical.candlestick import detect_candle_patterns
 from technical.macd import _detect_macd_divergence, _nearest_point
 from technical.trend import support_resistance
 
-
 # ── review §4.3-1（P2）：MACD 背离最近邻无距离上限 ──────────────────
 
 
@@ -105,10 +104,7 @@ class TestScoringNoDeadBranch:
 
 
 def _fake_analyze(monkeypatch: pytest.MonkeyPatch, count: int) -> dict:
-    metas = [
-        {"code": f"sh51{i:04d}", "name": f"ETF{i}", "category": "行业", "bk_code": None}
-        for i in range(count)
-    ]
+    metas = [{"code": f"sh51{i:04d}", "name": f"ETF{i}", "category": "行业", "bk_code": None} for i in range(count)]
     quotes = {
         m["code"]: {
             "code": m["code"],

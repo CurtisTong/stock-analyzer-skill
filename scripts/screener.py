@@ -701,9 +701,7 @@ def _run_main(args):
             flush=True,
         )
         if args.json_output:
-            _emit_json_with_validation(
-                rows_partial, args.strategy, envelope=getattr(args, "json_envelope", False)
-            )
+            _emit_json_with_validation(rows_partial, args.strategy, envelope=getattr(args, "json_envelope", False))
         sys.exit(2)
         return  # unreachable but for type-checker
 
@@ -715,9 +713,7 @@ def _run_main(args):
     rows = rows_partial
 
     if args.json_output:
-        _emit_json_with_validation(
-            rows, args.strategy, envelope=getattr(args, "json_envelope", False)
-        )
+        _emit_json_with_validation(rows, args.strategy, envelope=getattr(args, "json_envelope", False))
     else:
         from common import data_quality as dq
 

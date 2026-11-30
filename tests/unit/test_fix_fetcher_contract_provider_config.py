@@ -111,9 +111,7 @@ def test_lhb_event_chip_yaml_config_applied_to_fetchers():
         ("chip_sources", [MarginFetcher(), HolderFetcher(), TopHolderFetcher()]),
     ]
     for section, fetchers in groups:
-        cfg = _config_with_distinct_overrides(
-            section, {"eastmoney": {"priority": 51, "timeout": 17, "retry": 6}}
-        )
+        cfg = _config_with_distinct_overrides(section, {"eastmoney": {"priority": 51, "timeout": 17, "retry": 6}})
         DataFetcherManager(fetchers, source_config=cfg)
         for f in fetchers:
             assert (f.priority, f.timeout, f.retry) == (51, 17, 6), f"{section}: {f.name}"

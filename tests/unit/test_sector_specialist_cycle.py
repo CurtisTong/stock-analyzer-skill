@@ -20,8 +20,13 @@ def _stock_data(industry="铝", spread_pct=None):
         "quote": {"industry": industry, "pe": 5.49, "pb": 1.87, "pe_percentile": 15},
         "finance": {"roe": 31.33, "revenue_yoy": 19.39, "debt_ratio": 15.27},
         "kline_features": {"trend": 0, "rsi": 21.3, "macd_signal": 0},
-        "market_features": {"limit_up_count": 28, "limit_down_count": 0, "advance_ratio": 0.057,
-                            "break_rate": 0.39, "_degraded": False},
+        "market_features": {
+            "limit_up_count": 28,
+            "limit_down_count": 0,
+            "advance_ratio": 0.057,
+            "break_rate": 0.39,
+            "_degraded": False,
+        },
     }
     if spread_pct is not None:
         data["macro_features"] = {
