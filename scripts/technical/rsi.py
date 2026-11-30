@@ -126,8 +126,12 @@ def _board_limit_ratio(code="", board="", is_st=False):
     return 9.8
 
 
-def _quality(closes, bars, cfg):
-    """数据质量标记：复权口径/预热/有效根数。"""
+def _quality(closes, bars, cfg, check_gaps=True):
+    """数据质量标记：复权口径/预热/有效根数/停牌缺口。
+
+    gap_days 使用 data/a_share_holidays.json 的交易日历，统计相邻 bar 之间
+    缺失的交易日数；suspended=True 表示窗口内存在停牌/数据缺口。
+    """
     warmup = int(cfg.get("warmup_warn_bars", 120))
     # mypy：dict 值类型混杂（int/str/list/bool），显式声明为 dict[str, Any]
     quality: dict[str, Any] = {
@@ -137,6 +141,9 @@ def _quality(closes, bars, cfg):
         "dropped_bars": 0,
         "warmup": "ok",
         "sufficient": True,
+        "gap_days": 0,
+        "max_gap_days": 0,
+        "suspended": False,
     }
     if len(closes) < warmup:
         quality["warmup"] = "insufficient"
@@ -146,6 +153,42 @@ def _quality(closes, bars, cfg):
         quality["adjust"] = adjust
         if str(adjust).lower() in ("none", "raw") and cfg.get("quality", {}).get("treat_raw_adjust_as_degraded", True):
             quality["degraded"].append("raw_adjust")
+        if check_gaps and len(bars) >= 2:
+            try:
+                from datetime import date, timedelta
+
+                from data.config import holiday_table_years, is_trading_day
+
+                covered_years = set(holiday_table_years())
+
+                days = []
+                for bar in bars:
+                    day = _get_bar_field(bar, "day", "") or _get_bar_field(bar, "date", "")
+                    if day:
+                        days.append(date.fromisoformat(str(day)[:10]))
+                gap_days = 0
+                max_gap = 0
+                for prev_day, cur_day in zip(days, days[1:]):
+                    if cur_day <= prev_day:
+                        continue
+                    probe = prev_day + timedelta(days=1)
+                    missing = 0
+                    while probe < cur_day:
+                        # 节假日表未覆盖的年份无法区分"休市"与"停牌"，
+                        # 保守跳过，避免把国庆/春节等长假误判为停牌缺口。
+                        if probe.year in covered_years and is_trading_day(probe):
+                            missing += 1
+                        probe += timedelta(days=1)
+                    if missing:
+                        gap_days += missing
+                        max_gap = max(max_gap, missing)
+                quality["gap_days"] = gap_days
+                quality["max_gap_days"] = max_gap
+                quality["suspended"] = gap_days > 0
+                if max_gap >= 2:
+                    quality["degraded"].append("suspension_gap")
+            except (ImportError, ValueError, TypeError):
+                pass
     return quality
 
 
@@ -460,7 +503,7 @@ def rsi_features(closes, period=None, *, bars=None, code="", board="", is_st=Fal
             "multi_period": _multi_period(list(ref_values.values()), cfg),
             "volatility_bucket": _volatility_bucket(closes, cfg),
             "distortion": _distortion(closes, rsi, code=code, board=board, is_st=is_st),
-            "quality": _quality(closes, bars, cfg),
+            "quality": _quality(closes, bars, cfg, check_gaps=extras),
         }
     )
     return result

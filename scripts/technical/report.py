@@ -109,6 +109,8 @@ def _render_rsi_section(rsi_data):
         lines.append(f"  多周期: {multi_desc}")
     quality = rsi_data.get("quality") or {}
     degraded = quality.get("degraded") or []
+    if quality.get("suspended"):
+        lines.append(f"  ⚠️ 停牌/缺失交易日: {quality.get('gap_days', 0)} 个（复牌跳空会影响 RSI，按可用 K 线计算）")
     if degraded:
         lines.append(f"  ⚠️ 数据质量: {', '.join(degraded)}（结论可信度下降）")
     elif quality.get("warmup") == "insufficient":

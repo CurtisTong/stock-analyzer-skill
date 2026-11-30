@@ -197,7 +197,7 @@ RSI 不是一个孤立指标，它同时被 6 个消费方使用，且每个消�
 | 最小长度 | `< period+1` → `rsi_features` 返回 `None` | pipeline 回退 50 时附 `rsi_ok: false` |
 | 预热 | `< 120` 根 | `quality.warmup="insufficient"` + 报告提示 |
 | 涨跌停/一字板 | 当日涨跌幅绝对值 ≥ 板限精确价（`engine._limit_ratio`）或连续同向板 ≥2 | `distortion: {"limit_up_streak": n, "persistent": true}`；极端值（100/0）**持续期**不作反转信号（外部演示：14 连板后一根 −5% 仍达 93.2） |
-| 停牌 | 停牌日无 K 线，复牌首日跳空 | 按复权后价格序列计算；报告标注"含复牌跳空"（⚠️ 当前实现未标注 `gap_days/suspended`，见 §13.6 决策 7） |
+| 停牌 | 停牌日无 K 线，复牌首日跳空 | 按复权后价格序列计算；`quality` 统计 `gap_days/max_gap_days/suspended`（节假日表覆盖年份内），`max_gap_days≥2` 时记 `suspension_gap` 并触发报告/信号警示；未覆盖年份保守跳过，避免长假误判 |
 | 新股/次新 | 上市不足 `period+1` 根 | `None` + "数据不足"，不用 50 伪装中性 |
 | 板限 | 复用 `scripts/classifier.py:102` 的 `{"主板":9.5,"创业板":19.5,"科创板":19.5,"北交所":29.5}`；ST 5% 判定见 `data/pool.py:327 is_st` 与 `backtest/engine.py:937 _limit_ratio` | 不写死 10%；北交所/ST 单独标注 |
 
@@ -627,7 +627,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | 🟠 T+1 乐观偏差 | 新旧事件研究都是 t 日收盘入场 | P1 已改 t+1 开盘复跑；旧数字标"上界"；回测含成本 |
 | 🟠 P2 门槛误伤 | 评分门槛默认关闭（opt-in）。历史“3 组参数均改善”的数字来自失效对照臂（关臂未真正关闭） | 默认 false；重新通过“相关 >0.98 + 收益/回撤不劣化”再开启（2026-11-30 复跑为劣化） |
 | 🟡 MACD 背离合并封顶 | 已实现「MACD 同向底背离时 RSI 侧不重复加分」；重叠率实测 22.4%（<60%） | 保持独立指标；如未来重叠升高再合并为单一因子 |
-| 🟡 停牌缺口未标注 | 北交所已实测（bj920002 608 根/qfq/29.8 板限正常）；停牌/缺失交易日当前不标记，RSI 按可用 bar 连续计算 | 后续加 `quality.gap_days/suspended` 并在报告/提醒警示；北交所样本可纳入事件研究 |
+| 🟡 停牌缺口标记 | 已实现 `quality.gap_days/max_gap_days/suspended`；北交所 bj920002 实测正常；节假日表未覆盖年份（当前无 2023/2024）保守跳过 | 报告/信号已警示；后续可按年份补节假日表扩大覆盖 |
 | 🟡 评分改造移动排名 | `_score_rsi` 影响全市场技术分与选股 | P2 灰度开关 + 相关性/回测验收 + 可回滚 |
 | 🟡 跨平台数值不一致 | 用户对照通达信/同花顺 | 报告脚注：长历史一致；Cutler/EMA 口径才是主要分叉源；短历史预热提示 |
 | 🟡 多消费方耦合 | signals/scoring/momentum/experts 各自消费 | 配置单一源 + 契约表 + 一致性单测 |
@@ -804,7 +804,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 4. 2026-11-30 21:21 已将 800 根快照与报告固化（sha256 见上），后续引用统一以该快照复跑为准；
 5. **分项消融（2026-11-30，`scripts/rsi_gate_ablation.py` → `reports/rsi-gate-ablation-2026-11-30.md`）**：把门槛拆成 low_vol/strong_env/downtrend/divergence/trend_pullback 五项，hold5/hold10 下**没有任何单项**同时满足“收益不降 + 回撤不劣化 + 评分相关 >0.98”（trend_pullback 收益略好但回撤变差、相关 <0.98）→ 维持整套 opt-in 关闭，不再分项开启；
 6. **RSI 截面 IC 不采纳接线**（2026-11-30，`scripts/rsi_p2_validation.py`）：108 个截面平均 IC +0.0146、ICIR 0.1、H1/H2≈0 → 预测力过弱，不注册为 screener 因子、不接入 factor_ic live overlay；
-7. **北交所/停牌样本实测**（2026-11-30，`reports/rsi-bj-suspension-2026-11-30.md`）：`bj920002` 608 根 qfq、板限 29.8、+20%×2 不判连板 / +30%×2 判连板，北交所口径正常；快照中 sh688981（6 天）、sh601088（10 天）存在连续缺失交易日，当前 `quality` **不**标注停牌/缺口，RSI 按可用 bar 连续计算 → 作为已知限制，后续补 `gap_days/suspended` 标记。
+7. **北交所/停牌样本实测与落地**（2026-11-30，`reports/rsi-bj-suspension-2026-11-30.md`）：`bj920002` 608 根 qfq、板限 29.8、+20%×2 不判连板 / +30%×2 判连板，北交所口径正常；`quality` 已新增 `gap_days/max_gap_days/suspended`（用 `data/a_share_holidays.json` 交易日历，未覆盖年份保守跳过），`max_gap_days≥2` 记 `suspension_gap` 并联动 report/signals；实测 sh688981 gap_days=9/max=6、sh601088 gap_days=13/max=10（旧值含 2024 未覆盖年份的假缺口，已修正为仅统计 2025/2026）。
 
 
 ---

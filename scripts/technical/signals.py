@@ -170,6 +170,8 @@ def _generate_signals(features, market_breadth=None):
             sell.append("⚠️RSI 极端值失真(触及 100/0)，反转信号不可靠")
     if "raw_adjust" in rsi_quality_degraded:
         sell.append("⚠️复权数据降级，RSI 结论可信度下降")
+    if "suspension_gap" in rsi_quality_degraded:
+        sell.append("⚠️停牌/缺失交易日缺口，RSI 可能含复牌跳空")
 
     # 缠论买卖点信号
     chan_data = features.get("chan_theory") or {}
