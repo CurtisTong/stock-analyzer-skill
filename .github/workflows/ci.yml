@@ -64,6 +64,17 @@ jobs:
       - name: 静默吞错 lint（P0-4c：全仓清零后改为阻断）
         run: python3 scripts/dev/lint_silent_excepts.py --strict
 
+      - name: 文档索引相对链接校验
+        # review 2026-11-30 §13.5-4：docs/INDEX.md 是导航面唯一入口，断链没有
+        # 运行时症状；把「N 条相对链接全部可达」从手工声称变成可复现门禁。
+        run: python3 scripts/dev/check_docs_links.py --check
+
+      - name: 文档声明数字单源校验
+        # review 2026-11-30 §13.5-5：fetcher 数（AST）/测试收集数（--collect-only）/
+        # 测试文件数/docs 份数 与 positioning、README、product-architecture、INDEX
+        # 中的声明对账；exact / floor / drift 三类规则见脚本 docstring。
+        run: python3 scripts/dev/check_doc_numbers.py --check
+
       - name: black 格式检查
         run: black --check scripts/ experts/ tests/
 
@@ -128,8 +139,10 @@ jobs:
 
       - name: CI ↔ pre-commit mypy 白名单同步校验
         run: |
-          # 防止 ci.yml 与 .pre-commit-config.yaml 三条 mypy 命令
-          #（目录层/CLI 层/experts 层）手工复刻漂移
+          # 三入口一致性（review 2026-11-30 §13.5-4 / A-11）：
+          #   1) ci.yml 与 .pre-commit-config.yaml 三条 mypy 命令（目录层/CLI 层/experts 层）；
+          #   2) checks job 全部 --check 漂移门禁 ↔ pre-commit local hook（命令签名）；
+          #   3) release.yml validate 是否覆盖全部漂移门禁（防止旧 tag 绕过）。
           python3 scripts/dev/sync_ci_precommit.py --check
 
       - name: 全仓覆盖率检查（.coveragerc 阈值）

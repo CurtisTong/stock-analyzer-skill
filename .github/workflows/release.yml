@@ -50,6 +50,40 @@ jobs:
           # 发版前在这里再验一次，避免把坏 schema 随包发出去。
           python3 scripts/dev/validate_contracts.py
 
+      # review 2026-11-30 §13.5-4 / role-maint A-11：validate 曾只跑 sync_version +
+      # validate_contracts，从旧 HEAD 打 tag 可绕过 skill 数量 / catalog / CHANGELOG 段 /
+      # 静默吞错 / 文档门禁。下面把 ci.yml checks job 的全部漂移门禁原样复刻到发版前；
+      # scripts/dev/sync_ci_precommit.py --check 会校验这里没有漏项（漏了 CI 直接红）。
+      - name: 发版前门禁：SKILL.md 版本与测试常量一致性
+        run: python3 scripts/dev/sync_skill_test_versions.py --check
+
+      - name: 发版前门禁：skill 数量三处一致性
+        run: python3 scripts/dev/sync_skill_count.py --check
+
+      - name: 发版前门禁：CHANGELOG [Unreleased] 段唯一性
+        run: python3 scripts/dev/gen_changelog.py --check
+
+      - name: 发版前门禁：allowed-tools 自审计
+        run: python3 scripts/dev/check_allowed_tools.py --ci
+
+      - name: 发版前门禁：脚本目录受管区域
+        run: python3 scripts/dev/gen_script_catalog.py --check
+
+      - name: 发版前门禁：命令契约 commands.json
+        run: python3 scripts/dev/gen_script_catalog.py --check-json
+
+      - name: 发版前门禁：静默吞错 lint
+        run: python3 scripts/dev/lint_silent_excepts.py --strict
+
+      - name: 发版前门禁：文档索引相对链接
+        run: python3 scripts/dev/check_docs_links.py --check
+
+      - name: 发版前门禁：文档声明数字单源
+        run: python3 scripts/dev/check_doc_numbers.py --check
+
+      - name: 发版前门禁：CI ↔ pre-commit ↔ release 门禁同步
+        run: python3 scripts/dev/sync_ci_precommit.py --check
+
       - name: 检查 npm 是否已发布
         id: check
         run: |
