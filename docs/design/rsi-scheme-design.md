@@ -745,7 +745,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
   - **RSI 截面 IC**（T+1 10 日）：108 个截面平均 IC **+0.0146**、ICIR 0.1、H1/H2≈0 → 原值非强横截面因子；不接入 factor_ic live overlay；
   - **评分门槛 fixed-arm 复跑**（`scripts/rsi_score_backtest.py`）：hold 5/10/20 三组均劣化收益/回撤、评分相关 0.9646–0.9759（<0.98）→ **保持 opt-in 默认关闭**；旧"默认开启/0.9957"来自失效对照，作废。
 
-**遗留（P2/P3 后续）**：IC 接入 factor_ic live overlay（需先把 RSI 注册为策略因子）；北交所/停牌样本口径实测。
+**遗留（P2/P3 后续）**：北交所/停牌样本口径实测（IC 已明确不采纳，见 §13.6 决策 6）。
 
 ### 13.6 可用性审查整改（2026-11-30）
 
@@ -801,7 +801,9 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 1. `rsi.scoring.enabled` 回滚为 **false（opt-in）**——三组参数均劣化且相关 <0.98，不满足 §7.3 验收；
 2. 底背离/趋势回调维持"辅助加分/展示"定位，不升级为主买入信号；
 3. 由于原 640 根快照已丢失、2026-11-29 的数字无法复算，**证据必须工具化归档**（`--dump-bars` + 报告同存），否则不得再作为默认行为依据；
-4. 2026-11-30 21:21 已将 800 根快照与报告固化（sha256 见上），后续引用统一以该快照复跑为准。
+4. 2026-11-30 21:21 已将 800 根快照与报告固化（sha256 见上），后续引用统一以该快照复跑为准；
+5. **分项消融（2026-11-30，`scripts/rsi_gate_ablation.py` → `reports/rsi-gate-ablation-2026-11-30.md`）**：把门槛拆成 low_vol/strong_env/downtrend/divergence/trend_pullback 五项，hold5/hold10 下**没有任何单项**同时满足“收益不降 + 回撤不劣化 + 评分相关 >0.98”（trend_pullback 收益略好但回撤变差、相关 <0.98）→ 维持整套 opt-in 关闭，不再分项开启；
+6. **RSI 截面 IC 不采纳接线**（2026-11-30，`scripts/rsi_p2_validation.py`）：108 个截面平均 IC +0.0146、ICIR 0.1、H1/H2≈0 → 预测力过弱，不注册为 screener 因子、不接入 factor_ic live overlay。
 
 
 ---

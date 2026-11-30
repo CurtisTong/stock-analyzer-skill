@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-11-30T13:32:15Z",
+    "generated_at": "2026-11-30T13:52:31Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 47,
+    "count": 48,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2641,6 +2641,56 @@
           "required": false,
           "default": "",
           "help": "把本次取到的 bars 固化为离线快照（供 --bars-json 精确复跑）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_gate_ablation",
+      "path": "scripts/rsi_gate_ablation.py",
+      "description": "RSI 评分门槛分项消融（T+1 评分驱动回测）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--hold",
+        "--top",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "reports/rsi-bars-2026-11-30.json"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
         }
       ]
     },

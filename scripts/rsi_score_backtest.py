@@ -93,11 +93,16 @@ def _max_drawdown(equity):
     return mdd * 100
 
 
-def _round_returns(bars, env_by_date, hold, top, enabled):
-    """跑一遍评分门槛（enabled True/False），返回轮次明细与汇总。"""
+def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
+    """跑一遍评分门槛（enabled True/False），返回轮次明细与汇总。
+
+    cfg_on 可选：传入自定义"打开臂"配置（用于门槛分项消融）；None 时用 build_arms
+    构造的完整开启配置。
+    """
     import technical.scoring as scoring
 
-    cfg_off, cfg_on = build_arms(scoring.get_rsi_config())
+    cfg_off, default_on = build_arms(scoring.get_rsi_config())
+    cfg_on = cfg_on if cfg_on is not None else default_on
     orig = scoring.get_rsi_config
     try:
         scoring.get_rsi_config = lambda: cfg_on if enabled else cfg_off

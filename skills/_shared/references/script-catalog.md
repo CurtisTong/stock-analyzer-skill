@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 47 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 48 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -68,6 +68,7 @@ done
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |
 | `python3 scripts/rsi_alert.py` | RSI 事件提醒 CLI（P3 生产入口） | -j、--json、--days、--board、--st |
 | `python3 scripts/rsi_event_study.py` | RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻） | --bars-json、--datalen、--hold、--warmup、--split-day |
+| `python3 scripts/rsi_gate_ablation.py` | RSI 评分门槛分项消融（T+1 评分驱动回测） | --bars-json、--hold、--top、--out-md、--out-json |
 | `python3 scripts/rsi_p2_validation.py` | RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性 | --bars-json、--out-md、--out-json、--no-score |
 | `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--out-md、--out-json |
 | `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |
