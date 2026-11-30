@@ -58,6 +58,11 @@ scripts/data/all_stocks.json
 scripts/data/market_snapshot.json
 scripts/data/macro_snapshot.json
 scripts/data/strategy_performance.json
+# 宏观历史快照（scripts/strategies/macro/history.py 生成，运行时产物）
+# 注：模块 docstring 写 data/，实际 HISTORY_FILE 按 parent.parent.parent 落在
+# scripts/data/，两处都忽略，避免按文档跑一次就产生未跟踪文件（review A-9）
+data/macro_history.csv
+scripts/data/macro_history.csv
 
 # 校准数据写入的 flock 锁文件（experts/calibration.py 落盘时生成，不自动清理）
 data/*.json.lock
