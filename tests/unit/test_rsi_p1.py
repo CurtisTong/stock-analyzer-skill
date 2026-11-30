@@ -192,10 +192,10 @@ class TestRsiScoringGatesP2:
         monkeypatch.setattr("technical.scoring.get_rsi_config", lambda: cfg)
         assert _score_rsi({"rsi": 15}, {"rsi": 1.0}) == 12
 
-    def test_default_enabled_after_backtest(self):
-        """T+1 评分回测后默认启用：极端区归中性、低波超卖归零。"""
-        assert _score_rsi({"rsi": 15}, {"rsi": 1.0}) == 7
-        assert _score_rsi({"rsi": 25, "volatility_bucket": "low"}, {"rsi": 1.0}) == 0
+    def test_default_disabled_after_revalidation(self):
+        """2026-11-30 整改后复跑未通过验收 → 默认关闭（opt-in），默认行为回到 v1.33.1。"""
+        assert _score_rsi({"rsi": 15}, {"rsi": 1.0}) == 12
+        assert _score_rsi({"rsi": 25, "volatility_bucket": "low"}, {"rsi": 1.0}) == 10
 
 
 class TestRsiSignalsP1:

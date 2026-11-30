@@ -18,6 +18,14 @@
 联网取数（默认；34 只标的 × datalen 根前复权日线）：
   PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --datalen 800
 
+固化快照（让本次结果可离线精确复跑；建议随报告一起归档）：
+  PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --datalen 800 \
+    --dump-bars reports/rsi-empirical-<日期>-scripts/bars.json
+
+口径说明（2026-11-30 修复）：背离检测直接委托上线实现 `technical.rsi.detect_divergence`
+（含 bottom_context_rsi<40 / top_context_rsi>60 过滤与事件级 cooldown），不再维护本地副本。
+因此本脚本今天的输出**不可**与 2026-11-29 的旧报告逐项对比（旧报告用的是无过滤检测器）。
+
 输出：
   reports/rsi-t1-study-<YYYY-MM-DD>.md   （默认，可用 --out-md 覆盖）
   reports/rsi-t1-study-<YYYY-MM-DD>.json （默认，可用 --out-json 覆盖）
@@ -158,6 +166,21 @@ try:
 except ImportError as _exc:
     _project_env = None
     IMPORT_WARNINGS.append(f"technical.scoring 导入失败，环境判定使用本地同口径实现：{_exc!r}")
+
+try:  # 背离检测唯一真源：与上线 rsi_features/rsi_events 共用同一函数
+    from technical.rsi import detect_divergence as _project_detect_divergence
+except ImportError as _exc:
+    _project_detect_divergence = None
+    IMPORT_WARNINGS.append(f"technical.rsi.detect_divergence 导入失败（证据口径无法保证）：{_exc!r}")
+
+try:
+    from config.rsi import get_rsi_config as _project_get_rsi_config
+except ImportError:
+    _project_get_rsi_config = None
+
+_RSI_CFG = _project_get_rsi_config() if _project_get_rsi_config else None
+# 事件级 cooldown（与 rsi_events 一致）：同方向相邻两轮确认的最小间隔
+DIV_COOLDOWN = int(((_RSI_CFG or {}).get("divergence") or {}).get("cooldown", 10))
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -306,36 +329,27 @@ SWING_IMPL = "technical.core/technical.macd" if (_project_find_swing and _projec
 RSI_IMPL = "technical.rsi._rsi_wilder(rolling同口径)" if _project_rsi_wilder else "local rolling wilder_series"
 
 
-def detect_div(closes, osc, t, lookback=LOOKBACK, window=SWING_WINDOW, min_gap=MIN_GAP, max_dist=MAX_DIST):
-    """价格摆动点 vs RSI 摆动点背离（复用 analyze.py 原型逻辑）。
+def detect_div(closes, osc, t):
+    """价格摆动点 vs RSI 摆动点背离（**直接委托上线实现** `technical.rsi.detect_divergence`）。
 
-    只使用 closes[0..t]；`_find_swing_points(confirm=True)` 要求极值右侧 window 根确认，
-    因此从形态成立到可确认存在真实的 window 根延迟，非未来函数。
+    2026-11-30 修复：旧版本地复刻了 `analyze.py` 原型，缺少上线实现的
+    `bottom_context_rsi<40` / `top_context_rsi>60` 过滤与 `cooldown`，导致
+    "n=75、q=0.087" 等实证数字对应的其实是另一个检测器。现在与
+    `technical.rsi` 共用同一函数，口径不再分叉。
+
+    只使用 closes[0..t]；`confirm=True` 要求极值右侧 window 根确认，
+    因此形态成立到可确认存在真实的 window 根延迟，非未来函数。
     返回 "bottom" / "top" / None。
     """
-    if t + 1 < lookback:
+    if _project_detect_divergence is None or _RSI_CFG is None:
+        raise RuntimeError(
+            "rsi_event_study 必须使用上线实现 technical.rsi.detect_divergence（禁止本地副本，"
+            "否则实证口径与上线信号分叉）；请检查 PYTHONPATH=scripts:. 与 PyYAML 依赖"
+        )
+    div = _project_detect_divergence(closes[: t + 1], osc[: t + 1], config=_RSI_CFG)
+    if not div:
         return None
-    c = closes[t + 1 - lookback : t + 1]
-    o = osc[t + 1 - lookback : t + 1]
-    if any(v is None for v in o):
-        return None
-    _ph, pl = _FIND_SWING(c, window=window, confirm=True)
-    oh, ol = _FIND_SWING(o, window=window, confirm=True)
-    if len(ph := _ph) >= 2:
-        a, b = sorted(ph[-2:])
-        if b - a >= min_gap and c[b] > c[a]:
-            i0 = _NEAREST(oh, a, max_dist=max_dist)
-            i1 = _NEAREST(oh, b, max_dist=max_dist)
-            if i0 is not None and i1 is not None and i0 != i1 and o[i1] < o[i0]:
-                return "top"
-    if len(pl) >= 2:
-        a, b = sorted(pl[-2:])
-        if b - a >= min_gap and c[b] < c[a]:
-            i0 = _NEAREST(ol, a, max_dist=max_dist)
-            i1 = _NEAREST(ol, b, max_dist=max_dist)
-            if i0 is not None and i1 is not None and i0 != i1 and o[i1] > o[i0]:
-                return "bottom"
-    return None
+    return "bottom" if "底背离" in div["type"] else "top"
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -515,6 +529,7 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
 
         prev_fired: set[str] = set()
         counts = defaultdict(int)
+        last_div_t: dict[str, int] = {}  # 事件级 cooldown（与 rsi_events 一致）
         for t in range(warmup, n):
             v = r14[t]
             if v is None:
@@ -566,6 +581,17 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
                 fired.add("div_top")
 
             edges = fired - prev_fired
+            # cooldown 只作用于**事件记录**，不改 fired 状态——否则一段持续可检测的背离
+            # 会被"抑制 → 重新出现"反复判为新事件，事件数虚高。
+            for _key in ("div_bot", "div_top"):
+                if _key not in edges:
+                    continue
+                _dir = "bottom" if _key == "div_bot" else "top"
+                _last = last_div_t.get(_dir)
+                if _last is not None and t - _last < DIV_COOLDOWN:
+                    edges.discard(_key)
+                else:
+                    last_div_t[_dir] = t
             if edges:
                 gap = (o1 / c - 1) * 100 if (o1 is not None and o1 > 0) else None
                 rets_t1, rets_close = {}, {}
@@ -1136,10 +1162,11 @@ def render_report(meta, result, study, acceptance):
         "**事件边沿触发**（同一状态持续期只记首次，`fired - prev_fired`）。"
     )
     ap(
-        f"- **背离**：尾随 {LOOKBACK} 根，价格/RSI 摆动点各用 `_find_swing_points(window={SWING_WINDOW}, "
-        f"confirm=True)`（极值需右侧 {SWING_WINDOW} 根确认 → 真实延迟、非未来函数），最近两低点间距≥{MIN_GAP}，"
-        f"`_nearest_point(max_dist={MAX_DIST})` 配对；价格新低而 RSI 未新低 → 底背离（反向为顶背离）。"
-        f"实现来源：{SWING_IMPL}。"
+        f"- **背离**：直接调用上线实现 `technical.rsi.detect_divergence`（尾随 {LOOKBACK} 根、"
+        f"`_find_swing_points(window={SWING_WINDOW}, confirm=True)` 右侧确认、两低点间距≥{MIN_GAP}、"
+        f"`_nearest_point(max_dist={MAX_DIST})` 配对，外加 bottom_context_rsi<40 / top_context_rsi>60 过滤）；"
+        f"事件级 cooldown={DIV_COOLDOWN} 根。价格新低而 RSI 未新低 → 底背离（反向为顶背离）。"
+        f"实现来源：technical.rsi（唯一真源）。"
     )
     ap(
         "- **收益率**：T+1 = `close[t+N]/open[t+1]-1`；对照 close = `close[t+N]/close[t]-1`（×100）。"
@@ -1665,6 +1692,7 @@ def parse_args(argv=None):
     parser.add_argument("--split-day", default=SPLIT_DAY, help="H1/H2 切分日（H1 < split <= H2）")
     parser.add_argument("--out-md", default="", help="报告输出路径（默认 reports/rsi-t1-study-<日期>.md）")
     parser.add_argument("--out-json", default="", help="JSON 输出路径（默认同名前缀 .json）")
+    parser.add_argument("--dump-bars", default="", help="把本次取到的 bars 固化为离线快照（供 --bars-json 精确复跑）")
     return parser.parse_args(argv)
 
 
@@ -1694,6 +1722,15 @@ def main(argv=None):
     if INDEX_CODE not in bars:
         print(f"❌ 缺少指数 {INDEX_CODE}，无法做环境分层", file=sys.stderr)
         return 2
+
+    if args.dump_bars:
+        dump_path = Path(args.dump_bars)
+        if not dump_path.is_absolute():
+            dump_path = PROJECT_ROOT / dump_path if not dump_path.exists() else dump_path
+        dump_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {code: {"name": m["name"], "ind": m.get("ind", "-"), "rows": m["rows"]} for code, m in bars.items()}
+        dump_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        print(f"离线快照已固化：{dump_path}（{len(payload)} 标的，可用 --bars-json 精确复跑）")
 
     env_by_date, env_meta = replay_environment(bars[INDEX_CODE]["rows"])
     stocks_for_stats = {c: m for c, m in bars.items() if c != INDEX_CODE}

@@ -33,16 +33,15 @@ rsi:
     buy_candidate: 35
     sell_candidate: 70
 
-  # P1：底背离作辅助信号；顶背离仅提示不卖出
+  # P1：底背离作辅助信号；顶背离仅提示不卖出（策略固定，不提供开关）
   divergence:
     lookback: 60
     swing_window: 5
     pair_max_dist: 5
     min_pivot_gap: 8
-    cooldown: 10
+    cooldown: 10                  # 同方向相邻两轮确认事件的最小间隔（根）
     bottom_context_rsi: 40
     top_context_rsi: 60
-    use_top_as_sell: false
 
   # P1：趋势回调过滤（RSI14<40 & MA5>MA20）
   trend_pullback:
@@ -50,24 +49,23 @@ rsi:
     ma_fast: 5
     ma_slow: 20
 
-  # P1：波动门控（低波股禁用超卖反转）
+  # P1：波动门控（bucket=low 即禁用超卖反转，阈值由 low_max 决定）
   volatility:
     window: 20
     low_max: 0.222
     mid_max: 0.327
-    disable_oversold_reversal_below: 0.222
 
-  # P1：多周期仅上下文展示，不作信号
-  multi_period:
-    use_as_signal: false
+  # 以下为**代码内固定策略**，不提供开关（避免"配置装饰项"）：
+  #   - 多周期（rsi6/12/24）仅上下文展示，不作信号；
+  #   - 极端阈值（<20 / >80）双段不稳，禁止作信号，仅描述；
+  #   - 顶背离不出现在卖出列表。
 
-  # E1：极端阈值双段不稳，禁止作信号
-  extreme:
-    allow_as_signal: false
-
-  # P2：评分门槛（2026-11-30 T+1 评分回测通过后默认开启；enabled:false 可回滚）
+  # P2：评分门槛（opt-in，默认关闭）
+  # 2026-11-30 整改后复跑（修复对照臂 + 统一背离检测器）：hold 5/10/20 三组均出现
+  # 收益/回撤劣化、评分相关 0.964–0.976（<0.98 验收线），不满足默认开启条件，故回滚。
+  # 重新通过验收（相关 >0.98 且收益/回撤不劣化）再改 true。
   scoring:
-    enabled: true
+    enabled: false
     low_vol_zero: true            # 低波股超卖分归零（E1：−12.6pp）
     strong_env_zero: true         # 强势/亢奋环境超卖不加分（E1：−22.5pp）
     downtrend_penalty: 0.6        # MA 空头排列 ×0.6
@@ -89,4 +87,3 @@ rsi:
   # 数据质量（P1 使用）
   quality:
     treat_raw_adjust_as_degraded: true
-    min_bars: 15

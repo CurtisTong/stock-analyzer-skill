@@ -101,26 +101,29 @@ def is_st_name(name: str) -> bool:
 
 
 def _board_limit_ratio(code="", board="", is_st=False):
-    """板限阈值（与 classifier.py:102 / engine._limit_ratio 同源）。
+    """板限判定阈值（涨跌幅百分比，已留 0.2pp 舍入余量）。
 
-    ST 主板 ±5%、ST 创业板/科创板 ±20%、北交所 ±30%。
+    与 ``technical/astock.py`` v1.28.0 的单一阈值口径一致：主板 9.8 / 创业板
+    19.8 / 科创板 19.8 / 北交所 29.8 / ST 主板 4.8。**调用方不得再乘 0.95**——
+    旧实现用 "9.5*0.95=9.03%"，会把 +9.1% 的非涨停误判为涨停（同类 bug 见
+    astock.py 头部注释），进而让失真标记误抑制 RSI 反转信号。
     """
-    mapping = {"主板": 9.5, "创业板": 19.5, "科创板": 19.5, "北交所": 29.5}
+    mapping = {"主板": 9.8, "创业板": 19.8, "科创板": 19.8, "北交所": 29.8}
     c = (code or "").lower()
     if is_st:
         if c.startswith(("sz300", "sz301", "sh688", "sh689")):
-            return 19.5
+            return 19.8
         if c.startswith("bj"):
-            return 29.5
-        return 4.5
+            return 29.8
+        return 4.8
     if board in mapping:
         return mapping[board]
     c = (code or "").lower()
     if c.startswith(("sz300", "sz301", "sh688")):
-        return 19.5
+        return 19.8
     if c.startswith("bj") or c.startswith(("sz4", "sz8")) or "920" in c:
-        return 29.5
-    return 9.5
+        return 29.8
+    return 9.8
 
 
 def _quality(closes, bars, cfg):
@@ -141,13 +144,13 @@ def _quality(closes, bars, cfg):
     if bars:
         adjust = _get_bar_field(bars[0], "adjust", "") or "unknown"
         quality["adjust"] = adjust
-        if str(adjust).lower() in ("none", "raw"):
+        if str(adjust).lower() in ("none", "raw") and cfg.get("quality", {}).get("treat_raw_adjust_as_degraded", True):
             quality["degraded"].append("raw_adjust")
     return quality
 
 
 def _distortion(closes, rsi, code="", board="", is_st=False):
-    """连续涨/跌停失真标记（板限按 code/board/ST 参数化）。"""
+    """连续涨/跌停失真标记（板限按 code/board/ST 参数化，阈值已含舍入余量，不再二次打折）。"""
     ratio = _board_limit_ratio(code, board, is_st)
     up = down = 0
     for i in range(len(closes) - 1, 0, -1):
@@ -155,22 +158,25 @@ def _distortion(closes, rsi, code="", board="", is_st=False):
         if prev <= 0:
             break
         chg = (closes[i] - prev) / prev * 100
-        if chg >= ratio * 0.95:
+        if chg >= ratio:
             if down:
                 break
             up += 1
-        elif chg <= -ratio * 0.95:
+        elif chg <= -ratio:
             if up:
                 break
             down += 1
         else:
             break
     persistent = max(up, down) >= 2
+    # §5.1：连续同向板 ≥2 **或** RSI 触 100/0 即视为情绪极端（旧实现误用 AND，阈值又被打折，
+    # 导致正常 +9.1% 走势被判失真）。
+    extreme = persistent or rsi >= 99.5 or rsi <= 0.5
     return {
         "limit_up_streak": up,
         "limit_down_streak": down,
         "persistent": persistent,
-        "extreme": persistent and (rsi >= 99.5 or rsi <= 0.5),
+        "extreme": extreme,
     }
 
 
@@ -275,6 +281,29 @@ def _detect_divergence(closes, rsi_values, cfg):
     return None
 
 
+def detect_divergence(closes, rsi_values=None, *, config=None):
+    """公开的背离检测入口（与 `rsi_features`/`rsi_events` 同一实现）。
+
+    研究/回测脚本（`scripts/rsi_event_study.py`、`scripts/rsi_p2_validation.py`）
+    必须调用本函数，不得再维护本地副本——否则实证口径与上线信号会分叉。
+
+    Args:
+        closes: 收盘价序列（按时间升序）
+        rsi_values: 与 closes 等长的 RSI 序列；为 None 时内部按主周期计算
+        config: RSI 配置（可选）
+
+    Returns:
+        dict | None：{"type", "strength", "lag", "price_pivots", "rsi_pivots"}
+    """
+    cfg = config or get_rsi_config()
+    if not cfg.get("divergence"):
+        return None
+    series = rsi_values
+    if series is None:
+        series = rsi_series(closes, int(cfg["periods"]["main"]))
+    return _detect_divergence(closes, series, cfg)
+
+
 def _fixed_thresholds(cfg):
     return (
         float(cfg["events"]["oversold_enter"]),
@@ -354,7 +383,7 @@ def rsi_features(closes, period=None, *, bars=None, code="", board="", is_st=Fal
     else:
         zone_desc = "极度超买"
 
-    divergence = _detect_divergence(closes, series, cfg) if extras and cfg.get("divergence") else None
+    divergence = detect_divergence(closes, series, config=cfg) if extras else None
     result = {"rsi": round(rsi, 1)}
     for key, value in ref_values.items():
         result[key] = round(value, 1) if value is not None else None
@@ -486,7 +515,10 @@ def rsi_events(closes, *, config=None):
 
     # 背离：在每个确认日回溯判定（confirm=True 已排除最近 window 根，非未来函数）
     if cfg.get("divergence"):
-        lookback = int((cfg.get("divergence") or {}).get("lookback", 60))
+        div_cfg = cfg.get("divergence") or {}
+        lookback = int(div_cfg.get("lookback", 60))
+        cooldown = int(div_cfg.get("cooldown", 10))
+        last_div_t: dict[str, int] = {}
         for t in range(period, len(closes)):
             prefix = closes[: t + 1]
             div = _detect_divergence(prefix, series[: t + 1], cfg)
@@ -500,6 +532,11 @@ def rsi_events(closes, *, config=None):
             key = (div["type"], abs_p1)
             if key in div_seen:
                 continue
+            # cooldown：同方向相邻两轮确认间隔不足 N 根时抑制，避免 30 附近抖动导致重复告警
+            kind = "bottom" if "底背离" in div["type"] else "top"
+            if kind in last_div_t and t - last_div_t[kind] < cooldown:
+                continue
+            last_div_t[kind] = t
             div_seen.add(key)
             events.append(
                 {

@@ -42,6 +42,8 @@ def compute_indicators(
             "trend": 0,
             "ret20": 0,
             "rsi": 50,
+            "rsi_signal": 0,
+            "rsi_ok": False,  # D8：数据不足时 50 是回退值，下游需能区分"中性"与"缺失"
             "macd_signal": 0,
             "vol_price_signal": 0,
             "closes": closes,
@@ -78,6 +80,7 @@ def compute_indicators(
         rsi_data = rsi_features(closes, bars=valid_bars, code=code, extras=rsi_extras) or {}
         result["rsi"] = round(rsi_data.get("rsi", 50), 1)
         result["rsi_signal"] = rsi_data.get("signal", 0)
+        result["rsi_ok"] = bool(rsi_data)  # D8：50 是回退值，不伪装"中性"
         # P1：完整 RSI 特征（背离/趋势回调/波动分层/质量标记），供信号与评分消费
         result["rsi_data"] = rsi_data
 

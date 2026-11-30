@@ -43,19 +43,18 @@ RSI_CONFIG_DEFAULTS: dict[str, Any] = {
         "cooldown": 10,
         "bottom_context_rsi": 40,
         "top_context_rsi": 60,
-        "use_top_as_sell": False,
     },
     "trend_pullback": {"rsi_max": 40, "ma_fast": 5, "ma_slow": 20},
     "volatility": {
         "window": 20,
         "low_max": 0.222,
         "mid_max": 0.327,
-        "disable_oversold_reversal_below": 0.222,
     },
-    "multi_period": {"use_as_signal": False},
-    "extreme": {"allow_as_signal": False},
     "scoring": {
-        "enabled": True,
+        # 2026-11-30：整改后首跑（修复"关"臂后，800 根快照 / hold 5/10/20 三组）显示
+        # 门槛开启反而劣化收益与回撤、评分相关 0.964–0.976（<0.98 验收线），故回滚为
+        # 默认关闭（opt-in）。重新通过验收（相关性 >0.98 且收益/回撤不劣化）后再开启。
+        "enabled": False,
         "low_vol_zero": True,
         "strong_env_zero": True,
         "downtrend_penalty": 0.6,
@@ -71,7 +70,7 @@ RSI_CONFIG_DEFAULTS: dict[str, Any] = {
         "upper_q": 0.85,
         "clamp": {"lower": [15, 35], "upper": [65, 85]},
     },
-    "quality": {"treat_raw_adjust_as_degraded": True, "min_bars": 15},
+    "quality": {"treat_raw_adjust_as_degraded": True},
 }
 
 

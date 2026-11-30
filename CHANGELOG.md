@@ -54,10 +54,23 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Fixed（2026-11-30 RSI 自我迭代可用性审查整改，8 项）
+
+- **评分回测对照臂失效**（`rsi_score_backtest.py`）：`cfg_off` 直接继承 `rsi.yaml` 的新默认 `scoring.enabled=true`，导致"门槛关/开"两臂同状态、默认开启的依据不可复现。新增 `build_arms()` 两臂显式置位，两臂结果相同则报告打警告；快照缺失时给出 `--dump-bars` 生成提示。
+- **证据脚本与上线检测器分叉**（`rsi_event_study.py`）：删除本地 `detect_div` 副本（缺 `bottom_context_rsi`/`top_context_rsi` 过滤与 `cooldown`），改为直接调用 `technical.rsi.detect_divergence`；导入失败即报错，禁止静默降级。新增 `--dump-bars` 固化离线快照，便于精确复跑与归档。
+- **`divergence.cooldown` 是死配置**：`rsi_events` 实施事件级 cooldown（同方向确认间隔 <N 根抑制），与证据脚本共用同一参数。
+- **失真判定板限二次打折**（`rsi.py::_board_limit_ratio`）：9.5×0.95=9.03% 会把 **+9.1% 非涨停**误判连板（与 astock.py v1.28.0 修过的同类 bug 重复）。统一为 9.8/19.8/29.8、ST 4.8，判定处不再乘 0.95。
+- **`distortion.extreme` 语义**：由 AND 改回设计 §5.1 的 OR（连续同向板 **或** RSI 触 100/0）。
+- **失真/质量字段只写不读**（`signals.py`）：`distortion.persistent` 时抑制超卖买入候选并追加风险警示，`quality.degraded=raw_adjust` 时追加可信度警示；结构化字段新增 `rsi_oversold_suppressed/rsi_distortion_persistent/rsi_distortion_extreme/rsi_quality_degraded`；报告新增"连续涨停/跌停 N 根"失真行。
+- **评分门槛顺序**（`scoring.py::_score_rsi`）：极端阈值"归中性"不再覆盖低波/强势归零（低波 + RSI<20 由 7 分改为 0 分），极端区不再叠加背离/趋势回调 bonus。
+- **D8 未实现**：`technical.pipeline` 在 RSI 回退 50 时输出 `rsi_ok:false`（区分“中性”与“缺失”）。
+- **配置装饰项清理**（`config/rsi.py`/`rsi.yaml`）：移除无读取方的 `divergence.use_top_as_sell`、`volatility.disable_oversold_reversal_below`、`multi_period`、`extreme`、`quality.min_bars`，固定策略改为注释说明。
+- **防公式漂移**：新增 `tests/fixtures/rsi_golden.json`（§8.2）与 `tests/unit/test_rsi_fixes.py`（24 项回归），设计文档新增 §13.6 整改记录并修正 §12/§13.3 的矛盾表述，`methodology.md` 补 Wilder 口径与预热说明。
+
 ### Added
 - **RSI 事件与结构信号**（P1，`technical/rsi.py`）：新增 `rsi_series`（O(n)）、`rsi_events`（边沿触发、无前瞻）、底/顶背离（`_find_swing_points(confirm=True)`，确认延迟 5 根）、趋势回调（RSI14<40 & MA5>MA20）、20 日波动分层、复权/涨跌停 `quality/distortion` 标记、多周期上下文。`rsi_features(bars=..., code=...)` 只增字段。
 - **信号语义按 T+1 证据收紧**（`signals.py`）：底背离/趋势回调为独立正向项；超卖改"需确认"且低波股抑制；`>70` 移出卖出列表（仅"不追高"）；顶背离不作卖出；结构化字段新增 `rsi_oversold_confirmed/rsi_bottom_divergence/rsi_top_divergence/rsi_trend_pullback/rsi_volatility_bucket`。
-- **P2 评分门槛**（`scoring.py::_score_rsi`，2026-11-30 T+1 评分回测后默认开启）：低波/强势市超卖归零、MA 空头 ×0.6、背离/趋势回调加分（合计封顶 8）、极端阈值归中性；`rsi.adaptive.enabled` 提供分位自适应阈值 opt-in。
+- **P2 评分门槛**（`scoring.py::_score_rsi`，**2026-11-30 整改后回滚为默认关闭**）：低波/强势市超卖归零、MA 空头 ×0.6、背离/趋势回调加分（合计封顶 8）、极端阈值归中性，作为 opt-in 能力保留（`rsi.scoring.enabled`）；`rsi.adaptive.enabled` 提供分位自适应阈值 opt-in。
 - **P3 监控闭环**：新增 `scripts/monitor/rsi_alerts.py`（事件→提醒文案→`NotificationManager.send`）；快照行新增 `rsi/rsi_zone`；`experts_cli.kline_features` 新增 `rsi_zone/rsi_divergence/rsi_trend_pullback/rsi_volatility_bucket/rsi_quality` 证据链。
 - **T+1 事件研究脚本**：新增 `scripts/rsi_event_study.py`（离线/联网、T+1 与 t 收盘对照、环境分层、BH-FDR、成本、JSON 明细），已加入 `commands.json` 与 `script-catalog.md`。
 - **technical**: RSI 评分门槛经 T+1 回测默认开启
@@ -128,7 +141,7 @@
 - 新增 `tests/unit/test_rsi_config.py`（12 项）与 `tests/unit/test_rsi_p1.py`（23 项）：默认值/一致性/事件无前瞻/背离/趋势回调/波动/失真/质量/P2 门槛/信号语义/报告/提醒/自适应阈值。
 - T+1 复跑：底背离 10 日 +11.7pp（q=0.087）、趋势回调 20 日 +17.0pp（q=0.042）；超卖/多周期/超买/顶背离均不升级为独立买卖信号（`reports/rsi-t1-study-2026-11-29.md`）。
 - P2 补充验证（`scripts/rsi_p2_validation.py`）：MACD 同向背离重叠 22.4%（<60%）；底背离高波组 10 日胜率仅 48%（低/中波 ~68%）；自适应阈值信号重叠 0–69%、不稳定（保持关闭）；评分门槛截面相关性 0.9957（>0.98）。
-- 评分门槛 T+1 回测（`scripts/rsi_score_backtest.py`）：10 日/5 只 17.5%→35.5%、最大回撤 −24.8%→−17.1%；20 日/5 只 35.6%→58.7%；10 日/10 只 27.7%→29.9%；选股重叠 86.7–89.3%、评分相关 0.980–0.984 → `rsi.scoring.enabled` 默认 true。
+- 评分门槛 T+1 回测（`scripts/rsi_score_backtest.py`）：10 日/5 只 17.5%→35.5%、最大回撤 −24.8%→−17.1%；20 日/5 只 35.6%→58.7%；10 日/10 只 27.7%→29.9%；选股重叠 86.7–89.3%、评分相关 0.980–0.984 → `rsi.scoring.enabled` 默认 true。（⚠️ 2026-11-30 整改：该"关"臂实际未关闭、数字不可复现；修复后复跑为劣化，已回滚默认 false，见上文 Fixed）
 - RSI 截面 IC（T+1 10 日）：76 个截面平均 IC +0.0262、ICIR 0.1、H1/H2≈0 → 原值非强横截面因子，暂不接入 factor_ic live overlay。
 - **MACD/RSI 背离合计封顶**：MACD 已给底背离加分时，RSI 侧不重复加分（`_score_rsi(macd_bottom_divergence=...)`）。
 - 全量回归：**2900 unit + 332 integration + 271 contracts + 63 e2e passed**；`ruff`、`black --check`（新增/RSI 相关文件；`backtest/engine.py` 既存格式差异除外）、`lint_silent_excepts --strict`、`gen_script_catalog --check`、`sync_version --check` 通过。

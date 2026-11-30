@@ -301,7 +301,8 @@ def _score_rsi(
 
     P0（2026-11-29）：分段阈值改读 config/rsi.yaml，默认值与历史一致。
     P2（2026-11-29）：`rsi.scoring.enabled=true` 时启用 E1 门槛
-    （低波/强势市超卖归零、下跌趋势降权、背离/趋势回调加分）；默认关闭=旧行为。
+    （低波/强势市超卖归零、下跌趋势降权、背离/趋势回调加分）。
+    默认值自 2026-11-30 起为 true（T+1 回测通过）；`enabled=false` 可回滚到旧行为。
     """
     cfg = get_rsi_config()
     zones = cfg["zones"]
@@ -330,23 +331,28 @@ def _score_rsi(
 
     # ── P2 门槛（E1 证据）──
     in_oversold = rsi < zones["oversold"]
+    # 门槛 6 先做：极端阈值（<20 / >80）双段不稳 → 先归中性，再由下面有证据的门槛覆盖。
+    # 旧实现把"归中性"放在零化门槛之后，会把低波/强势归零又抬回 7 分（低波超卖是最强负超额案例）。
+    in_extreme = rsi < zones["extreme_oversold"] or rsi > zones["overbought"]
+    if in_extreme:
+        rsi_base = 7
     if gates.get("low_vol_zero", True) and rsi_data.get("volatility_bucket") == "low" and in_oversold:
         rsi_base = 0  # 低波股超卖是阴跌陷阱（E1：−12.6pp）
     if gates.get("strong_env_zero", True) and market_state in ("强势", "亢奋") and in_oversold:
         rsi_base = 0  # 强势市抄底负超额（E1：−22.5pp）
     if ma_alignment and "空头" in str(ma_alignment):
         rsi_base *= float(gates.get("downtrend_penalty", 0.6))
-    if rsi < zones["extreme_oversold"] or rsi > zones["overbought"]:
-        rsi_base = 7  # 极端阈值双段不稳，归中性
     if rsi > zones["strong"] and market_state not in ("强势", "亢奋"):
         rsi_base = 0  # 超买不再给正向贡献
 
     bonus = 0.0
-    # 与 MACD 背离合计封顶：MACD 已给底背离加分时，RSI 侧不再重复加（§7.3）
-    if rsi_data.get("divergence") == "底背离(看涨)" and not macd_bottom_divergence:
-        bonus += float(gates.get("divergence_bonus", 2.0))
-    if rsi_data.get("trend_pullback"):
-        bonus += float(gates.get("trend_pullback_bonus", 2.0))
+    # 极端区不额外加减（§7.3 门槛 6）：背离/回调加分只在非极端区生效。
+    if not in_extreme:
+        # 与 MACD 背离合计封顶：MACD 已给底背离加分时，RSI 侧不再重复加（§7.3）
+        if rsi_data.get("divergence") == "底背离(看涨)" and not macd_bottom_divergence:
+            bonus += float(gates.get("divergence_bonus", 2.0))
+        if rsi_data.get("trend_pullback"):
+            bonus += float(gates.get("trend_pullback_bonus", 2.0))
     bonus = min(bonus, float(gates.get("divergence_cap", 8.0)))
     return clamp((rsi_base + bonus) * type_w["rsi"], 0, 15)
 

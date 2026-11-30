@@ -94,7 +94,13 @@ def _render_rsi_section(rsi_data):
         meta = rsi_data.get("divergence_meta") or {}
         lines.append(f"  背离: **{rsi_data['divergence']}**（确认延迟 {meta.get('lag', '-')} 根，非重绘）")
     if rsi_data.get("trend_pullback"):
-        lines.append("  趋势回调: 是（RSI14<40 且 MA5>MA20，需 T+1 入场确认）")
+        lines.append("  趋势回调: 是（RSI 弱势区 + MA5>MA20，需 T+1 入场确认）")
+    distortion = rsi_data.get("distortion") or {}
+    if distortion.get("persistent"):
+        up_streak = int(distortion.get("limit_up_streak", 0))
+        down_streak = int(distortion.get("limit_down_streak", 0))
+        kind = "涨停" if up_streak >= down_streak else "跌停"
+        lines.append(f"  ⚠️ 连续{kind} {max(up_streak, down_streak)} 根：情绪/流动性失真，勿据此判超买超卖")
     multi_desc = {
         "multi_oversold": "多周期超卖（仅 1–5 日短线参考）",
         "multi_overbought": "多周期超买（仅提示不追高，不作卖出）",

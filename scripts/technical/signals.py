@@ -73,6 +73,10 @@ def _generate_signals(features, market_breadth=None):
     rsi_trend_pullback = bool(rsi_data.get("trend_pullback"))
     rsi_vol_bucket = rsi_data.get("volatility_bucket")
     rsi_low_vol = rsi_vol_bucket == "low"
+    rsi_distortion = rsi_data.get("distortion") or {}
+    rsi_distorted = bool(rsi_distortion.get("persistent"))
+    rsi_quality = rsi_data.get("quality") or {}
+    rsi_quality_degraded = list(rsi_quality.get("degraded") or [])
     rsi_oversold_confirmed = rsi_value < rsi_buy_threshold and (rsi_bottom_divergence or rsi_trend_pullback)
     vol = features.get("volume") or {}
     vol_price = vol.get("volume_price", "")
@@ -133,7 +137,7 @@ def _generate_signals(features, market_breadth=None):
         buy.append("RSI底背离(辅助确认)")
     if rsi_trend_pullback:
         buy.append("RSI趋势回调(需T+1确认)")
-    if rsi_value < rsi_buy_threshold:
+    if rsi_value < rsi_buy_threshold and not rsi_distorted:
         if rsi_low_vol:
             buy.append(f"RSI超卖({rsi_value})-低波不适用反转")
         elif is_downtrend:
@@ -153,6 +157,13 @@ def _generate_signals(features, market_breadth=None):
     # 趋势警告：当存在出货信号时，超卖信号不可靠
     if is_downtrend and (rsi_data.get("rsi", 50) < rsi_buy_threshold or "超卖" in kdj.get("signal", "")):
         sell.append("⚠️下跌趋势中超卖信号失效")
+
+    # 失真/数据质量警告（P1 §5.5：必须显式，不能静默）
+    if rsi_distorted:
+        streak = max(int(rsi_distortion.get("limit_up_streak", 0)), int(rsi_distortion.get("limit_down_streak", 0)))
+        sell.append(f"⚠️连续涨跌停失真({streak}连板)，RSI 反转信号不可靠")
+    if "raw_adjust" in rsi_quality_degraded:
+        sell.append("⚠️复权数据降级，RSI 结论可信度下降")
 
     # 缠论买卖点信号
     chan_data = features.get("chan_theory") or {}
@@ -246,12 +257,16 @@ def _generate_signals(features, market_breadth=None):
         "boll_lower_band": boll.get("position", 0.5) < 0.2,
         "boll_upper_band": boll.get("position", 0.5) > 0.8,
         "rsi_oversold": rsi_value < rsi_buy_threshold,
+        "rsi_oversold_suppressed": rsi_value < rsi_buy_threshold and rsi_distorted,
         "rsi_overbought": rsi_value > rsi_sell_threshold,
         "rsi_oversold_confirmed": rsi_oversold_confirmed,
         "rsi_bottom_divergence": rsi_bottom_divergence,
         "rsi_top_divergence": rsi_top_divergence,
         "rsi_trend_pullback": rsi_trend_pullback,
         "rsi_volatility_bucket": rsi_vol_bucket,
+        "rsi_distortion_persistent": rsi_distorted,
+        "rsi_distortion_extreme": bool(rsi_distortion.get("extreme")),
+        "rsi_quality_degraded": rsi_quality_degraded,
         "volume_inflow": vol_vp == 1 and "放量上涨" in vol_price,
         "volume_outflow": vol_vp == -1 and "出货" in vol_price,
         "is_downtrend": is_downtrend,

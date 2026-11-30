@@ -23,6 +23,7 @@ import json
 import logging
 import math
 import sys
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +32,7 @@ for _p in (str(PROJECT_ROOT / "scripts"), str(PROJECT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from config.rsi import get_rsi_config  # noqa: E402
 from rsi_event_study import INDEX_CODE, _mean, _median, load_bars_offline, replay_environment  # noqa: E402
 from technical.boll import bollinger  # noqa: E402
 from technical.kdj import kdj_full  # noqa: E402
@@ -42,6 +44,22 @@ from technical.volume import volume_analysis  # noqa: E402
 
 WARMUP = 70
 logger = logging.getLogger(__name__)
+
+
+def build_arms(base_cfg=None):
+    """构造"评分门槛关/开"两套 RSI 配置（两臂都显式置位，不依赖 yaml 默认值）。
+
+    2026-11-30 修复：旧实现 `cfg_off = get_rsi_config()` 直接继承 yaml 默认，
+    而 rsi.yaml 自 141670a 起默认 `scoring.enabled: true`，于是"关"臂实际仍是
+    开启状态，两臂输出完全相同，默认开启的依据无法复现。现两臂均显式赋值。
+    """
+    cfg = deepcopy(base_cfg if base_cfg is not None else get_rsi_config())
+    cfg.setdefault("scoring", {})
+    cfg_off = deepcopy(cfg)
+    cfg_off["scoring"]["enabled"] = False
+    cfg_on = deepcopy(cfg)
+    cfg_on["scoring"]["enabled"] = True
+    return cfg_off, cfg_on
 
 
 def _features(closes, highs, lows, volumes, code):
@@ -79,9 +97,7 @@ def _round_returns(bars, env_by_date, hold, top, enabled):
     """跑一遍评分门槛（enabled True/False），返回轮次明细与汇总。"""
     import technical.scoring as scoring
 
-    cfg_off = scoring.get_rsi_config()
-    cfg_on = json.loads(json.dumps(cfg_off))
-    cfg_on["scoring"]["enabled"] = True
+    cfg_off, cfg_on = build_arms(scoring.get_rsi_config())
     orig = scoring.get_rsi_config
     try:
         scoring.get_rsi_config = lambda: cfg_on if enabled else cfg_off
@@ -174,6 +190,13 @@ def render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on):
         f"> 生成：{meta['time']} · 数据：{meta['source']} · 再平衡 {meta['hold']} 日 / top {meta['top']} / 成本 0.2%",
         f"> 口径：t 日收盘算分 → t+1 开盘买入 → t+{meta['hold']} 收盘卖出；无前瞻。",
         "",
+    ]
+    if meta.get("arms_identical"):
+        lines += [
+            "> ⚠️ **两臂结果完全相同**：门槛关/开配置未生效，本报告不可作为默认开启依据。",
+            "",
+        ]
+    lines += [
         "## 组合结果（门槛关 vs 开）",
         "",
         "| 指标 | 门槛关（v1.33.1 行为） | 门槛开（P2） | 差异 |",
@@ -233,11 +256,26 @@ def main(argv=None):
     path = Path(args.bars_json)
     if not path.is_absolute():
         path = (PROJECT_ROOT / path) if not path.exists() else path
+    if not path.exists():
+        print(
+            f"[error] 离线快照不存在：{path}\n"
+            f"  生成方式：PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --datalen 800 "
+            f"--dump-bars {args.bars_json}",
+            file=sys.stderr,
+        )
+        return 2
     bars = load_bars_offline(path)
     env_by_date, _ = replay_environment(bars[INDEX_CODE]["rows"])
     rounds_off = _round_returns(bars, env_by_date, args.hold, args.top, enabled=False)
     rounds_on = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True)
     off_m, on_m = _metrics(rounds_off), _metrics(rounds_on)
+    arms_identical = rounds_off == rounds_on and bool(rounds_off)
+    if arms_identical:
+        print(
+            "[warn] 门槛关/开两臂结果完全相同：配置未生效（检查 rsi.yaml scoring.enabled 与 build_arms），"
+            "本报告不可作为默认开启依据",
+            file=sys.stderr,
+        )
     by_day_on = {r["day"]: r for r in rounds_on}
     overlaps = []
     for r in rounds_off:
@@ -256,9 +294,11 @@ def main(argv=None):
         "source": f"offline:{path.name}",
         "hold": args.hold,
         "top": args.top,
+        "arms_identical": arms_identical,
     }
     result = {
         "meta": meta,
+        "arms_identical": arms_identical,
         "off": off_m,
         "on": on_m,
         "overlap": overlap,
