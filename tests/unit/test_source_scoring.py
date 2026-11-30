@@ -103,9 +103,7 @@ class TestScoreProvider:
             avg_ms=100.0,
             p95_ms=150.0,
         )
-        result = sc.score_provider(
-            "baostock", sample=sample, policy=_policy(), cb_state="closed"
-        )
+        result = sc.score_provider("baostock", sample=sample, policy=_policy(), cb_state="closed")
         assert result["total"] >= 85
         assert result["grade"] == "A"
         assert result["dimensions"]["reliability"] == 100.0
@@ -141,46 +139,25 @@ class TestScoreProvider:
 
     def test_latency_scales_between_good_and_bad(self):
         policy = _policy()
-        fast = sc.score_provider(
-            "a", sample=_sample(total=10, outcomes={"ok": 10}, avg_ms=800.0), policy=policy
-        )
-        slow = sc.score_provider(
-            "b", sample=_sample(total=10, outcomes={"ok": 10}, avg_ms=5000.0), policy=policy
-        )
+        fast = sc.score_provider("a", sample=_sample(total=10, outcomes={"ok": 10}, avg_ms=800.0), policy=policy)
+        slow = sc.score_provider("b", sample=_sample(total=10, outcomes={"ok": 10}, avg_ms=5000.0), policy=policy)
         assert fast["dimensions"]["performance"] == 100.0
         assert slow["dimensions"]["performance"] == 0.0
 
     def test_availability_states(self):
         policy = _policy()
-        assert (
-            sc.score_provider("a", policy=policy, enabled=False)["dimensions"]["availability"]
-            == 0.0
-        )
-        assert (
-            sc.score_provider("a", policy=policy, cb_state="open")["dimensions"]["availability"]
-            == 10.0
-        )
-        assert (
-            sc.score_provider("a", policy=policy, cb_state="half_open")["dimensions"][
-                "availability"
-            ]
-            == 60.0
-        )
+        assert sc.score_provider("a", policy=policy, enabled=False)["dimensions"]["availability"] == 0.0
+        assert sc.score_provider("a", policy=policy, cb_state="open")["dimensions"]["availability"] == 10.0
+        assert sc.score_provider("a", policy=policy, cb_state="half_open")["dimensions"]["availability"] == 60.0
         cooling = sc.score_provider("a", policy=policy, cooling=True)
         assert cooling["dimensions"]["availability"] == 40.0
         assert any("冷却" in reason for reason in cooling["reasons"])
 
     def test_quality_penalties(self):
         policy = _policy()
-        clean = sc.score_provider(
-            "eastmoney", sample=_sample(total=10, outcomes={"ok": 10}), policy=policy
-        )
-        empty = sc.score_provider(
-            "eastmoney", sample=_sample(total=10, outcomes={"ok": 5, "empty": 5}), policy=policy
-        )
-        minimal = sc.score_provider(
-            "ths", sample=_sample(total=10, outcomes={"ok": 10}), policy=policy
-        )
+        clean = sc.score_provider("eastmoney", sample=_sample(total=10, outcomes={"ok": 10}), policy=policy)
+        empty = sc.score_provider("eastmoney", sample=_sample(total=10, outcomes={"ok": 5, "empty": 5}), policy=policy)
+        minimal = sc.score_provider("ths", sample=_sample(total=10, outcomes={"ok": 10}), policy=policy)
         assert clean["dimensions"]["quality"] == 100.0
         assert empty["dimensions"]["quality"] < clean["dimensions"]["quality"]
         assert minimal["dimensions"]["quality"] == 75.0  # 100 - 25 minimal_penalty
@@ -239,9 +216,7 @@ class TestPolicyRobustness:
     def test_malformed_policy_falls_back(self, raw, monkeypatch):
         from config.loader import ConfigLoader
 
-        monkeypatch.setattr(
-            ConfigLoader, "load", staticmethod(lambda *a, **k: {"source_scoring": raw})
-        )
+        monkeypatch.setattr(ConfigLoader, "load", staticmethod(lambda *a, **k: {"source_scoring": raw}))
         policy = sc.load_policy()
         assert set(policy["weights"]) == set(sc.DEFAULT_WEIGHTS)
         assert 0 < policy["latency_good_ms"] < policy["latency_bad_ms"]
@@ -284,9 +259,7 @@ class TestScoreAll:
                 _FakeFetcher("eastmoney_kline", "eastmoney", cb="open"),
             ],
         }
-        monkeypatch.setattr(sc, "_collect_fetchers", lambda domain: [
-            (d, f) for d, fs in fetchers.items() for f in fs
-        ])
+        monkeypatch.setattr(sc, "_collect_fetchers", lambda domain: [(d, f) for d, fs in fetchers.items() for f in fs])
         scores = sc.score_all()
         by_provider = {item["provider"]: item for item in scores}
         assert len(by_provider) == 2
@@ -336,9 +309,7 @@ class TestCliReport:
 
         cli = importlib.import_module("source_scores")
         monkeypatch.setattr(
-            cli, "score_all", lambda domain=None: [
-                sc.score_provider("baostock", policy=_policy(), domain=domain)
-            ]
+            cli, "score_all", lambda domain=None: [sc.score_provider("baostock", policy=_policy(), domain=domain)]
         )
         report = cli.build_report("kline")
         assert report["domain"] == "kline"

@@ -275,8 +275,7 @@ class RateLimiter:
         """返回当前限流状态（用于监控/调试）。"""
         with self._backoff_lock:
             backoff_state = {
-                p: {"consecutive_429": c, "elapsed": time.time() - t}
-                for p, (t, c) in self._backoff_state.items()
+                p: {"consecutive_429": c, "elapsed": time.time() - t} for p, (t, c) in self._backoff_state.items()
             }
         with self._pace_lock:
             next_allowed = dict(self._next_allowed)
@@ -317,17 +316,13 @@ def _load_rate_limit_config() -> dict:
     if raw is not None and not isinstance(raw, dict):
         logger.warning("rate_limit 配置应为 dict，实际为 %s，已忽略", type(raw).__name__)
     return {
-        "default_max_concurrent": _coerce_int(
-            cfg.get("default_max_concurrent"), _DEFAULT_MAX_CONCURRENT
-        ),
+        "default_max_concurrent": _coerce_int(cfg.get("default_max_concurrent"), _DEFAULT_MAX_CONCURRENT),
         "backoff_base": _coerce_float(cfg.get("backoff_base"), _DEFAULT_BACKOFF_BASE),
         "backoff_cap": _coerce_float(cfg.get("backoff_cap"), _DEFAULT_BACKOFF_CAP),
         "backoff_window": _coerce_float(cfg.get("backoff_window"), _DEFAULT_BACKOFF_WINDOW),
         "min_interval": _coerce_float(cfg.get("min_interval"), _DEFAULT_MIN_INTERVAL),
         "provider_min_interval": (
-            cfg.get("provider_min_interval")
-            if isinstance(cfg.get("provider_min_interval"), dict)
-            else {}
+            cfg.get("provider_min_interval") if isinstance(cfg.get("provider_min_interval"), dict) else {}
         ),
     }
 

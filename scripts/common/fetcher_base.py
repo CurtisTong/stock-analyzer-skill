@@ -48,9 +48,7 @@ def _record_source_metric(fetcher: "BaseFetcher", started_at: float, outcome: st
         from common.metrics import get_collector
 
         latency_ms = max(0.0, (time.monotonic() - started_at) * 1000.0)
-        get_collector().record_fetch(
-            fetcher.provider, outcome == "ok", latency_ms, outcome=outcome
-        )
+        get_collector().record_fetch(fetcher.provider, outcome == "ok", latency_ms, outcome=outcome)
     except Exception as e:  # pragma: no cover - 观测失败不应影响业务
         logger.debug("记录数据源指标失败: %s", e)
 
@@ -466,9 +464,7 @@ class DataFetcherManager:
                 continue
             # 风控面冷却：东财系各端点共用 IP 风控，一个被封时同组一并跳过
             if is_cooling_down(fetcher.provider):
-                self._record_fallback(
-                    fetcher.provider, fetcher.name, "risk_group_cooldown", "风控面冷却中"
-                )
+                self._record_fallback(fetcher.provider, fetcher.name, "risk_group_cooldown", "风控面冷却中")
                 continue
             # v1.16.0 与 RateLimiter 编排——若 provider 当前在
             # 429 退避窗口内，直接跳过（避免对退避中的源发起新请求，
@@ -525,9 +521,7 @@ class DataFetcherManager:
                         finally:
                             limiter.release(fetcher.provider)
                         if not isinstance(result, _NotHandled):
-                            _record_source_metric(
-                                fetcher, started, "ok" if result is not None else "empty"
-                            )
+                            _record_source_metric(fetcher, started, "ok" if result is not None else "empty")
                         if result is not None and not isinstance(result, _NotHandled):
                             fetcher.on_success()
                             note_success(fetcher.provider)

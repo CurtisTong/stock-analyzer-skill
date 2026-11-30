@@ -127,9 +127,7 @@ def load_policy() -> dict[str, Any]:
 
         risk = raw.get("license_risk")
         if isinstance(risk, dict):
-            policy["license_risk"] = {
-                str(k): str(v).lower() for k, v in risk.items()
-            }
+            policy["license_risk"] = {str(k): str(v).lower() for k, v in risk.items()}
     except Exception as e:
         log_silent_fallback("source_scoring.load_policy", e)
         logger.debug("加载 source_scoring 配置失败，使用默认策略: %s", e)
@@ -193,9 +191,7 @@ def _score_availability(*, enabled: bool, cb_state: str, cooling: bool) -> tuple
     return 100.0, "熔断器正常（closed）"
 
 
-def _score_quality(
-    provider: str, sample: Mapping[str, Any], policy: Mapping[str, Any]
-) -> tuple[float, str]:
+def _score_quality(provider: str, sample: Mapping[str, Any], policy: Mapping[str, Any]) -> tuple[float, str]:
     total = int(sample.get("total", 0))
     empty = int((sample.get("outcomes") or {}).get("empty", 0))
     score = 100.0
@@ -253,9 +249,7 @@ def score_provider(
 
     reliability, r_detail = _score_reliability(sample, effective)
     performance, p_detail = _score_performance(sample, effective)
-    availability, a_detail = _score_availability(
-        enabled=enabled, cb_state=cb_state, cooling=cooling
-    )
+    availability, a_detail = _score_availability(enabled=enabled, cb_state=cb_state, cooling=cooling)
     quality, q_detail = _score_quality(provider, sample, effective)
     compliance, c_detail = _score_compliance(provider, effective)
 

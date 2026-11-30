@@ -94,12 +94,14 @@ class MetricsCollector:
                     "failure": self._counters.get(f"fetch.{source}.failure", 0),
                     "outcomes": outcomes,
                     "avg_ms": round(sum(values) / len(values), 1) if values else 0.0,
-                    "p95_ms": round(
-                        sorted(values)[min(len(values) - 1, max(0, int(round(len(values) * 0.95)) - 1))],
-                        1,
-                    )
-                    if values
-                    else 0.0,
+                    "p95_ms": (
+                        round(
+                            sorted(values)[min(len(values) - 1, max(0, int(round(len(values) * 0.95)) - 1))],
+                            1,
+                        )
+                        if values
+                        else 0.0
+                    ),
                 }
             return result
 

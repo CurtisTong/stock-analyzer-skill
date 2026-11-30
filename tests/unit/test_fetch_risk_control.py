@@ -51,9 +51,9 @@ def _isolate_rate_limiter():
 def clock(monkeypatch) -> FakeClock:
     """把两个模块的时钟都替换成可控假时钟（monotonic 为节流/冷却基准）。"""
     fake = FakeClock()
-    monkeypatch.setattr("common.rate_limiter.time", SimpleNamespace(
-        monotonic=fake.time, time=fake.time, sleep=fake.sleep
-    ))
+    monkeypatch.setattr(
+        "common.rate_limiter.time", SimpleNamespace(monotonic=fake.time, time=fake.time, sleep=fake.sleep)
+    )
     monkeypatch.setattr("common.risk_group.time", SimpleNamespace(monotonic=fake.time))
     return fake
 
@@ -366,9 +366,7 @@ class TestConfigContract:
         assert isinstance(rg.get_risk_group("tencent"), str)
 
     def test_rate_limit_keys_and_types(self):
-        cfg = __import__("config.loader", fromlist=["ConfigLoader"]).ConfigLoader.load(
-            "data_source.yaml"
-        )
+        cfg = __import__("config.loader", fromlist=["ConfigLoader"]).ConfigLoader.load("data_source.yaml")
         rate = cfg["rate_limit"]
         assert isinstance(rate["min_interval"], (int, float))
         assert isinstance(rate["provider_min_interval"], dict)

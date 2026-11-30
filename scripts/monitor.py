@@ -110,10 +110,7 @@ def format_risk_groups(risk: dict) -> str:
     if not cooling and not failures:
         lines.append("  所有风控面正常（无冷却、无连续失败）")
         return "\n".join(lines)
-    lines.append(
-        f"  冷却窗口 {risk.get('cooldown')}s · 网络失败阈值 "
-        f"{risk.get('network_failure_threshold')} 次"
-    )
+    lines.append(f"  冷却窗口 {risk.get('cooldown')}s · 网络失败阈值 " f"{risk.get('network_failure_threshold')} 次")
     for group, remaining in sorted(cooling.items()):
         lines.append(f"  ⏸ {group}: 冷却中，剩余 {remaining}s")
     for group, count in sorted(failures.items()):
