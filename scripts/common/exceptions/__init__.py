@@ -63,9 +63,13 @@ class DataNotReadyError(DataError):
         actual_date: str | None,
         source: str = "",
         attempts: int | None = None,
+        reason: str = "",
     ):
+        message = f"数据未就绪: {code} 末根 {actual_date or '无'}，期望 {require_date}"
+        if reason:
+            message += f"（{reason}）"
         super().__init__(
-            f"数据未就绪: {code} 末根 {actual_date or '无'}，期望 {require_date}",
+            message,
             {
                 "code": code,
                 "scale": scale,
@@ -73,6 +77,7 @@ class DataNotReadyError(DataError):
                 "actual_date": actual_date,
                 "source": source,
                 "attempts": attempts,
+                "reason": reason,
             },
         )
 

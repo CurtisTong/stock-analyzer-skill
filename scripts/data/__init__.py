@@ -454,8 +454,29 @@ def get_kline(
                 # 收盘后而缓存仍是**当日盘中**取回的（fetch_time < 15:00）→ 末根 bar
                 # 缺最后一段（含 14:57-15:00 集合竞价），不能当收盘 K 线返回，穿透重拉。
                 # 盘中/非交易日/已收线缓存不触发；同进程短时间防抖，避免反复重拉。
-                if _should_refetch_intraday_kline(cached, scale):
-                    if _claim_after_close_refetch(key):
+                intraday_stale = _should_refetch_intraday_kline(cached, scale)
+                if intraday_stale:
+                    claimed = _claim_after_close_refetch(key)
+                    if require_date is not None:
+                        # 2026-12-01 第六轮实测缺陷：防抖窗口内把盘中半根 bar 交给
+                        # require_date 调用方（末根日期==require_date 所以"日期命中"），
+                        # 但它是 14:30 取的半根 K 线，收盘价/量都不完整。
+                        # 显式要求"已收线末根"的调用方必须穿透，防抖不能挡。
+                        force_refetch_after_close = True
+                        if claimed:
+                            logger.warning(
+                                "收盘后缓存仍是当日盘中 K 线（fetch_time=%s），require_date 穿透重拉: %s scale=%s",
+                                _cache_fetch_time(cached),
+                                code,
+                                scale,
+                            )
+                        else:
+                            logger.debug(
+                                "require_date 调用穿透盘中缓存（忽略防抖，确保末根已收线）: %s scale=%s",
+                                code,
+                                scale,
+                            )
+                    elif claimed:
                         force_refetch_after_close = True
                         logger.warning(
                             "收盘后缓存仍是当日盘中 K 线（fetch_time=%s），穿透重拉: %s scale=%s",
@@ -480,6 +501,25 @@ def get_kline(
     records = _kline_manager.fetch(code, scale=scale, datalen=datalen)
     if not records or not isinstance(records, list):
         if force_refetch_after_close and cached_bars:
+            if require_date is not None:
+                # 显式要求已收线末根：重拉失败时不能把盘中缓存当收盘数据返回，
+                # 抛可重试错误让调用方（screener/backtest）走重试或剔除。
+                from common.exceptions import DataNotReadyError
+
+                logger.warning(
+                    "收盘后穿透重拉失败且缓存未收线，require_date 调用不可用: %s scale=%s require_date=%s",
+                    code,
+                    scale,
+                    require_date,
+                )
+                raise DataNotReadyError(
+                    code=code,
+                    scale=scale,
+                    require_date=require_date,
+                    actual_date=str(cached_bars[-1].day if cached_bars else ""),
+                    source="cached_intraday",
+                    reason="缓存为当日盘中半根且穿透重拉失败，末根未收线",
+                )
             # 穿透重拉失败（全源不可用）：回退缓存里的当日盘中 bar 并留 warning，
             # 比直接返回 []（伪装成"无数据"）更诚实；防抖避免反复重拉打爆源。
             logger.warning("收盘后穿透重拉失败，回退当日盘中 K 线缓存（数据未收线）: %s scale=%s", code, scale)
