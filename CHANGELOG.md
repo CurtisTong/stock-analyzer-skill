@@ -55,23 +55,14 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-01 第七轮审查整改：OOS 刷新脚本化 / not_ready 语义 / 覆盖率趋势基线）
-
 > 依据：`docs/code-review-2026-11-30.md` §18.5 遗留清单（第七轮）。全量 `pytest tests/` → **4297 passed / 20 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **OOS 刷新脚本化（1 项）**
-
 - **`scripts/dev/oos_refresh.py`**：把第五/六轮的手工双池重跑固化为可复核入口——复用 `after_close_require_date` 门禁（交易日 ≥15:00 才放行，否则 exit 2，`--force` 放行并记风险）；串行执行两池 `multi_stock_backtest -j --update-validation`（首池失败即停）；写后校验 `validated_at` 时间窗口/宇宙指纹/状态机一致性（读侧同一 `evaluate_multi_pool` 复核，`oos_verified` 必须两池明细支撑）；`--verify-last-bar N` 抽样校验末根=当日；`--reproduce` 第二轮**不写 JSON** + SHA256 证明未被改写，差异只告警；`--dry-run`/`-j`/报告落盘 `reports/`。新增 33 项离线单测；`docs/strategy-validation.md` 补"一键重跑（脚本化）"章节（建议 16:00 后串行执行）。
-
 **not_ready 语义分离（1 项）**
-
 - **stale（未刷新）vs invalid（长期停牌/无效）**（`business/screening_service.py`、`backtest/engine.py`）：按 `DataNotReadyError.details.actual_date` 与 120 个交易日阈值分类（≈6 个月，对齐交易所长期停牌口径；`actual_date` 空/非法 → invalid）。引擎披露新增 `not_ready_stale_count/codes`、`not_ready_invalid_count/codes`、`not_ready_stale_max_trading_days`，保留旧聚合字段；告警分段为"未刷新 N 只 / 无效或长期停牌 M 只"。screening 批量告警同步分段，取数三元组形状不变。新增 19 项测试。
-
 **覆盖率趋势门禁（1 项）**
-
 - **`scripts/dev/coverage_check.py` + `data/coverage_baseline.json` + CI step**：解析两档 `coverage-{full,core}.xml` 的 line-rate，对比基线（full 59.46% / core 71.29%，取 CI 既有实测，非本机 3.15），**下降超过 1.0pp 即红**（补绝对阈值 48/57 的盲区）；`--update` 回写并保留来源/日期；缺 XML 跳过并告警；`-j` 纯 JSON。ci.yml checks 在两档覆盖率之后新增趋势门禁。新增 26 项测试。
-
 **CLI 别名与文档（1 项）**
-
 - `backtest` 新增 `--oos-end-date`（与 `--eval-end-date` 同 dest/同校验），`skills/backtest/SKILL.md` 补"历史截止"用法，重生成 `commands.json`；新增 5 项 CLI 别名测试。
 
 ### Fixed（2026-12-01 第六轮审查整改：require_date 收盘穿透 / 信封与 eval_end_date / 收盘后 OOS 重跑）
@@ -227,6 +218,7 @@
 - **technical**: 新增 RSI 事件提醒 CLI 与命令目录
 - **technical**: RSI 评分门槛经 T+1 回测默认开启
 - **technical**: RSI 评分门槛分项消融与 IC 决策
+- **scripts**: 新增 OOS 双池刷新脚本（收盘后门禁/串行/写后校验/复跑）
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
@@ -274,6 +266,7 @@
 - 记录第四轮整改（因子缺失语义/收盘后 require_date/数字日期/npm 链路）
 - 记录第五轮整改（Quote 缺失消费端/require_date 收口/OOS 重算）
 - 记录第六轮整改（require_date 收盘穿透/信封与 eval_end_date/收盘后 OOS）
+- 记录第七轮整改（OOS 脚本化/not_ready 语义/覆盖率趋势基线）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -370,6 +363,8 @@
 - **data**: 收盘后两池 OOS 重跑，末根统一 2026-12-01 收盘 bar
 - **scripts**: ScreeningService 可选信封 + walk-forward eval_end_date 入口
 - **data**: require_date 强制穿透收盘后防抖，杜绝盘中半根当收盘 bar
+- **ci**: eval_end_date 别名 + 覆盖率趋势基线门禁
+- **scripts**: not_ready 区分 stale（未刷新）与 invalid（长期停牌/无效）
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
