@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
-from .types import Quote, KlineBar, FinanceRecord, FinanceMeta
+from .types import QUOTE_VALUATION_FIELDS, Quote, KlineBar, FinanceRecord, FinanceMeta
 from .config import get_config
 
 
@@ -731,6 +731,55 @@ def _log_quote_code_mismatch(requested_code: str, returned_code: str) -> None:
         logger.debug("行情 code 与请求不一致（以请求为准）: 请求=%s 返回=%s", requested, returned)
 
 
+def _is_missing_quote_value(raw: Any) -> bool:
+    """估值/换手字段是否"缺失"（P2-1 残余，§15.5-1 第四轮）。
+
+    与 ``_is_missing_amount`` 同口径：None / 空串 / "-" 视为缺失；显式 0
+    **不**算缺失——真实 0（如亏损股 PE=0 由上游显式给出）不能被改写成"未知"，
+    否则会掩盖数据源真实返回。最小源的 0 占位由 ``_quote_missing_fields``
+    按 is_minimal 规则另行判缺失。
+    """
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        return raw.strip() in ("", "-")
+    return False
+
+
+def _is_zero_placeholder(raw: Any) -> bool:
+    """是否 0 占位（None/""/"0"/0）；无法解析为数字时按缺失处理。"""
+    if raw is None or raw == "":
+        return True
+    try:
+        return float(str(raw).replace(",", "")) == 0.0
+    except (TypeError, ValueError):
+        return True
+
+
+def _quote_missing_fields(d: dict, is_minimal: bool) -> tuple[str, ...]:
+    """计算 Quote.missing_fields（§15.5-1 第四轮）。
+
+    规则（与 ``data_quality.neutralize_minimal_quotes`` 的信封层口径对齐）：
+      1. 键缺席 / None / 空串 / "-" → 缺失；
+      2. 最小源（is_minimal=True，如 THS K 线端点、新浪行情）的 0 是占位 →
+         缺失（不得当真实估值 0）；
+      3. 非最小源的显式 0 视为真实值（保持既有 ``test_non_minimal_quote_zero_valuation_preserved``
+         契约），不标缺失。
+    """
+    missing: list[str] = []
+    for name in QUOTE_VALUATION_FIELDS:
+        if name not in d:
+            missing.append(name)
+            continue
+        raw = d.get(name)
+        if _is_missing_quote_value(raw):
+            missing.append(name)
+            continue
+        if is_minimal and _is_zero_placeholder(raw):
+            missing.append(name)
+    return tuple(missing)
+
+
 def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
     """将 fetcher 返回的原始 dict 转为 Quote。
 
@@ -760,6 +809,10 @@ def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
     # P1-7：最小数据源标记必须透传，否则 THS 的 0 占位估值会被当真实值。
     # 最小源未显式给 is_realtime 时按非实时处理（K 线端点天然非实时）。
     is_minimal = bool(d.get("is_minimal", False))
+    # P2-1 残余（§15.5-1 第四轮）：Quote 对象内的估值/换手缺失语义。
+    # 注意必须在同一处只算一次，信封层（data_quality）的 neutralize 规则与此
+    # 保持一致，避免"对象内 0、信封层 None"两套口径。
+    missing_fields = _quote_missing_fields(d, is_minimal)
     return Quote(
         code=quote_code,
         name=repair_tencent_name(d.get("name", "")),
@@ -788,6 +841,7 @@ def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
         industry=_resolve_industry(d, quote_code),
         is_minimal=is_minimal,  # P1-7
         is_realtime=bool(d.get("is_realtime", not is_minimal)),  # P1-7
+        missing_fields=missing_fields,  # P2-1 残余：缺失语义（float 字段仍 0.0 占位）
     )
 
 

@@ -3,6 +3,15 @@
 from dataclasses import dataclass, asdict, field
 from typing import List, Optional
 
+# P2-1 残余（docs/code-review-2026-11-30.md §15.5-1，2026-12-01 第四轮）：
+# Quote 中"估值/换手"类字段。数据源不提供时属性仍保留 float 0.0 占位（最小侵入，
+# 兼容全仓既有的 `> 0` 比较），缺失语义由 ``Quote.missing_fields`` 显式承载：
+#   - 属性缺失（或最小源 0 占位）时字段名进入 ``missing_fields``；
+#   - ``to_dict()`` 对缺失字段输出 ``None``（与 ``KlineBar.amount_missing`` 同口径），
+#     报告/LLM/因子消费方不会再看到伪 0；
+#   - 直接读属性（``quote.pe``）的路径可用 ``quote.is_missing("pe")`` 判缺失。
+QUOTE_VALUATION_FIELDS: tuple[str, ...] = ("pe", "pb", "total_cap", "circulating_cap", "turnover")
+
 
 @dataclass
 class Quote:
@@ -38,12 +47,30 @@ class Quote:
     # 让 data_quality 判降级、下游不再把 0 当真实估值。
     is_minimal: bool = False
     is_realtime: bool = True  # 默认实时；THS 等 K 线端点源置 False
+    # P2-1 残余（§15.5-1，第四轮）：缺失字段名（见模块级 QUOTE_VALUATION_FIELDS）。
+    # 修复前：新浪最小源的 PE/PB/市值/换手率在信封层被置 None，但 Quote 对象内仍是
+    # 0.0，内部直接读 quote.pe / quote.total_cap 的路径继续把 0 当未知/最优。
+    # 这里按"最小侵入"保留 float 字段（改 Optional 会波及全仓 `> 0` 比较与
+    # 序列化契约），用本字段承载缺失语义；缺省空元组 = 无缺失，旧构造方不受影响。
+    # 消费方：`quote.is_missing("pe")` 或 `quote.to_dict()`（缺失字段→None）。
+    missing_fields: tuple[str, ...] = ()
 
     def has_basic_data(self) -> bool:
         return self.price > 0
 
+    def is_missing(self, field_name: str) -> bool:
+        """字段是否为"缺失/未知"（区别于真实值 0）。"""
+        return field_name in self.missing_fields
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        # 缺失语义透出到 dict/JSON：字段置 None + missing_fields 列表，
+        # 避免"0 占位"被报告、因子或 LLM 当成真实估值/流动性。
+        data["missing_fields"] = list(self.missing_fields)
+        for name in self.missing_fields:
+            if name in data:
+                data[name] = None
+        return data
 
 
 @dataclass

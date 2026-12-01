@@ -11,10 +11,11 @@ StockAnalysisService 类保留向后兼容，内部委托给模块函数。
 import logging
 from typing import Dict, Any
 
-from common import get_shared_executor
+from common import get_shared_executor, to_float
 from common.exceptions import ValidationError
 from common.validators import normalize_code, validate_code
 from data import get_quote, get_kline, get_finance
+from data.types import QUOTE_VALUATION_FIELDS
 from classifier import profile_stock
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -467,6 +468,76 @@ def _extract_finance_summary(fin: dict) -> dict:
     return summary
 
 
+def _is_missing_quote_field(raw) -> bool:
+    """行情字段是否为缺失值（None/空串/"-"）。"""
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        return raw.strip() in ("", "-")
+    return False
+
+
+def _quote_missing_valuation_fields(quote_dict: dict) -> list[str]:
+    """估值/PEG 依赖字段的缺失列表（P2-1 残余，§15.5-1 第四轮）。
+
+    数据来源是 ``Quote.to_dict()``：缺失字段已置 None 并带 ``missing_fields``
+    列表；这里二者取并集（兼容手工传入的原始 dict），保证"0 占位/字段缺席"
+    不会被当作有效 PE/PB/市值/换手率参与估值与 PEG 计算。
+    """
+    missing: set[str] = set()
+    declared = quote_dict.get("missing_fields")
+    if isinstance(declared, (list, tuple)):
+        missing.update(str(name) for name in declared)
+    for name in QUOTE_VALUATION_FIELDS:
+        if _is_missing_quote_field(quote_dict.get(name)):
+            missing.add(name)
+    return [name for name in QUOTE_VALUATION_FIELDS if name in missing]
+
+
+def _build_valuation_features(quote_dict: dict, fin: dict, industry: str) -> tuple[dict, list[str]]:
+    """构造 features["valuation"]，并在估值字段缺失时降级为中性/None。
+
+    修复前（P2-1 残余）：PE/PB/市值/换手率缺失时 Quote 内是 0.0，这里
+    ``to_float`` 后继续算 ``peg = pe / growth`` 与 ``pe_percentile(0)``，
+    输出看似精确的 ``pe=0/pb=0/peg=0``，把"未知"伪装成"极便宜"。
+    现在：PE 缺失 → **省略** pe/pe_percentile/peg 键（不写 0/None），估值评分由
+    ``valuation_score`` 按中性 50 处理（见 strategies/factors/valuation.py P1-5
+    的 None 语义）；PB 缺失 → 省略 pb 键（PB 子项自然跳过、不误加分）。
+    缺失字段列表放进 ``missing`` + ``degraded=True`` 供上层结构化输出。
+    """
+    from strategies.factors.score_utils import pe_percentile
+
+    missing = _quote_missing_valuation_fields(quote_dict)
+    pb_missing = "pb" in missing
+
+    if "pe" in missing:
+        # PE 缺失：**省略** pe/pe_percentile/peg 键（而不是写 0/None）。原因：
+        # 既有消费方 technical/signals.py 用 ``valuation.get("pe", 0)`` + ``pe > 0``
+        # 判估值信号，写 None 会 TypeError、写 0 又等于"把未知当极便宜"；
+        # 省略键让 .get 的默认 0 走"无估值信号"分支，等价中性。
+        # 结构化缺失由 missing/degraded 键承载（上游可序列化）。
+        valuation: dict = {"missing": missing, "degraded": True}
+        if not pb_missing:
+            valuation["pb"] = to_float(quote_dict.get("pb"))
+        return valuation, missing
+
+    pe = to_float(quote_dict.get("pe"))
+    # PEG：用净利同比增速（net_profit_yoy）。FinanceRecord 暂无 3 年 CAGR 字段，
+    # 故用单期 yoy 近似；net_profit_yoy 可能为 None（缺数据）——to_float 安全返回 0.0。
+    growth = to_float(fin.get("net_profit_yoy"))
+    peg = (pe / growth) if (pe > 0 and growth is not None and growth > 0) else 0
+    valuation = {
+        "pe": pe,
+        "pe_percentile": round(pe_percentile(pe, industry), 1),
+        "peg": round(peg, 2),
+    }
+    if not pb_missing:
+        valuation["pb"] = to_float(quote_dict.get("pb"))
+    if missing:  # 仅记录部分缺失（如只有换手率/市值），正常路径不新增键
+        valuation["missing"] = missing
+    return valuation, missing
+
+
 def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quote=None) -> dict:
     """计算综合评分（注入市场环境状态）。"""
     from technical import composite_score
@@ -522,27 +593,28 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
 
     # 估值数据注入（反追涨杀跌）
     if quote_dict:
-        from strategies.factors.score_utils import pe_percentile
         from strategies.factors.valuation import valuation_score
 
-        pe = to_float(quote_dict.get("pe"))
-        pb = to_float(quote_dict.get("pb"))
         industry = profile.get("industry", "默认")
-        pe_pct = pe_percentile(pe, industry)
-        # PEG：用净利同比增速（net_profit_yoy）。
-        # 注：FinanceRecord 暂无 3 年 CAGR 字段（多期绝对值未采集），
-        # 故用单期 yoy 近似；未来补全多期数据后再升级为 3 年 CAGR。
-        # net_profit_yoy 可能为 None（缺数据）—— to_float 会安全返回 0.0
-        growth = to_float(fin.get("net_profit_yoy"))
-        peg = (pe / growth) if (pe > 0 and growth is not None and growth > 0) else 0
-        features["valuation"] = {
-            "pe": pe,
-            "pb": pb,
-            "pe_percentile": round(pe_pct, 1),
-            "peg": round(peg, 2),
-        }
-        # 估值因子评分纳入综合评分（v2.3.0 修正：估值不再与技术面脱节）
+        # P2-1 残余（§15.5-1 第四轮）：缺失的 PE/PB/市值/换手率不得按 0 参与
+        # 估值/PEG 计算（0 会被读成"极度便宜"）；缺失时走中性/None 并显式标记。
+        valuation_features, valuation_missing = _build_valuation_features(quote_dict, fin, industry)
+        features["valuation"] = valuation_features
+        # 估值因子评分纳入综合评分（v2.3.0 修正：估值不再与技术面脱节）。
+        # valuation_score 对 pe=None/<=0 已返回中性 50（P1-5），此处直接复用。
         features["valuation_score"] = valuation_score(quote_dict, fin, industry)
+        if "pe" in valuation_missing:
+            labels = "、".join(valuation_missing)
+            result.setdefault("data_warnings", []).append(
+                f"⚠ 行情估值字段缺失（{labels}，常见于最小数据源/降级源），估值与 PEG 按中性处理"
+            )
+            # 最小数据源（新浪/THS 等）取不到估值 → 行情域判降级（与
+            # data_quality.neutralize_minimal_quotes 的第三轮口径一致）；
+            # 非最小源仅告警，不把整域判 degraded（有实时价仍可用）。
+            if quote_dict.get("is_minimal"):
+                degraded = result.setdefault("data_degraded", [])
+                if "行情" not in degraded:
+                    degraded.append("行情")
 
     # 检测市场环境：复用已获取的大盘行情，避免重复请求
     market_state = "震荡"

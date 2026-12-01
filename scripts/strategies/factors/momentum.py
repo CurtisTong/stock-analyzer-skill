@@ -3,10 +3,23 @@
 MACD 和 RSI 均为趋势确认指标，同向时降权以避免信息冗余。
 
 2026 更新：支持市场环境动态衰减——量化高活跃期降低动量权重。
+
+P2-1 残余（docs/code-review-2026-11-30.md §15.5-1，2026-12-01 第四轮）：
+Amihud 流动性分量接入显式缺失语义。第三轮起 ``technical.pipeline`` 在成交额
+缺失时**不写** ``amihud_illiq`` 并置 ``amihud_missing=True``；本因子不再把
+"缺失"经 ``features.get(..., 0)`` 与"流动性最好"混为一谈，而是缺失时显式中性
+（不惩罚也不奖励），并把缺失字段写回 ``features["momentum_missing"]`` 供上层
+结构化输出；真实低流动性仍按原阈值 ×0.8 惩罚，真实正常值行为不变。
 """
 
 from common import to_float, clamp
 from config.rsi import get_rsi_config
+
+# Amihud 非流动性惩罚阈值（经验值）：高于该值视为流动性偏低，动量分 ×0.8。
+_AMIHUD_ILLIQ_PENALTY_THRESHOLD = 1e-7
+
+# 缺失时写入 features 的结构化标记键（供 screener/报告层序列化，不改变分值）。
+_MOMENTUM_MISSING_KEY = "momentum_missing"
 
 # 市场环境对动量因子的衰减系数
 _MOMENTUM_DECAY_TABLE = {
@@ -103,12 +116,20 @@ def momentum_score(features: dict, quote: dict) -> float:
 
     # (#6) Amihud 非流动性惩罚：高动量低流动性股票打折
     # 避免推荐"画线股"（高动量但流动性枯竭，追高容易被困）
-    amihud_illiq = features.get("amihud_illiq", 0)
-    if amihud_illiq > 0:
-        # Amihud 指标越高 = 流动性越差
-        # 行业中上水平（> 中位数）时动量评分额外打折 ×0.8
-        # 简化判定：amihud > 1e-7 视为流动性偏低（经验阈值）
-        if amihud_illiq > 1e-7:
+    #
+    # P2-1 残余（§15.5-1 第四轮）缺失语义：
+    #   amihud_missing=True（pipeline 已判缺失）或键缺席（指标未计算/样本不足）
+    #   → 该分量**显式中性**：不乘法折扣、也不按"流动性最好"给任何奖励；
+    #   同时在 features 写回结构化标记，让上层输出可区分"缺失"与"真实 0"。
+    amihud_missing = bool(features.get("amihud_missing")) or "amihud_illiq" not in features
+    if amihud_missing or features.get("amihud_illiq") is None:
+        features[_MOMENTUM_MISSING_KEY] = ["amihud"]
+    else:
+        features.pop(_MOMENTUM_MISSING_KEY, None)
+        # Amihud 指标越高 = 流动性越差；仅真实值参与惩罚（0 是真实值=流动性最好，
+        # 也自然不触发 > 阈值的惩罚，保持修复前行为）。
+        amihud_illiq = to_float(features.get("amihud_illiq"))
+        if amihud_illiq > _AMIHUD_ILLIQ_PENALTY_THRESHOLD:
             final_score *= 0.8
 
     return clamp(final_score)
