@@ -182,6 +182,41 @@ print(get_validation("balanced"))
 git rm data/strategy_oos_validation.json && git commit -m "docs: 清除策略 OOS 覆盖，回落 in_sample"
 ```
 
+### 一键重跑（脚本化，2026-12-01 第七轮新增）
+
+手工命令（上节）容易踩三个坑：收盘后立即跑拿到上游修订中的半根 bar、两个池被并行任务抢缓存、写完 JSON 没人校验池级时间戳/指纹是否真刷新。`scripts/dev/oos_refresh.py` 把「门禁 → 串行两池 → 写后校验 → 末根抽样 → 复跑一致性」做成一条可复核命令（dev 工具，不进 `commands.json`）。
+
+**适用时段**：北京时间**交易日 ≥ 15:00，建议 16:00 后**（等上游收盘 bar 修订稳定；15:00–16:00 之间跑仍可能拿到修订前数据）。盘中/非交易日默认拒绝（exit 2）。暖缓存下默认两池约 1 分钟（default ~32s / large ~24s），冷缓存或取数失败会更久。
+
+```bash
+python3 scripts/dev/oos_refresh.py --dry-run    # 只打印门禁与将执行的命令（不跑子进程/不落盘）
+python3 scripts/dev/oos_refresh.py              # 正式：串行两池 + 写后校验 + 末根抽样
+python3 scripts/dev/oos_refresh.py -j           # stdout 纯 JSON 摘要（进度走 stderr）
+python3 scripts/dev/oos_refresh.py --reproduce  # 额外复跑 default 池对账（第二轮不写 JSON）
+python3 scripts/dev/oos_refresh.py --force      # 应急绕过门禁（摘要标注风险）
+```
+
+**门禁与校验语义**：
+
+- 门禁**单源复用** `business.screening_service.after_close_require_date(240)`（与 screener / backtest 引擎同一口径）：只有交易日且 ≥15:00 才放行；`--force` 放行但在摘要标注"可能受盘中半根 bar / 上游 bar 修订影响"。
+- 串行执行 `multi_stock_backtest.py --strategies ... --update-validation --pool-type <p> -j`；stdout 必须能 `json.loads`，任一池失败（exit code 非 0 / 非纯 JSON / 策略指标缺失）**立即停止**，不继续写第二个池。
+- 写后校验读 `data/strategy_oos_validation.json`：每个策略×池的 `validated_at` 必须落在本次运行窗口内（±`--window-epsilon-sec`，默认 300s）、`universe_fingerprint` 非空、`validation_status` 仅 `in_sample`/`oos_verified`，并用读侧同一状态机 `evaluate_multi_pool` 复核"`oos_verified` 必须由两池明细支撑"。违规 exit 1 并逐条列出。
+- 末根抽样 `--verify-last-bar N`（默认 5，0 关闭）：两池各抽 N 只代码，`get_kline(code, 240, 5, require_date=当日)` 校验末根 = 当日；不匹配默认只报告，`--strict` 才 exit 1。取不到池代码时跳过并在摘要说明。
+- 复跑一致性 `--reproduce`：对 `--reproduce-pool`（默认 default）再跑一次**不带 `--update-validation`** 的回测（不写 JSON，因而无需备份/恢复），对比每策略收益/胜率；差异超过 `--tolerance-pp`（默认 0.5pp）只警告。复跑前后对 JSON 做 SHA256 对比，若被意外改写则判失败。
+- 输出：默认 Markdown 摘要；`-j` 时 stdout 只有纯 JSON；报告始终落盘 `reports/oos_refresh_<timestamp>.json`（`reports/` gitignored）。`--report-dir` / `--timeout-sec` 可按需覆盖。
+
+**与手工命令的关系**：脚本内部就是上节两条手工命令的串行封装 + 校验层，走同一 `multi_stock_backtest.py` 入口、同一 `--update-validation` 写侧，产出的 JSON 结构与手工跑一致。手工命令仍可用于单池补跑/排查，但**正式升级/复盘请走脚本**，否则又会回到"两次复跑靠人肉对账、写后无人校验"的老路。
+
+**失败排查**：
+
+| 现象 | 常见原因 | 处理 |
+| --- | --- | --- |
+| exit 2 + "盘中/非交易日" | 未到 15:00 或非交易日 | 16:00 后再跑；应急可 `--force`（结果会标注风险） |
+| exit 1 + 池失败 | 上游取数失败 / K 线不足 / stdout 非纯 JSON | 看报告 `runs[].error`；先手工跑该池命令复现，必要时清缓存重试 |
+| exit 1 + 写后校验违规 | JSON 未刷新 / 指纹为空 / 旧池时间戳 | 确认上一轮写侧是否成功；重跑脚本，**不要手改 JSON 凑状态** |
+| 末根抽样不匹配 | 收盘 bar 未就绪 / 停牌票 | 16:00 后重试；停牌/退市票不匹配属正常，勿据此改状态 |
+| 复跑超容差 | 上游 bar 修订 / 缓存口径不一致 | 看报告 `diffs`；差异大说明数据未稳定，隔日重跑 |
+
 ## 关联文档
 
 - `scripts/strategies/registry.py:STRATEGY_VALIDATION` — 默认值（in_sample）
