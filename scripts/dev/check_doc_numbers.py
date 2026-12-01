@@ -34,13 +34,18 @@ pre-commit / CI 门禁，防止大范围漂移无人发现。
     python3 scripts/dev/check_doc_numbers.py --check    # 不一致时 exit 1（门禁）
     python3 scripts/dev/check_doc_numbers.py --fix      # 自动回写 drift 类实测值（见下）
 
-``--fix`` 的回写策略（review 2026-11-30 §14.5-5：把"手工维护历史实测值"变成自动回写）：
+``--fix`` 的回写策略（review 2026-11-30 §14.5-5 / §15.5-6：把"手工维护历史实测值"变成自动回写）：
   - **只回写 ``drift`` 类**：它们是"某次实测的历史记录"（positioning 的"实测 N 项"、
     README 的"全量 N passed / M skipped"、N 个测试文件），回写即刷新为当次实测，语义不变；
   - **``floor`` 不回写**：``3800+`` 是对外下限承诺，自动把它抬到当次实测会让承诺随测试数
     单调上升、随后任何回退都变红；下限只由 ``--check`` 判定（增长通过、跌破失败）；
   - **``exact`` 不回写**：fetcher 结构数 / docs 份数 / INDEX 链接数是清单类事实，变化必须
     人工确认口径后同步，脚本只报错。
+  - **带日期的 drift 声明同步刷新日期**：规则声明了 ``date_pattern`` 时（如
+    "实测 N 项，2026-11-30"、"全量 N passed / M skipped，2026-11-30"），``--fix`` 会把
+    声明数字**之后**同一行里的日期改写为本次实测日期（北京时间 ``YYYY-MM-DD``）。
+    无日期的 drift 声明不会凭空补日期；exact/floor 即使带日期也不动。
+    日期用固定 UTC+8（中国无夏令时），便于测试注入 ``today`` 做跨日模拟。
   - ``--fix`` 需要精确的 "passed / skipped" 口径，会额外跑一次全量 ``pytest tests/ -q``
     （只用于回写，不进 ``--check`` 门禁）；``--check`` 仍以 ``--collect-only`` 为快速代理。
 """
@@ -55,6 +60,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +68,12 @@ FETCHERS_DIR = REPO_ROOT / "scripts" / "fetchers"
 TESTS_DIR = REPO_ROOT / "tests"
 DOCS_DIR = REPO_ROOT / "docs"
 INDEX_FILE = DOCS_DIR / "INDEX.md"
+
+# 声明日期字段模板（北京时间 YYYY-MM-DD）。只在 --fix 回写时使用，--check 不校验日期，
+# 否则跨日 CI 会无故变红；日期字段由 --fix 随数字一起刷新。
+DATE_PATTERN = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# 北京时间固定 UTC+8（中国无夏令时），不依赖系统时区/tzdata。
+BEIJING_TZ = timezone(timedelta(hours=8))
 
 # ---- metric keys ----
 FETCHER_TOTAL = "fetcher_total"
@@ -109,6 +121,9 @@ class Rule:
     fix_metric: str | None = None
     # True = 该指标在 --check 阶段不采集（无实际值不算不一致），仅 --fix 回写
     check_optional: bool = False
+    # 日期字段模板（group 1 = YYYY-MM-DD）。声明了才在 --fix 时把声明数字之后的日期
+    # 同步为本次实测日期；无日期的 drift 声明（如 "N 个测试文件"）保持不动。
+    date_pattern: re.Pattern[str] | None = None
 
 
 def _r(pattern: str) -> re.Pattern[str]:
@@ -133,7 +148,15 @@ RULES: tuple[Rule, ...] = (
     # === 测试规模：floor 承诺 + drift 历史实测量 ===
     Rule("docs/positioning.md", TESTS_COLLECTED, _r(r"(\d+)\+\s*项自动化测试"), "floor"),
     # positioning 的 "实测 3869 项" 为带日期的 collect-only 历史实测（--fix 可刷新）
-    Rule("docs/positioning.md", TESTS_COLLECTED, _r(r"实测\s*(\d+)\s*项"), "drift", 0.10),
+    # 日期字段 "实测 N 项，YYYY-MM-DD" 由 --fix 同步为本次实测日期（§15.5-6）
+    Rule(
+        "docs/positioning.md",
+        TESTS_COLLECTED,
+        _r(r"实测\s*(\d+)\s*项"),
+        "drift",
+        0.10,
+        date_pattern=DATE_PATTERN,
+    ),
     # README 的 "全量 N passed" 以收集总数为上界做 ±10% 漂移判定（passed ≤ collected）；
     # 回写时用全量运行的精确 passed（fix_metric），避免把 collected 写成 passed。
     Rule(
@@ -143,6 +166,7 @@ RULES: tuple[Rule, ...] = (
         "drift",
         0.10,
         fix_metric=TESTS_PASSED,
+        date_pattern=DATE_PATTERN,
     ),
     # README 的 "M skipped"：skip 数受 --run-network / 环境依赖影响，只做宽松漂移校验；
     # 该指标只在 --fix（全量运行）采集，--check 门禁不因它变慢（check_optional）。
@@ -154,6 +178,7 @@ RULES: tuple[Rule, ...] = (
         0.50,
         fix_metric=TESTS_SKIPPED,
         check_optional=True,
+        date_pattern=DATE_PATTERN,
     ),
     # product-architecture 只校验 "测试 N+" 下限；其 "3365 passed" 是 2026-11-21
     # 审查时点的历史记录，不参与漂移门禁（避免与 collect-only 口径混用）
@@ -431,6 +456,16 @@ def evaluate(declarations: list[Declaration], actuals: dict[str, int | None]) ->
 AUTO_FIX_KINDS = ("drift",)
 
 
+def today_beijing() -> date:
+    """当前北京时间日期（UTC+8，中国无夏令时）。"""
+    return datetime.now(BEIJING_TZ).date()
+
+
+def format_date(day: date) -> str:
+    """把日期格式化为文档里的 ``YYYY-MM-DD``。"""
+    return day.isoformat()
+
+
 @dataclass(frozen=True)
 class FixChange:
     doc: str
@@ -438,6 +473,9 @@ class FixChange:
     metric: str
     old: int
     new: int
+    # 同一行若还有日期字段，一并记录（无日期则为 None）
+    date_old: str | None = None
+    date_new: str | None = None
 
 
 def _replace_group1(text: str, pattern: re.Pattern[str], value: int) -> tuple[str, list[tuple[int, int]]]:
@@ -468,17 +506,54 @@ def _replace_group1(text: str, pattern: re.Pattern[str], value: int) -> tuple[st
     return new_text, replacements
 
 
+def _replace_date_after_declaration(
+    text: str,
+    pattern: re.Pattern[str],
+    date_pattern: re.Pattern[str],
+    new_date: str,
+) -> tuple[str, list[tuple[int, str, str]]]:
+    """把声明数字**之后**同一行的日期替换为 ``new_date``。
+
+    只在 ``pattern`` 命中的行上操作，且日期必须位于最后一个数字声明之后——
+    避免误改同一行里声明之前的其它日期（如引用历史时点）。返回
+    (新文本, [(行号, 旧日期, 新日期)])；日期未变时不记录。
+    """
+    lines = text.splitlines()
+    replacements: list[tuple[int, str, str]] = []
+    for idx, line in enumerate(lines):
+        matches = list(pattern.finditer(line))
+        if not matches:
+            continue
+        date_match = date_pattern.search(line, matches[-1].end())
+        if date_match is None:
+            continue
+        old_date = date_match.group(1)
+        if old_date == new_date:
+            continue
+        start, end = date_match.span(1)
+        lines[idx] = f"{line[:start]}{new_date}{line[end:]}"
+        replacements.append((idx + 1, old_date, new_date))
+    new_text = "\n".join(lines)
+    if text.endswith("\n"):
+        new_text += "\n"
+    return new_text, replacements
+
+
 def apply_fixes(
     repo_root: Path = REPO_ROOT,
     actuals: dict[str, int | None] | None = None,
     rules: tuple[Rule, ...] = RULES,
+    today: date | None = None,
 ) -> tuple[list[FixChange], list[str], dict[str, int | None]]:
-    """按 RULES 把 drift 类声明回写为实测值。
+    """按 RULES 把 drift 类声明回写为实测值（带日期的声明同步刷新日期）。
 
     返回 (改写清单, 警告清单, 本次使用的实测值)。``actuals=None`` 时现场采集，
     并额外全量运行 pytest 以取得精确 passed/skipped（--fix 专用，不进 --check）。
+    ``today`` 用于注入实测日期（默认北京时间当天），便于测试跨日行为。
     """
     repo_root = Path(repo_root)
+    today = today if today is not None else today_beijing()
+    new_date = format_date(today)
     warnings: list[str] = []
     if actuals is None:
         actuals, errors = collect_actuals(repo_root, full_run=True)
@@ -503,7 +578,27 @@ def apply_fixes(
             originals[rule.doc] = path.read_text(encoding="utf-8")
             texts[rule.doc] = originals[rule.doc]
         new_text, replaced = _replace_group1(texts[rule.doc], rule.pattern, actual)
-        changes.extend(FixChange(rule.doc, line, metric, old, actual) for line, old in replaced)
+        date_replaced: list[tuple[int, str, str]] = []
+        if rule.date_pattern is not None:
+            new_text, date_replaced = _replace_date_after_declaration(
+                new_text, rule.pattern, rule.date_pattern, new_date
+            )
+        number_by_line = dict(replaced)
+        date_by_line = {line: (old, new) for line, old, new in date_replaced}
+        for line in sorted(set(number_by_line) | set(date_by_line)):
+            old = number_by_line.get(line, actual)
+            dates = date_by_line.get(line)
+            changes.append(
+                FixChange(
+                    rule.doc,
+                    line,
+                    metric,
+                    old,
+                    actual,
+                    date_old=dates[0] if dates else None,
+                    date_new=dates[1] if dates else None,
+                )
+            )
         texts[rule.doc] = new_text
 
     for doc, text in texts.items():
@@ -518,16 +613,22 @@ def fix(
     actuals: dict[str, int | None] | None = None,
     rules: tuple[Rule, ...] = RULES,
     check_after: bool = True,
+    today: date | None = None,
 ) -> int:
     """CLI ``--fix``：回写 drift 声明并（可选）复验；返回 0 表示无剩余不一致。"""
     repo_root = Path(repo_root)
-    changes, warnings, actuals = apply_fixes(repo_root, actuals=actuals, rules=rules)
+    changes, warnings, actuals = apply_fixes(repo_root, actuals=actuals, rules=rules, today=today)
 
     print("🔧 文档声明数字自动回写（--fix）")
-    print("   策略：仅 drift 类（历史实测值）回写；exact/floor 保持人工同步")
+    print("   策略：仅 drift 类（历史实测值）回写；exact/floor 保持人工同步；带日期声明同步刷新日期")
     for change in changes:
         label = METRIC_LABELS.get(change.metric, change.metric)
-        print(f"   ✏️  {change.doc}:{change.line}  {label}: {change.old} → {change.new}")
+        parts: list[str] = []
+        if change.old != change.new or change.date_old is None:
+            parts.append(f"{change.old} → {change.new}")
+        if change.date_old is not None:
+            parts.append(f"日期 {change.date_old} → {change.date_new}")
+        print(f"   ✏️  {change.doc}:{change.line}  {label}: {'，'.join(parts)}")
     for warning in warnings:
         print(f"   ⚠️  {warning}")
 

@@ -256,5 +256,55 @@ console.log(JSON.stringify({{ first, second, links }}));
         self.assertNotIn(".dsh", ignored, ".dsh/skills 必须随仓库追踪，DSH 克隆即用")
 
 
+class TestInstallPluginDegradation(unittest.TestCase):
+    """install-plugin.js 在无 claude CLI 时必须降级告警而非 crash（review 2026-11-30 §15.5-5）。
+
+    离线契约：只依赖 node（不需要 npm / 网络 / 真实 claude CLI）。PATH 里只放 node
+    的临时软链，模拟"只有 DSH、没装 Claude Code"的 npm 用户环境；脚本应生成
+    .dsh/skills、打印降级告警、跳过联网 init_pool，并以 exit 0 结束（不阻断 npm install）。
+    """
+
+    def test_install_plugin_degrades_without_claude_cli(self):
+        node = shutil.which("node")
+        if node is None:
+            raise unittest.SkipTest("未找到 node，无法校验 install-plugin.js 降级行为")
+        with tempfile.TemporaryDirectory(prefix="dsh-noclaude-") as tmp:
+            pkg_dir = Path(tmp) / "pkg"
+            skill_dir = pkg_dir / "skills" / "stock"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: stock\ndescription: fixture\n---\n", encoding="utf-8")
+            # 真实 postinstall 脚本 + 最小 skill fixture；隔离运行不碰仓库 .dsh/skills
+            shutil.copy(ROOT / "install-plugin.js", pkg_dir / "install-plugin.js")
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "node").symlink_to(node)
+            env = os.environ.copy()
+            env["PATH"] = str(bin_dir)  # 只有 node：没有 claude，也没有 npx
+
+            proc = subprocess.run(
+                [node, str(pkg_dir / "install-plugin.js")],
+                cwd=pkg_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+            output = f"{proc.stdout}\n{proc.stderr}"
+            self.assertEqual(proc.returncode, 0, f"无 claude 时必须降级为 0 退出，而非 crash:\n{output}")
+            self.assertIn("已生成 DSH 项目级技能入口", output, "DSH 入口生成不应依赖 claude CLI")
+            self.assertIn("⚠️", output, "claude 缺失必须给出降级告警")
+            self.assertIn("claude", output, "降级告警应指明缺失的 claude 命令")
+            self.assertNotIn("初始化股票池", output, "claude 失败后不应再触发联网 init_pool 长任务")
+
+            links = sorted(path.name for path in (pkg_dir / ".dsh" / "skills").iterdir())
+            self.assertEqual(links, ["stock"], "降级前已生成的 DSH 入口必须完整保留")
+            self.assertEqual(
+                os.readlink(pkg_dir / ".dsh" / "skills" / "stock"),
+                "../../skills/stock",
+                "降级场景下 DSH 入口仍须指向 skills/ 权威源",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

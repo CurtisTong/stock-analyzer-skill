@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+from datetime import date, timedelta
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -149,6 +150,7 @@ def _tmp_rule(
     tolerance: float = 0.50,
     fix_metric: str | None = None,
     check_optional: bool = False,
+    date_pattern: str | None = None,
 ) -> chk.Rule:
     return chk.Rule(
         doc=doc,
@@ -158,6 +160,7 @@ def _tmp_rule(
         tolerance=tolerance,
         fix_metric=fix_metric,
         check_optional=check_optional,
+        date_pattern=re.compile(date_pattern) if date_pattern else None,
     )
 
 
@@ -254,3 +257,174 @@ class TestFix:
         assert rc == 0
         assert "docs/x.md:1" in out
         assert "80 → 87" in out
+
+
+class TestFixDate:
+    """--fix 同步刷新带日期 drift 声明的日期字段（review 2026-11-30 §15.5-6）。"""
+
+    DATE = r"(\d{4}-\d{2}-\d{2})"
+
+    def _write(self, tmp_path: Path, rel: str, text: str) -> Path:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _dated_rule(self, kind: str = "drift", **kwargs) -> chk.Rule:
+        return _tmp_rule(
+            metric=chk.TESTS_COLLECTED,
+            pattern=r"实测\s*(\d+)\s*项",
+            kind=kind,
+            date_pattern=self.DATE,
+            **kwargs,
+        )
+
+    def test_every_dated_drift_declaration_has_date_pattern(self):
+        """真实仓库中带日期的 drift 声明必须声明 date_pattern，否则日期又会手工漂移。"""
+        for rule in chk.RULES:
+            if rule.kind != "drift":
+                continue
+            lines = (Path(__file__).resolve().parents[2] / rule.doc).read_text(encoding="utf-8").splitlines()
+            for lineno, _declared in chk.iter_declarations(rule.doc, rule.pattern, Path(__file__).resolve().parents[2]):
+                if chk.DATE_PATTERN.search(lines[lineno - 1]):
+                    assert rule.date_pattern is not None, f"{rule.doc}:{lineno} 带日期但规则未声明 date_pattern"
+
+    def test_rewrites_number_and_date(self, tmp_path):
+        path = self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        changes, warnings, _ = chk.apply_fixes(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=(self._dated_rule(),),
+            today=date(2026, 12, 1),
+        )
+        assert warnings == []
+        assert len(changes) == 1
+        assert (changes[0].old, changes[0].new) == (80, 87)
+        assert (changes[0].date_old, changes[0].date_new) == ("2026-11-30", "2026-12-01")
+        assert path.read_text(encoding="utf-8") == "实测 87 项，2026-12-01\n"
+
+    def test_date_only_change_when_number_unchanged(self, tmp_path):
+        """数字已是实测值、仅日期过期：跨日 --fix 也必须刷新日期。"""
+        path = self._write(tmp_path, "docs/x.md", "实测 87 项，2026-11-30\n")
+        changes, _, _ = chk.apply_fixes(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=(self._dated_rule(),),
+            today=date(2026, 12, 1),
+        )
+        assert len(changes) == 1
+        assert (changes[0].old, changes[0].new) == (87, 87)
+        assert (changes[0].date_old, changes[0].date_new) == ("2026-11-30", "2026-12-01")
+        assert path.read_text(encoding="utf-8") == "实测 87 项，2026-12-01\n"
+
+    def test_same_day_second_run_is_idempotent(self, tmp_path):
+        path = self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        rules = (self._dated_rule(),)
+        first, _, _ = chk.apply_fixes(tmp_path, actuals={chk.TESTS_COLLECTED: 87}, rules=rules, today=date(2026, 12, 1))
+        second, _, _ = chk.apply_fixes(
+            tmp_path, actuals={chk.TESTS_COLLECTED: 87}, rules=rules, today=date(2026, 12, 1)
+        )
+        assert len(first) == 1
+        assert second == []  # 同日第二次：数字与日期都无改动
+        assert path.read_text(encoding="utf-8") == "实测 87 项，2026-12-01\n"
+
+    def test_cross_day_simulation_rewrites_date(self, tmp_path):
+        """注入 now 模拟跨日：数字不变，第二次 --fix 只改日期。"""
+        path = self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        rules = (self._dated_rule(),)
+        first, _, _ = chk.apply_fixes(tmp_path, actuals={chk.TESTS_COLLECTED: 87}, rules=rules, today=date(2026, 12, 1))
+        second, _, _ = chk.apply_fixes(
+            tmp_path, actuals={chk.TESTS_COLLECTED: 87}, rules=rules, today=date(2026, 12, 2)
+        )
+        assert len(first) == 1
+        assert len(second) == 1
+        assert (second[0].old, second[0].new) == (87, 87)
+        assert (second[0].date_old, second[0].date_new) == ("2026-12-01", "2026-12-02")
+        assert path.read_text(encoding="utf-8") == "实测 87 项，2026-12-02\n"
+
+    def test_rule_without_date_pattern_leaves_date_untouched(self, tmp_path):
+        """无日期的 drift 声明（如 "N 个测试文件"）不凭空补日期、也不改同行旧日期。"""
+        path = self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        changes, _, _ = chk.apply_fixes(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=(_tmp_rule(metric=chk.TESTS_COLLECTED, pattern=r"实测\s*(\d+)\s*项"),),
+            today=date(2026, 12, 1),
+        )
+        assert len(changes) == 1
+        assert changes[0].date_old is None
+        assert path.read_text(encoding="utf-8") == "实测 87 项，2026-11-30\n"
+
+    def test_exact_and_floor_with_date_are_not_fixed(self, tmp_path):
+        path = self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        rules = (self._dated_rule(kind="exact"), self._dated_rule(kind="floor"))
+        changes, _, _ = chk.apply_fixes(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=rules,
+            today=date(2026, 12, 1),
+        )
+        assert changes == []
+        assert path.read_text(encoding="utf-8") == "实测 80 项，2026-11-30\n"
+
+    def test_date_before_declaration_is_not_rewritten(self, tmp_path):
+        """日期必须紧跟声明数字之后；声明之前的日期（引用历史时点）不动。"""
+        path = self._write(tmp_path, "docs/x.md", "2026-11-30 实测 80 项\n")
+        changes, _, _ = chk.apply_fixes(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=(self._dated_rule(),),
+            today=date(2026, 12, 1),
+        )
+        assert len(changes) == 1
+        assert changes[0].date_old is None
+        assert path.read_text(encoding="utf-8") == "2026-11-30 实测 87 项\n"
+
+    def test_readme_passed_skipped_pair_updates_date_once(self, tmp_path):
+        """同一行两条 drift 规则（passed / skipped）只报一次日期改动，且日期一致。"""
+        path = self._write(
+            tmp_path,
+            "README.md",
+            "- 全量 3857 passed / 16 skipped，2026-11-30\n",
+        )
+        rules = (
+            _tmp_rule(
+                doc="README.md",
+                metric=chk.TESTS_COLLECTED,
+                pattern=r"全量\s*(\d+)\s*passed",
+                fix_metric=chk.TESTS_PASSED,
+                date_pattern=self.DATE,
+            ),
+            _tmp_rule(
+                doc="README.md",
+                metric=chk.TESTS_SKIPPED,
+                pattern=r"(\d+)\s*skipped",
+                check_optional=True,
+                date_pattern=self.DATE,
+            ),
+        )
+        actuals = {chk.TESTS_COLLECTED: 4081, chk.TESTS_PASSED: 4054, chk.TESTS_SKIPPED: 19}
+        changes, _, _ = chk.apply_fixes(tmp_path, actuals=actuals, rules=rules, today=date(2026, 12, 1))
+        assert path.read_text(encoding="utf-8") == "- 全量 4054 passed / 19 skipped，2026-12-01\n"
+        date_changes = [change for change in changes if change.date_old is not None]
+        assert len(date_changes) == 1, "同一处日期不应重复报告"
+        assert (date_changes[0].date_old, date_changes[0].date_new) == ("2026-11-30", "2026-12-01")
+
+    def test_fix_cli_prints_date_change(self, tmp_path, capsys):
+        self._write(tmp_path, "docs/x.md", "实测 80 项，2026-11-30\n")
+        rc = chk.fix(
+            tmp_path,
+            actuals={chk.TESTS_COLLECTED: 87},
+            rules=(self._dated_rule(),),
+            check_after=False,
+            today=date(2026, 12, 1),
+        )
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert "80 → 87" in out
+        assert "日期 2026-11-30 → 2026-12-01" in out
+
+    def test_today_beijing_uses_utc_plus_8(self):
+        assert chk.BEIJING_TZ.utcoffset(None) == timedelta(hours=8)
+        rendered = chk.format_date(chk.today_beijing())
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", rendered)
