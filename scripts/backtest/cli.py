@@ -404,16 +404,45 @@ def _payload_has_result(payload: dict) -> bool:
     return False
 
 
+def _collect_kline_data_warnings(payload) -> list:
+    """收集引擎写入的收盘后 K 线未就绪告警（§15.5-2 / audit-data P2-7）。
+
+    引擎的 ``data_warnings`` 可能位于结果顶层，也可能随 ``round_details[0]``
+    （metrics.run_backtest 组装报告时只透传披露字段）嵌套；两处都查，返回空列表
+    表示本次没有未就绪剔除（盘中/非交易日/数据源已刷新）。
+    """
+    if not isinstance(payload, dict):
+        return []
+    warnings = payload.get("data_warnings")
+    if not warnings:
+        round_details = payload.get("round_details")
+        if isinstance(round_details, list) and round_details and isinstance(round_details[0], dict):
+            warnings = round_details[0].get("data_warnings")
+    return [str(item) for item in (warnings or []) if item]
+
+
+def _print_kline_data_warnings(payload) -> None:
+    """把收盘后 K 线未就绪告警打到 stderr（JSON 模式不污染 stdout 纯 JSON）。"""
+    for message in _collect_kline_data_warnings(payload):
+        print(f"⚠️ {message}", file=sys.stderr, flush=True)
+
+
 def _with_data_quality(payload):
     """P0-4b：回测结果加 data_quality（K 线域）。
 
     回测的输入只有 K 线：按输出形状判定是否拿到结果（见 _payload_has_result），
     拿不到才判 kline failed。列表型输出（多策略对比）保持裸数组，不在此包装。
+
+    §15.5-2：把引擎的收盘后"日 K 未刷新到收盘"告警提升到输出顶层
+    ``data_warnings``（原仅嵌在 round_details），JSON 消费方可直接看到剔除原因。
     """
     if not isinstance(payload, dict):
         return payload
     from common import data_quality as dq
 
+    warnings = _collect_kline_data_warnings(payload)
+    if warnings and not payload.get("data_warnings"):
+        payload = {**payload, "data_warnings": warnings}
     failed = not _payload_has_result(payload)
     return dq.envelope(
         payload,
@@ -770,6 +799,8 @@ def main():
             **cost_kwargs,
         )
         _attach_validation(report)
+        # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的（JSON 走 stderr）
+        _print_kline_data_warnings(report)
         if args.json:
             # 合规口径（§13.5/§14.5-2）：顶层自带 disclaimer，消费方无需自行补齐。
             print(json.dumps(attach_disclaimer(_with_data_quality(report)), ensure_ascii=False, indent=2))

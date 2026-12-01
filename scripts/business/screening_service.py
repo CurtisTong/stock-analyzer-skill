@@ -12,6 +12,10 @@
 """
 
 import logging
+import os
+import time
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from concurrent.futures import as_completed
 from typing import List, Dict, Any, Optional
 
 from common import (
@@ -22,7 +26,7 @@ from common import (
     normalize_quote_code,
     to_float,
 )
-from common.exceptions import ValidationError
+from common.exceptions import DataNotReadyError, ValidationError
 from common.validators import validate_code
 from data import get_quotes, get_kline, get_finance
 from data.helpers import (
@@ -84,6 +88,240 @@ def _pledge_threshold() -> float:
     return _limit("pledge_ratio_warning", 70)
 
 
+# ═══════════════════════════════════════════════════════════════
+# 收盘后跑批：要求日 K 末根为当日收盘 bar（require_date 接线）
+# ═══════════════════════════════════════════════════════════════
+#
+# 背景（docs/code-review-2026-11-30.md §15.5-2 / reports/audit-data.md P2-7）：
+# 日 K 缓存 TTL 1 小时。14:00 跑批写进缓存的当日**半根** bar，15:05 跑批仍命中
+# → 收盘价/最高低/成交量缺最后 60 分钟（含 14:57–15:00 集合竞价），却被当完整
+# 日 K 打分/回测。数据层 `data.get_kline` 已支持 ``require_date``（命中缓存但末根
+# 不符 → 穿透重拉；重拉仍不符 → 抛 ``DataNotReadyError`` 且**不写缓存**），但
+# 生产调用方为 0。本模块把该能力接到 screener 的批量/单票取数入口：
+#
+#   - 触发条件：北京时间当日为交易日且 >= 15:00（收盘后），且取**日 K**（scale=240）；
+#   - 盘中（<15:00）/ 非交易日 / 分钟级 K 线不传该参数，行为与修复前完全一致；
+#   - 未就绪：短退避重试 1 次后仍失败 → 剔除该票并计入 data_warnings
+#     （不得静默用旧 bar，也不得让整批崩溃）。
+_MARKET_CLOSE_MINUTE = 15 * 60  # 北京时间 15:00 收盘（与 data.is_trading_hours 同口径）
+_REQUIRE_DATE_RETRY_ATTEMPTS = 2  # 首次 + 重试 1 次
+_REQUIRE_DATE_RETRY_DELAY_ENV = "STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY"
+_REQUIRE_DATE_RETRY_DELAY_DEFAULT = 0.5
+_KLINE_BATCH_TIMEOUT_S = 60  # 与 data.helpers.prefetch_kline_all 的默认超时一致
+
+
+def after_close_require_date(scale: int = 240) -> str | None:
+    """收盘后跑批时要求日 K 末根为**当日**，返回当日日期（'YYYY-MM-DD'）。
+
+    判定口径（与 data 层收盘穿透同一时区/边界）：
+    - ``scale != 240``（分钟级/其它周期）→ None（半根语义只针对日 K）；
+    - 北京时间 < 15:00（盘中）→ None（保持旧行为，不要求当日 bar）；
+    - 非交易日（周末/节假日）→ None（今天没有可要求的收盘 bar）；
+    - 否则返回北京当日日期，供 ``get_kline(require_date=...)`` 使用。
+
+    Returns:
+        'YYYY-MM-DD' 或 None（None = 不传 require_date）
+    """
+    if scale != 240:
+        return None
+    from dev.clock import market_now
+
+    now = market_now()
+    if now.hour * 60 + now.minute < _MARKET_CLOSE_MINUTE:
+        return None
+    from data.config import is_trading_day
+
+    if not is_trading_day(now.date()):
+        return None
+    return now.date().isoformat()
+
+
+def _require_date_retry_delay() -> float:
+    """未就绪重试的短退避秒数（环境变量可配，测试置 0 避免等待）。"""
+    raw = os.environ.get(_REQUIRE_DATE_RETRY_DELAY_ENV)
+    if raw is None:
+        return _REQUIRE_DATE_RETRY_DELAY_DEFAULT
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return _REQUIRE_DATE_RETRY_DELAY_DEFAULT
+
+
+def _default_kline_getter():
+    """返回当前生效的 K 线取数函数。
+
+    函数内延迟从 ``data`` 动态取（而非模块顶层绑定），与 ``data.helpers``
+    旧实现一致——既有测试通过 monkeypatch ``data.get_kline`` 注入 fixture 的
+    行为不受影响；engine 等上层则显式传入自己可被 patch 的 re-export 点。
+    """
+    from data import get_kline as _data_get_kline
+
+    return _data_get_kline
+
+
+def _call_get_kline(getter, code: str, *, scale: int, datalen: int, require_date: str | None):
+    """调用 K 线取数函数；仅在需要时传 ``require_date`` 实参。
+
+    Args:
+        getter: K 线取数函数（生产为 ``data.get_kline``；测试注入 mock）。
+            显式传入而非直接引用模块全局，便于上层（engine）沿用自己可被
+            monkeypatch 的 ``get_kline`` re-export 点。
+
+    注入的取数器若只接受旧签名（``(code, scale, datalen)``），窄匹配
+    ``unexpected keyword argument 'require_date'`` 后退化为旧调用——避免把
+    "取数器未接线"误报成取数失败（生产 ``data.get_kline`` 已支持该参数）。
+    """
+    if require_date is None:
+        return getter(code, scale=scale, datalen=datalen)
+    try:
+        return getter(code, scale=scale, datalen=datalen, require_date=require_date)
+    except TypeError as exc:
+        if "require_date" not in str(exc):
+            raise
+        logger.debug("K线取数器不支持 require_date，按旧口径调用: %s", code)
+        return getter(code, scale=scale, datalen=datalen)
+
+
+def fetch_kline_after_close(
+    code: str,
+    *,
+    scale: int = 240,
+    datalen: int = 240,
+    require_date: str | None = None,
+    getter=None,
+) -> list:
+    """单票取 K 线：收盘后要求末根为当日收盘 bar，未就绪短退避重试 1 次。
+
+    Args:
+        code: 股票代码
+        scale: K 线周期（仅 240 触发 require_date）
+        datalen: 数据长度
+        require_date: 显式要求末根日期；None 时按 :func:`after_close_require_date` 判定
+        getter: 取数函数（默认动态取 ``data.get_kline``，兼容既有 monkeypatch）
+
+    Returns:
+        KlineBar 列表（与 ``get_kline`` 一致）
+
+    Raises:
+        DataNotReadyError: 重试后数据源仍未刷新到 require_date（调用方应剔除该票）
+    """
+    if getter is None:
+        getter = _default_kline_getter()
+    if require_date is None:
+        require_date = after_close_require_date(scale)
+    if require_date is None:
+        # 盘中/非交易日/非日K：与修复前完全一致（单次调用，不校验末根）
+        return _call_get_kline(getter, code, scale=scale, datalen=datalen, require_date=None)
+
+    last_exc: Optional[DataNotReadyError] = None
+    for attempt in range(1, _REQUIRE_DATE_RETRY_ATTEMPTS + 1):
+        try:
+            return _call_get_kline(getter, code, scale=scale, datalen=datalen, require_date=require_date)
+        except DataNotReadyError as exc:
+            last_exc = exc
+            if attempt >= _REQUIRE_DATE_RETRY_ATTEMPTS:
+                break
+            delay = _require_date_retry_delay()
+            logger.warning(
+                "收盘后日K未就绪（第 %d/%d 次，%ss 后重试）: %s",
+                attempt,
+                _REQUIRE_DATE_RETRY_ATTEMPTS,
+                delay,
+                exc,
+            )
+            if delay > 0:
+                time.sleep(delay)
+    assert last_exc is not None  # 循环只在捕获 DataNotReadyError 后 break
+    raise last_exc
+
+
+def prefetch_kline_after_close(
+    codes: List[str],
+    scale: int = 240,
+    datalen: int = 240,
+    timeout: int = _KLINE_BATCH_TIMEOUT_S,
+) -> tuple[Dict[str, list], List[str], List[str]]:
+    """批量预拉 K 线；收盘后对日 K 附加 require_date 并剔除未就绪标的。
+
+    Returns:
+        (kline_cache, data_warnings, not_ready_codes)
+        - ``kline_cache``: ``{normalized_code: bars}``。收盘后 ``DataNotReadyError``
+          的标的**不出现**在结果中（不得用旧/盘中 bar 顶替）；其它取数失败沿用
+          旧行为（仅记日志、不返回，数据缺失由下游按缺失口径处理）。
+        - ``data_warnings``: 人类可读告警（如 "K线未刷新到收盘数据: 3/50 只被剔除"）。
+          盘中/非交易日恒为 ``[]``（行为与 ``data.helpers.prefetch_kline_all`` 一致）。
+        - ``not_ready_codes``: 收盘后确认"数据源未刷新到收盘"的标的（供调用方
+          从当批结果中剔除；盘中/非交易日恒为 ``[]``）。
+    """
+    normalized: List[str] = []
+    for code in codes:
+        ncode = normalize_quote_code(code)
+        if ncode not in normalized:
+            normalized.append(ncode)
+    if not normalized:
+        return {}, [], []
+
+    require_date = after_close_require_date(scale)
+    if require_date is None:
+        # 盘中/非交易日：完全沿用旧批量取数语义（不校验末根、不产生 data_warnings）
+        from common import parallel_fetch_dict
+
+        getter = _default_kline_getter()
+        cache = parallel_fetch_dict(
+            normalized,
+            lambda c: _call_get_kline(getter, c, scale=scale, datalen=datalen, require_date=None),
+            label="screener:kline",
+        )
+        return cache, [], []
+
+    results: Dict[str, list] = {}
+    not_ready: Dict[str, str] = {}
+    failed: Dict[str, str] = {}
+    getter = _default_kline_getter()
+    ex = get_shared_executor()
+    futures = {
+        ex.submit(
+            fetch_kline_after_close,
+            ncode,
+            scale=scale,
+            datalen=datalen,
+            require_date=require_date,
+            getter=getter,
+        ): ncode
+        for ncode in normalized
+    }
+    pending = set(futures)
+    try:
+        for future in as_completed(futures, timeout=timeout):
+            pending.discard(future)
+            code = futures[future]
+            try:
+                results[code] = future.result()
+            except DataNotReadyError as exc:
+                not_ready[code] = str(exc)
+                logger.warning("K线未刷新到收盘数据，剔除: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - 单票失败不得拖垮整批
+                failed[code] = str(exc)
+                logger.warning("[screener:kline] %s 获取失败: %s", code, exc)
+    except FuturesTimeoutError:
+        for future in pending:
+            future.cancel()
+            failed[futures[future]] = "取数超时"
+        logger.warning("[screener:kline] 超时，未完成标的剔除 (%d/%d)", len(pending), len(normalized))
+
+    data_warnings: List[str] = []
+    if not_ready:
+        preview = ", ".join(sorted(not_ready)[:5])
+        suffix = " 等" if len(not_ready) > 5 else ""
+        data_warnings.append(
+            f"K线未刷新到收盘数据（要求末根 {require_date}）: "
+            f"{len(not_ready)}/{len(normalized)} 只被剔除（已重试 1 次；{preview}{suffix}）"
+        )
+    if failed:
+        data_warnings.append(f"K线取数失败: {len(failed)}/{len(normalized)} 只被剔除")
+    return results, data_warnings, sorted(not_ready)
+
+
 # _st_prefixes() 已删除，ST 检测统一使用 data.pool.is_st
 
 
@@ -136,9 +374,14 @@ def compute_features(code: str, bars=None) -> dict:
     from technical.pipeline import compute_indicators
 
     if bars is None:
-        from data import get_kline
-
-        bars = get_kline(code, scale=240, datalen=240)
+        # 2026-11-30 review §15.5-2：单票入口同样接线 require_date——收盘后跑批
+        # 不接受盘中半根日 K 当收盘数据。未就绪时按"技术指标缺失"处理（重试 1 次后
+        # 仍失败 → bars=[]，返回中性默认值），不抛异常打断调用方。
+        try:
+            bars = fetch_kline_after_close(code, scale=240, datalen=240, getter=_default_kline_getter())
+        except DataNotReadyError as exc:
+            logger.warning("单票日K未刷新到收盘数据，技术指标按缺失处理: %s", exc)
+            bars = []
 
     result = compute_indicators(bars, code=code)
 
@@ -156,6 +399,9 @@ class ScreeningService:
 
     def __init__(self):
         self.default_strategy = "balanced"
+        # 2026-11-30 review §15.5-2：最近一次批量取数的数据未就绪告警
+        # （收盘后日 K 未刷新而被剔除的标的），供调用方透出，不改变 screen() 返回形状。
+        self.last_data_warnings: List[str] = []
 
     def screen(
         self,
@@ -248,18 +494,18 @@ class ScreeningService:
         return parallel_fetch_dict(codes, fetch_one, label="finance")
 
     def _prefetch_kline(self, codes: List[str], scale: int = 240, datalen: int = 240) -> Dict[str, list]:
-        """预获取K线数据（并行）。"""
-        from common import parallel_fetch_dict
+        """预获取K线数据（并行）。
 
-        def fetch_one(code):
-            try:
-                bars = get_kline(code, scale=scale, datalen=datalen)
-                return bars
-            except Exception as e:
-                logger.warning("获取K线失败 %s: %s", code, e)
-                return []
-
-        return parallel_fetch_dict(codes, fetch_one, label="kline")
+        2026-11-30 review §15.5-2 / audit-data P2-7：收盘后（交易日 >=15:00）
+        对日 K 要求末根为当日收盘 bar；未刷新标的经重试 1 次后剔除，并记入
+        ``self.last_data_warnings``（不得把盘中半根当收盘数据静默喂给打分）。
+        盘中/非交易日行为与修复前完全一致。
+        """
+        kline_cache, warnings, _not_ready = prefetch_kline_after_close(codes, scale=scale, datalen=datalen)
+        self.last_data_warnings = list(warnings)
+        for message in warnings:
+            logger.warning("%s", message)
+        return kline_cache
 
     def _analyze_stock(self, ctx: AnalyzeContext) -> Optional[Dict[str, Any]]:
         """分析单只股票。
@@ -859,6 +1105,9 @@ __all__ = [
     "AnalyzeContext",
     "ResultRowContext",
     "DATA_DIR",
+    "after_close_require_date",
+    "fetch_kline_after_close",
+    "prefetch_kline_after_close",
     "compute_features",
     "compute_factor_parts",
     "compute_weighted_score",

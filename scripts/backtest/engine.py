@@ -29,6 +29,7 @@ from strategies.regime.classifier import classify_regime
 from strategies.regime.detector import compute_signals_from_bars
 from config.loader import safe_get
 from classifier import infer_industry
+from common.exceptions import DataNotReadyError
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
@@ -458,10 +459,37 @@ def simulate_strategy(ctx: SimContext):
 
     datalen = min_history + total_days + 10
 
+    # 2026-11-30 review §15.5-2 / audit-data P2-7：收盘后跑批要求日 K 末根为当日，
+    # 避免把盘中半根日 K 当收盘数据回测。只对"评估末端就是最新一日"生效：
+    # 常规回测（eval_end_date=None）收盘后传 require_date；walk-forward 历史窗口
+    # 末端早于当日 → 不传（历史回测行为不变）。判定/重试/剔除逻辑复用 screening
+    # 侧的公共 helper，避免两处漂移。
+    from business.screening_service import after_close_require_date, fetch_kline_after_close
+
+    after_close_date = after_close_require_date(240)
+    if after_close_date and ctx.eval_end_date and ctx.eval_end_date < after_close_date:
+        after_close_date = None
+    not_ready_codes: dict[str, str] = {}
+
     # 并行获取 K 线数据
     def _fetch_kline(code):
         ncode = normalize_quote_code(code)
-        return get_kline(ncode, scale=240, datalen=datalen)
+        if after_close_date is None:
+            # 盘中/非交易日/历史窗口：与修复前完全一致（单次取数，不校验末根）
+            return get_kline(ncode, scale=240, datalen=datalen)
+        try:
+            return fetch_kline_after_close(
+                ncode,
+                scale=240,
+                datalen=datalen,
+                require_date=after_close_date,
+                getter=get_kline,
+            )
+        except DataNotReadyError as exc:
+            # 数据源未刷新到收盘：剔除该票（不得静默用旧/盘中 bar），整批继续
+            not_ready_codes[ncode] = str(exc)
+            logger.warning("回测 K 线未刷新到收盘数据，剔除出股票池: %s", exc)
+            return []
 
     kline_data = {}
     # P2（幸存者偏差）：末根距今 30 天以上的股票被整体剔除，退市/长期停牌股
@@ -471,6 +499,14 @@ def simulate_strategy(ctx: SimContext):
     stale_cutoff = (datetime.now() - timedelta(days=stale_days)).strftime("%Y-%m-%d")
 
     raw_kline = parallel_fetch_dict(codes, _fetch_kline, label="backtest:kline")
+    data_warnings: list[str] = []
+    if not_ready_codes:
+        preview = ", ".join(sorted(not_ready_codes)[:5])
+        suffix = " 等" if len(not_ready_codes) > 5 else ""
+        data_warnings.append(
+            f"K线未刷新到收盘数据（要求末根 {after_close_date}）: "
+            f"{len(not_ready_codes)}/{len(codes)} 只被剔除（已重试 1 次；{preview}{suffix}）"
+        )
     for code, bars in raw_kline.items():
         if bars and len(bars) >= min_history and bars[-1].day >= stale_cutoff:
             kline_data[code] = bars
@@ -480,6 +516,13 @@ def simulate_strategy(ctx: SimContext):
         "requested_count": len(codes),
         "effective_count": len(kline_data),
         "excluded_count": len(codes) - len(kline_data),
+        # §15.5-2：收盘后日 K 未就绪（数据源未刷新到当日收盘）的剔除明细
+        "after_close_require_date": {
+            "enabled": after_close_date is not None,
+            "require_date": after_close_date,
+            "not_ready_count": len(not_ready_codes),
+            "not_ready_codes": sorted(not_ready_codes),
+        },
         "note": (
             f"末根 K 线距今 > {stale_days} 天或历史不足 {min_history} 根的代码被排除出股票池；"
             "退市/长期停牌股不在样本内，存在幸存者偏差，回测收益可能被高估"
@@ -487,9 +530,12 @@ def simulate_strategy(ctx: SimContext):
     }
 
     if not kline_data:
+        # 收盘后未就绪导致全池被剔除时，把可读原因并入 error（metrics 只透传 error 字符串）
+        reason = f"（{'；'.join(data_warnings)}）" if data_warnings else ""
         return {
-            "error": "无法获取足够的 K 线数据",
+            "error": f"无法获取足够的 K 线数据{reason}",
             "survivorship_bias_disclosure": survivorship_bias_disclosure,
+            "data_warnings": list(data_warnings),
         }
 
     # P1-4（2026-11-30 第二轮）：尾根日期不一致的股票池按公共末日对齐。
@@ -504,6 +550,7 @@ def simulate_strategy(ctx: SimContext):
         return {
             "error": "K 线尾根日期对齐后无有效股票（公共区间历史不足）",
             "survivorship_bias_disclosure": survivorship_bias_disclosure,
+            "data_warnings": list(data_warnings),
         }
 
     # ST 股识别（v1.25 复审修复）：ST 股涨跌停为 ±5%（主板），
@@ -594,7 +641,10 @@ def simulate_strategy(ctx: SimContext):
         bounds[code] = (start_idx, end_idx)
 
     if not bounds:
-        return {"error": "无法计算收益（各票历史长度不足或评估窗口为空）"}
+        return {
+            "error": "无法计算收益（各票历史长度不足或评估窗口为空）",
+            "data_warnings": list(data_warnings),
+        }
 
     # 池级决策日期：从所有票中最晚的"可评估起始日"开始，在池级交易日历上
     # 每 holding_days 取一天。停牌/涨跌停由内层按票跳过，不改变全局网格。
@@ -773,7 +823,7 @@ def simulate_strategy(ctx: SimContext):
             )
 
     if not all_selections:
-        return {"error": "无法计算收益"}
+        return {"error": "无法计算收益", "data_warnings": list(data_warnings)}
 
     from itertools import groupby
 
@@ -824,7 +874,7 @@ def simulate_strategy(ctx: SimContext):
         )
 
     if not portfolio_returns:
-        return {"error": "回测失败，无有效数据"}
+        return {"error": "回测失败，无有效数据", "data_warnings": list(data_warnings)}
 
     avg_return = sum(portfolio_returns) / len(portfolio_returns) * 100
 
@@ -855,6 +905,8 @@ def simulate_strategy(ctx: SimContext):
         # P1-4 第二轮：用"可评估股票数"（能产出至少一轮的票），对齐/历史不足被
         # 剔除的票不计入，避免 n_stocks 用请求数虚报验证门槛。
         "effective_universe_size": len(bounds),
+        # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的说明（盘中/历史窗口恒为空）
+        "data_warnings": list(data_warnings),
     }
 
 

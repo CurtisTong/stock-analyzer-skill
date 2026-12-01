@@ -93,7 +93,12 @@ def volume_price_features(closes, volumes):
     }
 
 
-def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False) -> None:
+def _emit_json_with_validation(
+    rows: list,
+    strategy: str,
+    envelope: bool = False,
+    data_warnings: list[str] | None = None,
+) -> None:
     """JSON 模式下打印选股结果，每行 row 透传策略验证状态。
 
     每行 row 附加 `_validation_status`（in_sample / oos_verified / unknown）
@@ -125,9 +130,7 @@ def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False
 
     # P0-4a：行情域按 rows 里 price 的缺失比例判 failed / degraded；
     # 默认仍输出裸数组（向后兼容），--json-envelope 才包 {data_quality, rows}。
-    from common import data_quality as dq
-
-    payload = _json_payload_for_rows(enriched, strategy)
+    payload = _json_payload_for_rows(enriched, strategy, data_warnings=data_warnings)
     if envelope:
         # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
         # `jq '.[]'` 向后兼容，不给数组强塞字段（数组无"顶层键"概念）。
@@ -136,11 +139,24 @@ def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False
         print(json.dumps(enriched, ensure_ascii=False, indent=2))
 
 
-def _json_payload_for_rows(rows: list, strategy: str) -> dict:
-    """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。"""
+def _json_payload_for_rows(rows: list, strategy: str, data_warnings: list[str] | None = None) -> dict:
+    """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。
+
+    ``data_warnings``（2026-11-30 review §15.5-2）：收盘后日 K 未刷新到收盘而被
+    剔除的标的说明；非空时进信封顶层，盘中/非交易日不出现该键（向后兼容）。
+    """
     from common import data_quality as dq
 
-    return dq.envelope_rows(rows, extra={"strategy": strategy})
+    extra: dict = {"strategy": strategy}
+    if data_warnings:
+        extra["data_warnings"] = list(data_warnings)
+    return dq.envelope_rows(rows, extra=extra)
+
+
+def _print_data_warnings(data_warnings: list[str] | None) -> None:
+    """把数据未就绪告警打到 stderr（JSON 模式不污染 stdout 的纯 JSON）。"""
+    for message in data_warnings or []:
+        print(f"⚠️ {message}", file=sys.stderr, flush=True)
 
 
 def _fmt_factor(row: dict, key: str) -> str:
@@ -680,6 +696,7 @@ def _run_main(args):
     wd = start_watchdog(deadline_sec)
     rows_partial: list = []
     halted = True  # 默认 halted=True, 成功路径覆盖为 False
+    data_warnings: list = []  # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的
 
     try:
         with wd:
@@ -687,6 +704,7 @@ def _run_main(args):
         # 任务在 deadline 内完成 → 正常路径
         halted = bool(result.get("halted", False))
         rows_partial = result.get("rows") or []
+        data_warnings = list(result.get("data_warnings") or [])
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
@@ -703,7 +721,12 @@ def _run_main(args):
             flush=True,
         )
         if args.json_output:
-            _emit_json_with_validation(rows_partial, args.strategy, envelope=getattr(args, "json_envelope", False))
+            _emit_json_with_validation(
+                rows_partial,
+                args.strategy,
+                envelope=getattr(args, "json_envelope", False),
+                data_warnings=data_warnings,
+            )
         sys.exit(2)
         return  # unreachable but for type-checker
 
@@ -713,6 +736,8 @@ def _run_main(args):
             return
 
     rows = rows_partial
+    # 数据未就绪告警：JSON 模式走 stderr（不污染纯 JSON），文本模式同样先提示
+    _print_data_warnings(data_warnings)
 
     # P1-21（2026-11-30 审查）：无数据/全部失败不得 rc0 假绿。
     # 空结果此前在 -j 下输出裸 `[]` + exit 0，调度/LLM 无法区分
@@ -726,12 +751,19 @@ def _run_main(args):
         )
 
     if args.json_output:
-        _emit_json_with_validation(rows, args.strategy, envelope=getattr(args, "json_envelope", False))
+        _emit_json_with_validation(
+            rows,
+            args.strategy,
+            envelope=getattr(args, "json_envelope", False),
+            data_warnings=data_warnings,
+        )
     else:
         from common import data_quality as dq
 
         # P0-4a：数据完整性首行固定在任何标题与结论之前（与 --json-envelope 同口径）
-        print(dq.render_header(_json_payload_for_rows(rows, args.strategy)["data_quality"]))
+        print(
+            dq.render_header(_json_payload_for_rows(rows, args.strategy, data_warnings=data_warnings)["data_quality"])
+        )
         title = None
         if args.full_market:
             title = f"全市场筛选（{args.sector}）" if args.sector else "全市场筛选"
