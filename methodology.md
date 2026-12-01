@@ -353,7 +353,7 @@ python3 scripts/screener.py --strategy defensive --exclude-loss --json
 | 样本量不足 | `evaluate_oos` 要求 n_stocks ≥ 30；自校准链 `MIN_POOL_SIZE = 30` | 小池回测无区分度，≤3 只的历史记录已废弃 |
 | 选择性披露 | CLAIM 与证据分离；当前 6 策略全部 `in_sample` | 只报赢的池/窗口是违规；负结果同样要披露 |
 
-> **现状披露**：ma_volume_momentum 的 71.4% 胜率 / +6.39% 平均收益为 5 只股票**样本内拟合**；其外样本双池为 -6.38%（large）/ -16.06%（default），胜率均 21.4%。任何"策略已验证"的说法都与仓库数据冲突。定位口径见 [docs/positioning.md](docs/positioning.md)。
+> **现状披露**：ma_volume_momentum 的 71.4% 胜率 / +6.39% 平均收益为 5 只股票**样本内拟合**；其外样本双池（2026-12-01 重跑）为 -11.48%（large，胜率 35.7%）/ -27.02%（default，胜率 23.1%）。任何"策略已验证"的说法都与仓库数据冲突。定位口径见 [docs/positioning.md](docs/positioning.md)。
 
 ## 七、数据获取与开发工具
 

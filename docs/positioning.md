@@ -55,7 +55,7 @@
 
 1. 39 个 fetcher 类 × 11 数据域的故障转移（其中 37 个在核心 A 股故障转移链上；口径见 `docs/product-architecture.md` §2.1）
 2. 五层分析 + 专家投票的**可复核输出**
-3. 3800+ 项自动化测试锁住的输出稳定性（`pytest --collect-only` 实测 4179 项，2026-12-01）
+3. 3800+ 项自动化测试锁住的输出稳定性（`pytest --collect-only` 实测 4214 项，2026-12-01）
 4. 核心命令零重依赖（stdlib + PyYAML）
 
 **非护城河**（不要拿它当卖点）：模型能力、专家人设数量、策略胜率数字。
@@ -66,10 +66,10 @@
 
 | 结论 | 证据 |
 | --- | --- |
-| 不能定位为"选股赚钱工具" | 6 个策略全部未通过外样本验证：balanced 双池 -6.67% / -18.32%（胜率 35.7% / 21.4%，2026-11-03）；ma_volume_momentum 双池 -6.38% / -16.06%（胜率 21.4% / 21.4%，2026-10-22）；其余 4 个无 OOS 记录、回落 registry 默认 `in_sample`。均为回测统计量，非收益承诺（`data/strategy_oos_validation.json`） |
+| 不能定位为"选股赚钱工具" | 6 个策略全部未通过外样本验证（2026-12-01 按新回测口径重跑）：balanced 双池 -8.32% / -17.69%（胜率 28.6% / 23.1%，n=54 / 224，2026-12-01）；ma_volume_momentum 双池 -11.48% / -27.02%（胜率 35.7% / 23.1%，n=54 / 224，2026-12-01）；其余 4 个无 OOS 记录、回落 registry 默认 `in_sample`。均为回测统计量，非收益承诺（`data/strategy_oos_validation.json`） |
 | 门槛不是零 | 运行依赖 Claude Code / ZCode + Python 3.11 + `install.sh` |
 | 真实使用频率在持仓与复盘 | 用户画像的三类核心需求均围绕"今天持仓怎么了"，见 `docs/persona.md` |
-| 差异化在工程而非模型 | 39 fetcher 故障转移（核心链 37）、254 个测试文件（`tests/` 下）、输出模板统一，见 `docs/product-architecture.md` |
+| 差异化在工程而非模型 | 39 fetcher 故障转移（核心链 37）、256 个测试文件（`tests/` 下）、输出模板统一，见 `docs/product-architecture.md` |
 
 ## 七、成功指标
 

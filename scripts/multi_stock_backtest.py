@@ -526,6 +526,11 @@ def main() -> None:
             pool_type=args.pool_type,
             universe_fingerprint=_universe_fingerprint(codes),
             require_all_pools=args.require_all_pools,
+            # P1-22（2026-12-01 第五轮）：`-j` 成功时 stdout 只能是 JSON。
+            # 此前写侧进度直接用 print() 打到 stdout，`-j --update-validation`
+            # 会在 JSON 后追加 "📝 更新 ..." 等文本，破坏 stdout JSON 契约
+            # （实测 `json.loads` 报 Extra data）。json_mode 下改走 stderr。
+            json_mode=json_mode,
         )
 
 
@@ -550,6 +555,7 @@ def _update_validation(
     pool_type: str = "default",
     universe_fingerprint: str = "",
     require_all_pools: bool = False,
+    json_mode: bool = False,
 ) -> None:
     """把本次回测结果写进 data/strategy_oos_validation.json。
 
@@ -567,6 +573,12 @@ def _update_validation(
     require_all_pools 参数仅保留 CLI 向后兼容（已无行为差异：多池联合判定
     为默认路径，无需显式开启）。
 
+    json_mode：CLI `-j` 模式（P1-22，2026-12-01 第五轮修复）。写侧进度此前
+    用 ``print()`` 直接打到 stdout，``-j --update-validation`` 会在 JSON 摘要后
+    追加 "📝 更新 ..." / "🧬 池指纹" 等人类可读文本，破坏"stdout 只能是 JSON"
+    契约（实测 ``json.loads`` 报 Extra data）。True 时进度改走 stderr；
+    False（默认）保持原行为，兼容直接调用本函数的测试/脚本。
+
     覆盖 registry 默认 STRATEGY_VALIDATION；JSON 被 git 跟踪，`git rm
     data/strategy_oos_validation.json` 提交后可回落默认 in_sample。
     """
@@ -578,7 +590,13 @@ def _update_validation(
         save_oos_result,
     )
 
-    print("\n📝 更新 data/strategy_oos_validation.json ...")
+    def _log(*parts, **kwargs):
+        """写侧进度：``-j`` 模式下必须走 stderr，保证 stdout 只有 JSON。"""
+        stream = sys.stderr if json_mode else sys.stdout
+        kwargs.setdefault("flush", True)
+        print(*parts, file=stream, **kwargs)
+
+    _log("\n📝 更新 data/strategy_oos_validation.json ...")
     for r in strategy_results:
         sname = r.get("strategy")
         if not sname or "error" in r:
@@ -602,7 +620,7 @@ def _update_validation(
         except (TypeError, ValueError, OverflowError):
             eff_n = n_codes
         if eff_n != n_codes:
-            print(
+            _log(
                 f"   🔍 {sname}: 真实入池 {eff_n} 只（请求 {n_codes} 只；" "差额为 K 线不足/末根陈旧股票，被引擎丢弃）"
             )
 
@@ -660,7 +678,7 @@ def _update_validation(
             pool_timestamps[pt] = p.get("validated_at") or ""
         missing_ts = [pt for pt, ts in pool_timestamps.items() if not ts]
         if missing_ts:
-            print(f"   ⏰ 池时间戳缺失: {', '.join(missing_ts)}（按过期处理，保持 in_sample）")
+            _log(f"   ⏰ 池时间戳缺失: {', '.join(missing_ts)}（按过期处理，保持 in_sample）")
         status, note = evaluate_multi_pool(pool_results, pool_fingerprints, pool_timestamps)
         # 指纹审计行（v1.31）：各池的真实宇宙指纹，供"双池是否同一宇宙"核对
         fp_parts = []
@@ -668,7 +686,7 @@ def _update_validation(
             if isinstance(p, dict):
                 fp = p.get("universe_fingerprint") or "?"
                 fp_parts.append(f"{pt}={fp}")
-        print(f"   🧬 池指纹: {' / '.join(fp_parts)}")
+        _log(f"   🧬 池指纹: {' / '.join(fp_parts)}")
         save_oos_result(
             strategy_name=sname,
             validation_status=status,
@@ -681,7 +699,7 @@ def _update_validation(
             extra={"sharpe_ratio": sharpe, "max_drawdown_pct": max_dd},
         )
         marker = "✅" if status == "oos_verified" else "⚠️ "
-        print(f"   {marker} {sname}: {status} ({win_rate:.1f}% / {eff_n} 只)")
+        _log(f"   {marker} {sname}: {status} ({win_rate:.1f}% / {eff_n} 只)")
 
 
 if __name__ == "__main__":

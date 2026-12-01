@@ -33,13 +33,12 @@ total_return_pct > 0      # 累计收益为正
 > 在 210 只 sector 池上全部为负（-31.7%~-44.5%）。选一个"对自己有利的池"
 > 即可刷出 oos_verified，单池验证无统计意义。
 >
-> 最新实测（`data/strategy_oos_validation.json`；balanced 验证于 2026-11-03，
-> ma_volume_momentum 验证于 2026-10-22）：
+> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01** 按当前回测口径重跑）：
 >
 > | 策略 | large 池 | default 池 | 状态 |
 > | --- | --- | --- | --- |
-> | balanced | -6.67% / 胜率 35.7% / 55 只 | -18.32% / 胜率 21.4% / 210 只 | in_sample |
-> | ma_volume_momentum | -6.38% / 胜率 21.4% / 50 只 | -16.06% / 胜率 21.4% / 55 只 | in_sample |
+> | balanced | -8.32% / 胜率 28.6% / 54 只 | -17.69% / 胜率 23.1% / 224 只 | in_sample |
+> | ma_volume_momentum | -11.48% / 胜率 35.7% / 54 只 | -27.02% / 胜率 23.1% / 224 只 | in_sample |
 >
 > 其余 4 个策略（quality_value / growth_momentum / defensive / turning_point）在 JSON 中
 > 无 OOS 记录，回落到 registry 默认 `in_sample`。
@@ -66,8 +65,8 @@ JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验
     "validation_status": "in_sample",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "pools": {
-        "default": {"win_rate_pct": 21.4, "n_stocks": 210, "total_return_pct": -18.32, "universe_fingerprint": "ba9aaf62"},
-        "large":   {"win_rate_pct": 35.7, "n_stocks": 55,  "total_return_pct": -6.67, "universe_fingerprint": "600558a3"}
+        "default": {"win_rate_pct": 23.1, "n_stocks": 224, "total_return_pct": -17.69, "universe_fingerprint": "83e73ccb"},
+        "large":   {"win_rate_pct": 28.6, "n_stocks": 54,  "total_return_pct": -8.32,  "universe_fingerprint": "600558a3"}
     }
 }}
 ```
@@ -77,7 +76,7 @@ JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验
 ```
 registry.STRATEGY_VALIDATION（git tracked）
     ↓ get_validation() 函数内合并
-data/strategy_oos_validation.json（git tracked，2026-10-22 起；此前文档误称 git ignored）
+data/strategy_oos_validation.json（git tracked；2026-12-01 按当前回测口径重跑，此前文档误称 git ignored）
 ```
 
 - 删 JSON 文件 → 所有策略回落到 `in_sample`（因文件被 git 跟踪，正确做法是 `git rm data/strategy_oos_validation.json`，提交后即回落）
@@ -173,7 +172,7 @@ from strategies import get_validation
 print(get_validation("balanced"))
 # {'validation_status': 'in_sample',
 #  'validation_note': '双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample',
-#  'win_rate_pct': 35.7, 'n_stocks': 55, 'validated_at': '2026-11-03T09:23:48', ...}
+#  'win_rate_pct': 28.6, 'n_stocks': 54, 'validated_at': '2026-12-01T11:36:58', ...}
 ```
 
 ### 回滚：清除 OOS 覆盖
