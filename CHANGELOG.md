@@ -55,20 +55,13 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-01 第六轮审查整改：require_date 收盘穿透 / 信封与 eval_end_date / 收盘后 OOS 重跑）
-
 > 依据：`docs/code-review-2026-11-30.md` §17.5 遗留清单（第六轮）。全量 `pytest tests/` → **4218 passed / 20 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **require_date 与收盘穿透（1 项，P0 级数据缺陷）**
-
 - **防抖窗口内盘中半根 bar 被当收盘 bar 返回**（`data/__init__.py`）：收盘后 120s 穿透防抖会因"缓存末根日期 == require_date"把 14:30 取的半根日 K 交给调用方（第六轮实测：收盘后首跑 OOS 的 ma_volume/default 失真 4.3pp，-29.56% vs 稳定 -25.22%）。修复：**显式 `require_date` 调用绕过防抖强制重拉**；重拉失败不再回退盘中缓存，抛可重试 `DataNotReadyError`（新增 `reason` 字段）由调用方重试/剔除；非 require_date 调用保持"防抖期沿用缓存"语义。新增 4 项回归。
-
 **API 入口（1 项）**
-
 - **`ScreeningService.screen(envelope=False)`**：默认仍返回裸 list（旧行为不变）；`envelope=True` 复用 `data_quality.envelope_rows` 返回 `{rows, data_quality, data_warnings}`，空结果/全失败按 CLI `no_data` 语义判 failed。
 - **`WalkForwardConfig.eval_end_date` + `--eval-end-date`**：历史截止场景下日期轴先截断到截止日再投票主末根、窗口前移锚定、按"截止日→今天"追加取数深度，轴/引擎均不传 `require_date`；非法日期/未配 walk-forward 均 exit 2。新增 17 项测试。
-
 **收盘后 OOS 重跑（1 项）**
-
 - **两池四组按 require_date 口径重跑**（15:46 收盘后，16:01 稳定值，两次独立复跑一致）：balanced default **-9.35% / 35.7% / 224**、large **-13.3% / 28.6% / 54**；ma_volume_momentum default **-25.22% / 28.6% / 224**、large **-19.29% / 35.7% / 54**，四池全部 `in_sample`（状态机判定，未手工改）。
 - 两池末根**全部统一为 2026-12-01 收盘 bar**（default 224/224、large 54/54 独立校验）；`after_close_require_date.enabled=true`、`require_date="2026-12-01"`；池级 `validated_at` + `universe_fingerprint` 齐全（`83e73ccb` / `600558a3`）。
 - 同步 `positioning.md` / `strategy-validation.md` / `methodology.md` 的收盘后新数字与日期；首跑（15:52）受上述防抖缺陷影响的瞬态值已被稳定重跑覆盖。
@@ -260,6 +253,7 @@
 - 记录第三轮整改（缺失语义/收盘穿透/尾根对齐/覆盖率制品）
 - 记录第四轮整改（因子缺失语义/收盘后 require_date/数字日期/npm 链路）
 - 记录第五轮整改（Quote 缺失消费端/require_date 收口/OOS 重算）
+- 记录第六轮整改（require_date 收盘穿透/信封与 eval_end_date/收盘后 OOS）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -353,6 +347,9 @@
 - **data**: 两池 OOS 按新口径重算并同步定位/验证证据
 - **backtest**: walk-forward 日期轴接 require_date + 引擎告警真实重试次数
 - **scripts**: Quote 缺失字段剩余消费端 + 市值缺失文案 + 重试预算
+- **data**: 收盘后两池 OOS 重跑，末根统一 2026-12-01 收盘 bar
+- **scripts**: ScreeningService 可选信封 + walk-forward eval_end_date 入口
+- **data**: require_date 强制穿透收盘后防抖，杜绝盘中半根当收盘 bar
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
