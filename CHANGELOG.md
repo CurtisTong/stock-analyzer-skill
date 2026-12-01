@@ -54,6 +54,24 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Fixed（2026-12-01 第四轮审查整改：因子缺失语义 / 收盘后 require_date / 数字日期 / npm 链路）
+
+> 依据：`docs/code-review-2026-11-30.md` §15.5 遗留清单（第四轮）。全量 `pytest tests/` → **4163 passed / 20 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
+
+**因子缺失语义（2 项）**
+
+- **momentum 接 `amihud_missing`**（`strategies/factors/momentum.py`）：Amihud 缺失/键缺席时该分量**显式中性**并写 `momentum_missing=["amihud"]`（不再与"流动性最好"混同）；仅真实值参与 `>1e-7` 惩罚，残留占位值在 missing 标记下不误罚。
+- **`Quote.missing_fields`**（`data/types.py`、`data/__init__.py`、`business/stock_analysis.py`）：缺失估值字段（PE/PB/总市值/流通市值/换手率）显式标记（保留 float 0.0 兼容，`to_dict()` 对缺失字段输出 None）；`_dict_to_quote` 单点判定（键缺席/None/空串/`-`/最小源 0 占位 = 缺失，非最小源显式 0 仍为真实值）；`stock_analysis` 估值/PEG 缺失时省略键、按中性 50 计算，并追加 `data_warnings` + `data_degraded`（最小源 → quote 域 degraded）。新增 22 项测试。
+
+**收盘后跑批 require_date（1 项）**
+
+- **`require_date` 接线**（`business/screening_service.py`、`business/screening_pipeline.py`、`screener.py`、`backtest/engine.py`、`backtest/cli.py`）：交易日 **≥15:00 + 日 K** 时，screener 批量（生产 pipeline 两阶段/单阶段）、单票与 backtest"最新一日"取数要求**当日收盘 bar**；盘中/非交易日/回测历史窗口不传（行为不变）。`DataNotReadyError` 重试 1 次（0.5s 可配）后仍失败 → 该票从当批剔除并计入 `data_warnings`/`survivorship_bias_disclosure.after_close_require_date`，不用旧/盘中 bar 顶替、不整批崩溃；CLI 告警走 stderr，`-j` stdout 保持纯 JSON。新增 21 项测试。
+
+**工程/验证（2 项）**
+
+- **`check_doc_numbers --fix` 自动维护日期**（`scripts/dev/check_doc_numbers.py`）：drift 类带日期声明在回写数字时同步刷新**北京时间当天**日期（幂等；`--check` 不校验日期，避免跨日 CI 误红；exact/floor 与"声明前日期"不动）。本轮刷新 collect 4179 / passed 4163 / skipped 20。
+- **npm 安装链路隔离验证**（`tests/contracts/test_dsh_skill_support.py`）：`npm pack` → `npm install --ignore-scripts` → 手动 postinstall 全链路：无 `claude` CLI 时降级为 warning、**exit 0**、12 个 `.dsh/skills` 链接生成、`scripts/dev/experts_cli.py` 可执行；tarball 409 文件（无 `.dsh/`、dev 恰好 2 个）。未发现需修缺陷，补离线契约测试防回归。
+
 ### Fixed（2026-12-01 第三轮审查整改：缺失语义 / 收盘穿透 / 尾根对齐 / 覆盖率制品）
 > 依据：`docs/code-review-2026-11-30.md` §14.5 遗留清单（第三轮）。全量 `pytest tests/` → **4109 passed / 19 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
 **data 缺失语义与收盘穿透（3 项）**

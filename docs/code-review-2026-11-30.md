@@ -530,3 +530,41 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 4. `screener` 默认裸数组是否改信封（破坏性，需产品决策）；`announcements/chip/chip_dist` "空结果=失败"口径确认。
 5. GitHub Actions 覆盖率制品真实上传验证（本机无 Actions）；npm 全局安装全链路验证。
 6. 定位数字的日期字段仍手工维护（`--fix` 不写日期）。
+
+---
+
+## 16. 第四轮修复记录（2026-12-01，对应 §15.5 遗留）
+
+### 16.1 因子/对象缺失语义
+
+- `momentum` 因子接 `amihud_missing`：缺失→显式中性并写 `momentum_missing` 标记；真实值才按 1e-7 阈值惩罚，残留占位值在 missing 标记下不误罚（实测中性 32.58 vs 真实低流动性 26.06）。
+- `Quote.missing_fields` + `is_missing()`：保留 float 0.0 兼容（全仓仍有大量 `quote.pe > 0` 直接比较，改 Optional 会 TypeError），`to_dict()` 对缺失估值字段输出 None；`_dict_to_quote` 单点判定（键缺席/None/空串/`-`/最小源 0 占位=缺失；非最小源显式 0=真实值）。
+- `stock_analysis` 估值/PEG 缺失时省略键、按中性 50，并输出 `data_warnings` + `data_degraded`。新增 22 项测试。
+- **遗留**：`screening_service._hard_filter` 对 `total_cap` 缺失仍经 `to_float→0` 走"市值过小"文案；`sector.py`/`hot_rank.py`/`sector_etf_strength.py` 等直接读 `Quote` 属性仍拿 0.0（可用 `is_missing()` 改造，属清单外）。
+
+### 16.2 收盘后跑批 require_date
+
+- 单源判定 `after_close_require_date(scale=240)`：北京时间交易日且 ≥15:00 且日 K → 返回当日；与数据层收盘穿透同口径（`dev.clock.market_now` + `is_trading_day`）。
+- 接线：screener 生产 pipeline（`screening_pipeline.py` 两阶段/单阶段）、`ScreeningService.compute_features` 单票、兼容 `_prefetch_kline`、backtest 池化取数（仅 `eval_end_date` 为空的最新一日）；历史回测窗口不传。
+- 失败处理：`DataNotReadyError` 重试 1 次（`STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY` 可配）→ 剔除该票 + `data_warnings`/`survivorship_bias_disclosure.after_close_require_date`（enabled/require_date/not_ready_count/not_ready_codes），不用旧 bar 顶替、不崩溃。
+- CLI：screener 告警 stderr + `--json-envelope` 顶层 `data_warnings`（空时形状不变）；backtest 告警从 `round_details` 提升到输出顶层，`-j` stdout 仍纯 JSON。新增 21 项时钟/重试/剔除/透传测试。
+- **遗留**：重试窗口（1 次/0.5s）对慢源可能偏短；`ScreeningService.screen()` 旧 API 仍返回裸 list（信封化需产品决策）；walk-forward 日期轴 `_pool_date_axis` 未接 `require_date`（窗口轴已按主末根截断，影响可忽略）。
+
+### 16.3 工程/验证
+
+- `check_doc_numbers --fix` 自动维护日期：仅在声明正则命中行、且日期位于最后声明数字之后改写为北京时间当天；exact/floor 与"声明前日期"不动；`--check` 不校验日期（避免跨日误红）。新增 11 项日期测试（模板识别/回写/幂等/跨日注入）。
+- npm 安装链路隔离验证：pack→install `--ignore-scripts`→手动 postinstall；无 `claude` 时 `⚠️` 告警 + exit 0 + 12 链接 + dev 入口可执行；tarball 409 文件（无 `.dsh/`、dev 恰好 2 个）。未发现缺陷，补离线契约测试（PATH 仅 node 场景断言降级）。
+
+### 16.4 最终验证（第四轮）
+
+- `pytest tests/` → **4163 passed / 20 skipped**（第三轮 4109 → +54）；12 项门禁 exit 0；三层 mypy（247+23+30）；black（587 文件）/ruff。
+- 期间出现 2 处网络型 flake（`chan insufficient-kline` 契约、`screening` 收尾用例），单跑均通过；全量复跑 0 failed。
+- 已 rebase 远端 `d4a886f`（CHANGELOG auto）后提交。
+
+### 16.5 仍未处理（建议第五轮）
+
+1. `strategies`/`sector`/`hot_rank` 等直接读 `Quote` 属性的路径改用 `is_missing()`；`screening_service._hard_filter` 的 total_cap 缺失去向文案。
+2. `data/strategy_oos_validation.json` 按新口径重跑（两池；联网长任务 + 产品决策）。
+3. `screener` 默认裸数组信封化 / 空结果口径（破坏性，需产品确认）。
+4. GitHub Actions 覆盖率制品真实上传、npm 全局安装 + 真实 claude CLI 分支验证。
+5. `walk-forward` 日期轴接管 `require_date`；数据源 15:00–15:30 未刷新时的重试预算调优。
