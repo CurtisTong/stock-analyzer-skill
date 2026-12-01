@@ -38,6 +38,19 @@ logger = logging.getLogger(__name__)
 
 HOT_RANK_DIR = Path(DATA_DIR) / "snapshots" / "hot_rank"
 
+# §16.5-1 第五轮：换手率缺失时的**中性代理值**。
+# Quote.turnover 缺失时属性仍是 0.0（兼容全仓），若直接代入
+# ``log1p(turnover)`` 会得 0 → 热门票 hot_score 被当成"零换手"直接归零/垫底。
+# 用 1.0 作中性代理（与多日榜既有 ``max(turnover, 1)`` 口径一致），并在输出里
+# 通过 missing_fields/turnover_missing 显式披露"该票换手率缺失"。
+_NEUTRAL_TURNOVER = 1.0
+
+
+def _quote_missing(q, field_name: str) -> bool:
+    """Quote 字段是否缺失（缺失 ≠ 真实 0；§16.5-1）。"""
+    checker = getattr(q, "is_missing", None)
+    return bool(checker(field_name)) if callable(checker) else False
+
 
 def _load_all_stocks() -> list:
     """加载全市场股票池（all_stocks.json），排除北交所。
@@ -56,20 +69,33 @@ def _load_all_stocks() -> list:
 
 
 def _filter_eligible(quotes: list) -> list:
-    """过滤 ST/停牌/无成交/北交所。"""
+    """过滤 ST/停牌/无成交/北交所。
+
+    §16.5-1：换手率**缺失**（``quote.is_missing("turnover")``，属性仍是 0.0 占位）
+    不等于"零换手无成交"——此时只要求成交额 > 0 即可入选（缺失换手率不参与
+    剔除判定）；真实换手率 0（非缺失）仍按无成交剔除。
+    """
     out = []
     for q in quotes:
         name = q.name or ""
         if "ST" in name or "退" in name:
             continue
-        if q.price <= 0 or q.amount <= 0 or q.turnover <= 0:
+        if q.price <= 0 or q.amount <= 0:
+            continue
+        if not _quote_missing(q, "turnover") and q.turnover <= 0:
             continue
         out.append(q)
     return out
 
 
-def _hot_score(amount: float, turnover: float) -> float:
-    """综合热度分 = amount × log(1 + turnover)。"""
+def _hot_score(amount: float, turnover: float | None, *, turnover_missing: bool = False) -> float:
+    """综合热度分 = amount × log(1 + turnover)。
+
+    §16.5-1：turnover 缺失时不得用 0（``log1p(0)=0`` → 热度直接归零/垫底），
+    改用中性代理 ``_NEUTRAL_TURNOVER``，让"未知换手"不影响成交额这个主信号的排序。
+    """
+    if turnover_missing or turnover is None:
+        turnover = _NEUTRAL_TURNOVER
     return amount * math.log1p(max(turnover, 0))
 
 
@@ -100,7 +126,9 @@ def rank_today(codes: list, top: int = 100) -> list:
     print(f"✅ 有效样本: {len(eligible)} 只（已过滤 ST/停牌/无成交）", flush=True)
 
     for q in eligible:
-        q.hot_score = _hot_score(q.amount, q.turnover)
+        # §16.5-1：换手率缺失 → 中性代理，不把 0 当"零换手"（JSON 里 turnover 由
+        # Quote.to_dict() 输出 None + missing_fields 披露缺失）。
+        q.hot_score = _hot_score(q.amount, q.turnover, turnover_missing=_quote_missing(q, "turnover"))
 
     eligible.sort(key=lambda q: q.hot_score, reverse=True)
     return eligible[:top]
@@ -166,8 +194,11 @@ def rank_recent_days(codes: list, days: int, top: int = 100) -> list:
         # P2-1：amount 缺失不得当 0（会让多日榜排序失效且看起来"全无成交"）。
         # 缺失时用 volume×均价估算并披露；两者都不可用 → hot_score=None 排末尾。
         recent_amount, amount_estimated = _recent_amount_from_bars(bars)
-        # 退而用：单日换手率作 turnover 代理（K线无 turnover 字段）
-        hot = recent_amount * math.log1p(max(q.turnover, 1)) if recent_amount is not None else None
+        # 退而用：单日换手率作 turnover 代理（K线无 turnover 字段）。
+        # §16.5-1：换手率缺失时显式用中性代理，不用 0（log1p(0)=0 会让热度归零）。
+        turnover_missing = _quote_missing(q, "turnover")
+        turnover_proxy = _NEUTRAL_TURNOVER if turnover_missing else max(q.turnover, 1)
+        hot = recent_amount * math.log1p(turnover_proxy) if recent_amount is not None else None
         rows.append(
             {
                 "code": q.code,
@@ -177,6 +208,8 @@ def rank_recent_days(codes: list, days: int, top: int = 100) -> list:
                 "amount_1d": q.amount,
                 "amount_recent": recent_amount,
                 "amount_recent_estimated": amount_estimated,
+                # §16.5-1：缺失换手率显式标记（展示层据此标注"换手未知"）。
+                "turnover_missing": turnover_missing,
                 "hot_score": hot,
             }
         )
@@ -251,8 +284,16 @@ def rank_historical(codes: list, date_str: str, top: int = 100) -> list:
         volume = float(bar.get("volume", 0) or 0)
         avg_price = (high + low) / 2 if (high and low) else (close or q.price)
         amount_est = volume * avg_price
-        # turnover = 成交额 / 流通市值
-        turnover = (amount_est / (q.circulating_cap * 1e8) * 100) if q.circulating_cap > 0 else 1
+        # turnover = 成交额 / 流通市值（历史日只能用当前流通市值近似）。
+        # §16.5-1：流通市值缺失时属性是 0.0 占位，原先静默落 1 会被当真实换手；
+        # 现在显式用中性代理并标注依据，不把缺失伪装成"零换手/小市值"。
+        cir_missing = _quote_missing(q, "circulating_cap")
+        if not cir_missing and q.circulating_cap > 0:
+            turnover = amount_est / (q.circulating_cap * 1e8) * 100
+            turnover_basis = "流通市值"
+        else:
+            turnover = _NEUTRAL_TURNOVER
+            turnover_basis = "中性代理(流通市值缺失)"
         rows.append(
             {
                 "code": q.code,
@@ -261,6 +302,7 @@ def rank_historical(codes: list, date_str: str, top: int = 100) -> list:
                 "change_pct": float(bar.get("pct_chg", 0) or 0),
                 "amount_1d": round(amount_est, 0),
                 "turnover_est": round(turnover, 2),
+                "turnover_est_basis": turnover_basis,
                 "hot_score": _hot_score(amount_est, turnover),
             }
         )
@@ -342,17 +384,38 @@ def merge_recent(n_days: int, min_appear: int = None) -> list:
     return rows
 
 
+def _display_row(r) -> dict:
+    """把待展示行统一成 dict；Quote 走 ``to_dict()`` 让缺失字段变 None。
+
+    §16.5-1：单日榜的行是 Quote 对象，直接 ``getattr(q, "turnover")`` 会读到 0.0
+    占位并把"未知换手"显示成 0.00；``to_dict()`` 已把 missing_fields 置 None。
+    动态挂在 Quote 上的 hot_score 不在 asdict 里，需显式补回。
+    """
+    if isinstance(r, dict):
+        return r
+    if hasattr(r, "to_dict"):
+        row = r.to_dict()
+        if hasattr(r, "hot_score"):
+            row["hot_score"] = r.hot_score
+        return row
+    return {}
+
+
 def _print_table(rows: list, cols: list, headers: list, top: int):
-    """打印简洁表格。"""
+    """打印简洁表格（缺失值显示 N/A，不显示伪 0）。"""
     print()
     print(f"📋 热度 Top {min(len(rows), top)}")
     print(" | ".join(f"{h:>10}" for h in headers))
     print("-" * (14 * len(headers)))
     for i, r in enumerate(rows[:top], 1):
+        row = _display_row(r)
         cells = []
         for c in cols:
-            v = r.get(c) if isinstance(r, dict) else getattr(r, c, "")
-            if isinstance(v, float):
+            v = row.get(c) if row else getattr(r, c, "")
+            if v is None:
+                # 缺失（换手率/成交额/热度分不可用）→ N/A，不得渲染成 0.00
+                cells.append(f"{'N/A':>10}")
+            elif isinstance(v, float):
                 if v >= 1e8:
                     cells.append(f"{v/1e8:>9.2f}亿")
                 elif v >= 1e4:

@@ -101,12 +101,28 @@ def _pledge_threshold() -> float:
 #
 #   - 触发条件：北京时间当日为交易日且 >= 15:00（收盘后），且取**日 K**（scale=240）；
 #   - 盘中（<15:00）/ 非交易日 / 分钟级 K 线不传该参数，行为与修复前完全一致；
-#   - 未就绪：短退避重试 1 次后仍失败 → 剔除该票并计入 data_warnings
-#     （不得静默用旧 bar，也不得让整批崩溃）。
+#   - 未就绪：有界退避重试（默认 2 次，环境变量可配）后仍失败 → 剔除该票并计入
+#     data_warnings（不得静默用旧 bar，也不得让整批崩溃）。
+#
+# 重试预算（§16.5-5 第五轮，2026-12-01）：15:00–15:30 数据源刷盘/缓存刷新存在
+# 分钟级延迟，第四轮的"重试 1 次 / 固定 0.5s"对慢源偏短。改为可配置：
+#   - ``STOCK_KLINE_REQUIRE_DATE_RETRIES``：首次失败后**再重试的次数**，默认 2
+#     （总尝试 {1 次首次 + 2 次重试} = 3 次）；
+#   - ``STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY``：首次退避秒数，默认 1.0，之后按 ×2
+#     指数退避（1s → 2s）。选指数而非线性：慢源刷新本质是"等上游缓存/刷盘窗口"，
+#     重试次数少时总等待仍可控，而越往后越可能已刷出，避免固定频率密集打源；
+#   - 总等待**硬上限** 10s（``_REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP``）：退避累计触及
+#     上限即停止重试并抛 ``DataNotReadyError``，保证整批耗时有界（默认参数总等待
+#     仅 3s，远低于上限）；重试次数也夹到 ≤20 次，防环境变量误配成无限重试；
+#   - 测试可注入 0 延迟（``...RETRY_DELAY=0``）避免真实 sleep。
 _MARKET_CLOSE_MINUTE = 15 * 60  # 北京时间 15:00 收盘（与 data.is_trading_hours 同口径）
-_REQUIRE_DATE_RETRY_ATTEMPTS = 2  # 首次 + 重试 1 次
+_REQUIRE_DATE_RETRIES_ENV = "STOCK_KLINE_REQUIRE_DATE_RETRIES"
+_REQUIRE_DATE_RETRIES_DEFAULT = 2  # 首次失败后再重试 2 次（总尝试 3 次）
+_REQUIRE_DATE_RETRIES_MAX = 20  # 环境变量上限：防误配成无限重试
 _REQUIRE_DATE_RETRY_DELAY_ENV = "STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY"
-_REQUIRE_DATE_RETRY_DELAY_DEFAULT = 0.5
+_REQUIRE_DATE_RETRY_DELAY_DEFAULT = 1.0
+_REQUIRE_DATE_RETRY_BACKOFF_FACTOR = 2.0
+_REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP = 10.0  # 退避累计硬上限（秒）
 _KLINE_BATCH_TIMEOUT_S = 60  # 与 data.helpers.prefetch_kline_all 的默认超时一致
 
 
@@ -136,8 +152,25 @@ def after_close_require_date(scale: int = 240) -> str | None:
     return now.date().isoformat()
 
 
+def _require_date_retry_attempts() -> int:
+    """未就绪重试的**总尝试次数**（首次 + 可配置重试次数，默认 3）。
+
+    ``STOCK_KLINE_REQUIRE_DATE_RETRIES`` 未设/非法 → 默认 2 次重试；负值按 0 处理，
+    超过 ``_REQUIRE_DATE_RETRIES_MAX`` 夹到上限（防环境变量误配无限重试）。
+    """
+    retries = _REQUIRE_DATE_RETRIES_DEFAULT
+    raw = os.environ.get(_REQUIRE_DATE_RETRIES_ENV)
+    if raw is not None:
+        try:
+            retries = int(raw)
+        except (TypeError, ValueError):
+            retries = _REQUIRE_DATE_RETRIES_DEFAULT
+    retries = max(0, min(retries, _REQUIRE_DATE_RETRIES_MAX))
+    return retries + 1
+
+
 def _require_date_retry_delay() -> float:
-    """未就绪重试的短退避秒数（环境变量可配，测试置 0 避免等待）。"""
+    """首次未就绪重试的退避秒数（环境变量可配，测试置 0 避免等待）。"""
     raw = os.environ.get(_REQUIRE_DATE_RETRY_DELAY_ENV)
     if raw is None:
         return _REQUIRE_DATE_RETRY_DELAY_DEFAULT
@@ -145,6 +178,24 @@ def _require_date_retry_delay() -> float:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
         return _REQUIRE_DATE_RETRY_DELAY_DEFAULT
+
+
+def _require_date_retry_wait(attempt: int, waited: float) -> float | None:
+    """第 ``attempt`` 次失败后应等待的秒数（×2 指数退避，受总等待上限约束）。
+
+    Args:
+        attempt: 已失败的尝试序号（从 1 开始）。
+        waited: 本票此前已累计等待秒数。
+
+    Returns:
+        应 sleep 的秒数；``None`` = 总等待预算已耗尽，应停止重试并抛出。
+        预算内但环境变量把基础退避配成 0 时返回 0.0（可继续重试、不 sleep）。
+    """
+    remaining = _REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP - waited
+    if remaining <= 0:
+        return None
+    delay = _require_date_retry_delay() * (_REQUIRE_DATE_RETRY_BACKOFF_FACTOR ** (attempt - 1))
+    return min(delay, remaining)
 
 
 def _default_kline_getter():
@@ -190,7 +241,12 @@ def fetch_kline_after_close(
     require_date: str | None = None,
     getter=None,
 ) -> list:
-    """单票取 K 线：收盘后要求末根为当日收盘 bar，未就绪短退避重试 1 次。
+    """单票取 K 线：收盘后要求末根为当日收盘 bar，未就绪时有界指数退避重试。
+
+    重试预算见模块顶部说明：``STOCK_KLINE_REQUIRE_DATE_RETRIES``（默认 2 次重试）
+    + ``STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY``（首次退避默认 1.0s，×2 递增），
+    退避累计上限 10s。抛出的 ``DataNotReadyError.details`` 会带上实际
+    ``attempts`` / ``retries``，供批量入口在 data_warnings 里如实披露重试次数。
 
     Args:
         code: 股票代码
@@ -213,26 +269,59 @@ def fetch_kline_after_close(
         # 盘中/非交易日/非日K：与修复前完全一致（单次调用，不校验末根）
         return _call_get_kline(getter, code, scale=scale, datalen=datalen, require_date=None)
 
+    attempts = _require_date_retry_attempts()
+    waited = 0.0
     last_exc: Optional[DataNotReadyError] = None
-    for attempt in range(1, _REQUIRE_DATE_RETRY_ATTEMPTS + 1):
+    last_attempt = 0
+    for attempt in range(1, attempts + 1):
+        last_attempt = attempt
         try:
             return _call_get_kline(getter, code, scale=scale, datalen=datalen, require_date=require_date)
         except DataNotReadyError as exc:
             last_exc = exc
-            if attempt >= _REQUIRE_DATE_RETRY_ATTEMPTS:
+            if attempt >= attempts:
                 break
-            delay = _require_date_retry_delay()
+            delay = _require_date_retry_wait(attempt, waited)
+            if delay is None:
+                # 总等待预算耗尽：停止重试（保持总耗时有界），立即按未就绪抛出。
+                logger.warning(
+                    "收盘后日K未就绪：退避累计已达 %.1fs 上限，停止重试（第 %d/%d 次）: %s",
+                    _REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP,
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                break
+            waited += delay
             logger.warning(
-                "收盘后日K未就绪（第 %d/%d 次，%ss 后重试）: %s",
+                "收盘后日K未就绪（第 %d/%d 次，%.1fs 后重试）: %s",
                 attempt,
-                _REQUIRE_DATE_RETRY_ATTEMPTS,
+                attempts,
                 delay,
                 exc,
             )
             if delay > 0:
                 time.sleep(delay)
     assert last_exc is not None  # 循环只在捕获 DataNotReadyError 后 break
+    # 实际重试次数回填到异常：批量剔除告警用真实值，而不是配置值（预算上限
+    # 可能提前终止重试；外部直接调用也能从 details 读到）。
+    last_exc.details["attempts"] = last_attempt
+    last_exc.details["retries"] = max(0, last_attempt - 1)
     raise last_exc
+
+
+def _require_date_retry_label(attempts_by_code: Dict[str, int]) -> str:
+    """剔除告警中的重试次数文案（以实际尝试次数为准，如实披露）。
+
+    优先用 ``DataNotReadyError.details["attempts"]`` 回填的真实尝试次数；异常由
+    外部手工构造（无 attempts）时回退到当前配置次数。不同票次数不一致时给区间。
+    """
+    actual = [max(0, n - 1) for n in attempts_by_code.values() if n]
+    if not actual:
+        return f"已重试 {_require_date_retry_attempts() - 1} 次"
+    if len(set(actual)) == 1:
+        return f"已重试 {actual[0]} 次"
+    return f"已重试 {min(actual)}–{max(actual)} 次"
 
 
 def prefetch_kline_after_close(
@@ -276,6 +365,7 @@ def prefetch_kline_after_close(
 
     results: Dict[str, list] = {}
     not_ready: Dict[str, str] = {}
+    not_ready_attempts: Dict[str, int] = {}
     failed: Dict[str, str] = {}
     getter = _default_kline_getter()
     ex = get_shared_executor()
@@ -299,6 +389,11 @@ def prefetch_kline_after_close(
                 results[code] = future.result()
             except DataNotReadyError as exc:
                 not_ready[code] = str(exc)
+                details = getattr(exc, "details", None) or {}
+                try:
+                    not_ready_attempts[code] = int(details.get("attempts") or 0)
+                except (TypeError, ValueError):
+                    not_ready_attempts[code] = 0
                 logger.warning("K线未刷新到收盘数据，剔除: %s", exc)
             except Exception as exc:  # noqa: BLE001 - 单票失败不得拖垮整批
                 failed[code] = str(exc)
@@ -313,9 +408,11 @@ def prefetch_kline_after_close(
     if not_ready:
         preview = ", ".join(sorted(not_ready)[:5])
         suffix = " 等" if len(not_ready) > 5 else ""
+        retry_label = _require_date_retry_label(not_ready_attempts)
         data_warnings.append(
             f"K线未刷新到收盘数据（要求末根 {require_date}）: "
-            f"{len(not_ready)}/{len(normalized)} 只被剔除（已重试 1 次；{preview}{suffix}）"
+            f"{len(not_ready)}/{len(normalized)} 只被剔除（{retry_label}，退避累计≤"
+            f"{_REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP:.0f}s；{preview}{suffix}）"
         )
     if failed:
         data_warnings.append(f"K线取数失败: {len(failed)}/{len(normalized)} 只被剔除")
@@ -375,7 +472,7 @@ def compute_features(code: str, bars=None) -> dict:
 
     if bars is None:
         # 2026-11-30 review §15.5-2：单票入口同样接线 require_date——收盘后跑批
-        # 不接受盘中半根日 K 当收盘数据。未就绪时按"技术指标缺失"处理（重试 1 次后
+        # 不接受盘中半根日 K 当收盘数据。未就绪时按"技术指标缺失"处理（有界重试后
         # 仍失败 → bars=[]，返回中性默认值），不抛异常打断调用方。
         try:
             bars = fetch_kline_after_close(code, scale=240, datalen=240, getter=_default_kline_getter())
@@ -497,7 +594,7 @@ class ScreeningService:
         """预获取K线数据（并行）。
 
         2026-11-30 review §15.5-2 / audit-data P2-7：收盘后（交易日 >=15:00）
-        对日 K 要求末根为当日收盘 bar；未刷新标的经重试 1 次后剔除，并记入
+        对日 K 要求末根为当日收盘 bar；未刷新标的经有界重试后剔除，并记入
         ``self.last_data_warnings``（不得把盘中半根当收盘数据静默喂给打分）。
         盘中/非交易日行为与修复前完全一致。
         """
@@ -607,6 +704,10 @@ class ScreeningService:
                 - exclude_loss (bool): 附加排除 EPS<=0（需显式设置）
                 - pledge_warning (bool): 质押率过高仅预警（默认 False）
 
+        市值语义（§16.5-1 第五轮）：``total_cap`` 缺失（None / ``missing_fields``
+        声明 / 最小源 0 占位）时**不按市值过滤**，只在 warnings 写
+        "市值缺失，跳过市值硬过滤"；不会把"未知"误报成"市值<X亿(过小)"。
+
         Returns:
             (reasons, warnings) 元组：reasons 非空表示硬拒绝，
             warnings 为软警告（不应导致拒绝）。分离避免 warning 误拒。
@@ -638,9 +739,24 @@ class ScreeningService:
             )
             pass  # 时效校验失败不阻断过滤
 
-        # 退市风险：市值过小（提高阈值，注册制后退市常态化）
+        # 市值缺失语义（§16.5-1 第五轮，2026-12-01）：``Quote.to_dict()`` 对缺失
+        # total_cap 输出 None + ``missing_fields``。修复前直接 ``to_float`` 得 0，
+        # 0 会命中"退市风险"与"最低市值"两条判定并打印"市值<..."文案，把"未知"
+        # 误报成"市值过小"。现在显式区分：缺失 = 未知，**不参与任何市值判定**。
+        total_cap_raw = quote.get("total_cap")
+        declared = quote.get("missing_fields")
+        declared_missing = declared if isinstance(declared, (list, tuple, set, frozenset, dict, str)) else ()
+        total_cap_missing = (
+            total_cap_raw is None
+            or (isinstance(total_cap_raw, str) and total_cap_raw.strip() in ("", "-"))
+            or "total_cap" in declared_missing
+            # 最小数据源（如 THS K 线端点）的 0 是占位而非真实市值
+            or (bool(quote.get("is_minimal")) and to_float(total_cap_raw) == 0)
+        )
+
+        # 退市风险：市值过小（提高阈值，注册制后退市常态化）；市值缺失不判定
         min_survival_cap = _min_survival_cap(bd)
-        if 0 < to_float(quote.get("total_cap")) < min_survival_cap:
+        if not total_cap_missing and 0 < to_float(total_cap_raw) < min_survival_cap:
             reasons.append(f"市值<{min_survival_cap}亿(退市风险)")
 
         # ST 检测 + 财务类退市风险预警
@@ -718,11 +834,16 @@ class ScreeningService:
             if bd != "主板":
                 label += f"({bd}阈值)"
             reasons.append(label)
-        if to_float(quote.get("total_cap")) < min_cap:
-            label = f"市值<{min_cap:.0f}亿"
-            if bd != "主板":
-                label += f"({bd}阈值)"
-            reasons.append(label)
+        if min_cap > 0:
+            if total_cap_missing:
+                # 未知 ≠ 过小：不做市值硬过滤，但在 warnings 如实披露被跳过的判定，
+                # 不得复用"市值<X亿"文案（否则"未知"被误报成"小市值"）。
+                warnings.append("市值缺失，跳过市值硬过滤")
+            elif to_float(total_cap_raw) < min_cap:
+                label = f"市值<{min_cap:.0f}亿"
+                if bd != "主板":
+                    label += f"({bd}阈值)"
+                reasons.append(label)
 
         # (#3) 涨跌停过滤：区分一字板（无量涨停）与换手板（有量涨停）
         # 一字板 T+1 无法买入 -> 硬过滤；换手板可参与 -> 软警告

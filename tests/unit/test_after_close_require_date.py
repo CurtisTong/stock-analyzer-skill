@@ -8,8 +8,9 @@
 1. 时钟边界：冻结北京 14:30（盘中）/ 15:05（收盘后）/ 周六 → require_date 有无；
    分钟级 K 线（scale != 240）不触发。
 2. screener 批量/单票入口：收盘后传当日 require_date；盘中/非交易日不传（实参层面断言）。
-3. DataNotReadyError：短退避重试 1 次；仍失败 → 剔除该票 + 可读 data_warnings，
-   不静默用旧 bar，也不让整批崩溃；重试后成功 → 保留该票。
+3. DataNotReadyError：有界指数退避重试（第五轮起默认重试 2 次/总尝试 3 次，
+   环境变量可配次数与退避、总等待 ≤10s）；仍失败 → 剔除该票 + 可读 data_warnings
+   （含真实重试次数），不静默用旧 bar，也不让整批崩溃；重试后成功 → 保留该票。
 4. 盘中路径完全不变：不传 require_date、不重试、不产生 data_warnings。
 5. screening_pipeline 把 data_warnings 透传到 run_screening 结果，并剔除未就绪标的。
 6. backtest 引擎：常规回测（评估末端=最新一日）收盘后传 require_date；walk-forward
@@ -201,8 +202,8 @@ class TestScreenerEntriesRequireDate:
 
 
 class TestDataNotReadyHandling:
-    def test_retry_once_then_succeeds(self, monkeypatch):
-        """首次未就绪 → 短退避重试 1 次，第二次成功 → 保留该票。"""
+    def test_retry_then_succeeds_within_budget(self, monkeypatch):
+        """首次未就绪 → 重试；第 2 次尝试成功即返回（不消耗剩余重试预算）。"""
         import business.screening_service as ss  # noqa: F401
         import data as _data
 
@@ -221,7 +222,7 @@ class TestDataNotReadyHandling:
 
         cache, warnings, not_ready = ss.prefetch_kline_after_close(["sh600519"])
 
-        assert attempts["sh600519"] == 2, "未就绪必须重试且只重试 1 次"
+        assert attempts["sh600519"] == 2, "未就绪必须重试，且成功即停止"
         assert "sh600519" in cache
         assert warnings == [] and not_ready == []
 
@@ -248,7 +249,9 @@ class TestDataNotReadyHandling:
         assert not_ready == ["sz000001"]
         assert len(warnings) == 1
         assert "1/2" in warnings[0] and TRADING_DAY in warnings[0], warnings
-        assert calls.count("sz000001") == 2, "每只票最多重试 1 次"
+        # 第五轮：默认重试 2 次（总尝试 3 次），告警文案必须如实披露重试次数
+        assert calls.count("sz000001") == 3, "默认重试 2 次（总尝试 3 次）"
+        assert "已重试 2 次" in warnings[0], warnings
 
     def test_service_prefetch_records_warnings(self, monkeypatch):
         """ScreeningService._prefetch_kline 汇总告警到 last_data_warnings。"""
@@ -278,6 +281,135 @@ class TestDataNotReadyHandling:
 
         assert features["ma10"] == 0
         assert features["volume_ratio"] == 1.0
+
+
+# ═══════════════════════════════════════════════════════════════
+# 3b. 第五轮：15:00–15:30 慢源重试预算（§16.5-5）
+#     可配置重试次数/退避、总等待有界、告警含真实重试次数、可注入 0 延迟
+# ═══════════════════════════════════════════════════════════════
+
+
+def _always_not_ready_getter(calls: list):
+    def _getter(code, **kwargs):
+        calls.append(code)
+        raise _not_ready(code)
+
+    return _getter
+
+
+class TestRequireDateRetryBudget:
+    def _freeze_after_close(self):
+        clock.freeze(datetime(2026, 12, 1, 15, 5))
+
+    def test_default_budget_is_two_retries(self, monkeypatch):
+        """默认：首次 + 2 次重试 = 3 次尝试；DataNotReadyError.details 回填真实次数。"""
+        import business.screening_service as ss
+
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "0")
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError) as excinfo:
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert len(calls) == 3, calls
+        assert excinfo.value.details["attempts"] == 3
+        assert excinfo.value.details["retries"] == 2
+
+    def test_retries_env_override(self, monkeypatch):
+        """STOCK_KLINE_REQUIRE_DATE_RETRIES 可配重试次数（4 次重试 → 5 次尝试）。"""
+        import business.screening_service as ss
+
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "0")
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRIES", "4")
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError) as excinfo:
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert len(calls) == 5, calls
+        assert excinfo.value.details["retries"] == 4
+
+    def test_retries_env_clamped(self, monkeypatch):
+        """重试次数夹到 20：环境变量误配成极大值也不会无限重试。"""
+        import business.screening_service as ss
+
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "0")
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRIES", "100000")
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError) as excinfo:
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert len(calls) == ss._REQUIRE_DATE_RETRIES_MAX + 1, calls
+        assert excinfo.value.details["retries"] == ss._REQUIRE_DATE_RETRIES_MAX
+
+    def test_backoff_is_exponential(self, monkeypatch):
+        """退避 ×2 递增：默认 base=1.0 → sleep 1.0s、2.0s（共 3s，低于 10s 上限）。"""
+        import business.screening_service as ss
+
+        sleeps: list = []
+        monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+        monkeypatch.delenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", raising=False)
+        monkeypatch.delenv("STOCK_KLINE_REQUIRE_DATE_RETRIES", raising=False)
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError):
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert sleeps == [pytest.approx(1.0), pytest.approx(2.0)], sleeps
+        assert sum(sleeps) <= ss._REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP
+
+    def test_zero_delay_never_sleeps(self, monkeypatch):
+        """测试可注入 0 延迟：不产生真实 sleep，但仍完成全部重试。"""
+        import business.screening_service as ss
+
+        sleeps: list = []
+        monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "0")
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError):
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert sleeps == [], "0 延迟不得调用 sleep"
+        assert len(calls) == 3
+
+    def test_total_wait_is_bounded(self, monkeypatch):
+        """总等待硬上限 10s：base=5s、重试 6 次 → 实际只 sleep 5+5s 后提前放弃。"""
+        import business.screening_service as ss
+
+        sleeps: list = []
+        monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "5")
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRIES", "6")
+        self._freeze_after_close()
+        calls: list = []
+        with pytest.raises(DataNotReadyError) as excinfo:
+            ss.fetch_kline_after_close("sh600519", getter=_always_not_ready_getter(calls))
+
+        assert sum(sleeps) <= ss._REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP, sleeps
+        assert sleeps == [pytest.approx(5.0), pytest.approx(5.0)], sleeps
+        assert len(calls) == 3, "预算耗尽后必须停止重试（不睡满配置的 6 次）"
+        assert excinfo.value.details["retries"] == 2
+
+    def test_warning_uses_actual_retries_after_cap(self, monkeypatch):
+        """剔除告警的重试次数取真实尝试次数：预算提前耗尽时不得虚报配置值。"""
+        import business.screening_service as ss
+        import data as _data
+
+        monkeypatch.setattr("time.sleep", lambda seconds: None)
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "5")
+        monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRIES", "6")
+        self._freeze_after_close()
+        monkeypatch.setattr(_data, "get_kline", _always_not_ready_getter([]))
+
+        _cache, warnings, not_ready = ss.prefetch_kline_after_close(["sh600519"])
+
+        assert not_ready == ["sh600519"]
+        assert len(warnings) == 1, warnings
+        assert "已重试 2 次" in warnings[0], warnings
+        assert "已重试 6 次" not in warnings[0], warnings
+        assert "10s" in warnings[0], warnings
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -458,7 +590,12 @@ class TestBacktestPoolRequireDate:
         assert pool_seen and all(item["require_date"] is None for item in pool_seen), "历史窗口不得要求当日 bar"
 
     def test_not_ready_excluded_with_warning(self, monkeypatch):
-        """未就绪票重试 1 次后剔除，其余票继续回测，并在结果披露可读原因。"""
+        """未就绪票重试后剔除，其余票继续回测，并在结果披露可读原因。
+
+        第五轮起默认重试 2 次（总尝试 3 次）；引擎复用 screening 侧的重试 helper，
+        因此这里按 3 次尝试断言。引擎自身告警文案（backtest/engine.py）仍写
+        "已重试 1 次" 属清单外文件，未在本轮改动（见最终遗留风险）。
+        """
         monkeypatch.setenv("STOCK_KLINE_REQUIRE_DATE_RETRY_DELAY", "0")
         clock.freeze(datetime(2026, 12, 1, 15, 5))
         kline = self._kline_map()
@@ -478,7 +615,7 @@ class TestBacktestPoolRequireDate:
         result = _run_engine([*kline, "sz000002"])
 
         assert "error" not in result, result.get("error")
-        assert attempts["sz000002"] == 2, "未就绪票必须且只重试 1 次"
+        assert attempts["sz000002"] == 3, "引擎复用 screening 重试预算：默认总尝试 3 次"
         assert result["effective_universe_size"] == len(kline)
         warnings = result["data_warnings"]
         assert len(warnings) == 1 and "1/4" in warnings[0] and TRADING_DAY in warnings[0], warnings

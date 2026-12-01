@@ -124,6 +124,19 @@ def _load_sector_etfs() -> list:
     return rows
 
 
+def _quote_value(q, field_name: str):
+    """读取 Quote 的估值/换手字段：缺失时返回 None（§16.5-1，不得把 0 占位当有效值）。
+
+    ``Quote`` 为兼容既有 ``> 0`` 比较保留 float 0.0 占位，缺失语义在
+    ``missing_fields``/``is_missing()``；展示层把 None 渲染成 "N/A"
+    （见 ``_print_table``），避免"未知换手率"被显示成 0.00、"未知市值"被当小市值。
+    """
+    checker = getattr(q, "is_missing", None)
+    if callable(checker) and checker(field_name):
+        return None
+    return getattr(q, field_name, None)
+
+
 def _fetch_etf_quotes(codes: list) -> dict:
     """批量拉取 ETF 实时行情，code → quote dict。
 
@@ -141,9 +154,11 @@ def _fetch_etf_quotes(codes: list) -> dict:
                 "name": q.name,
                 "price": q.price,
                 "change_pct": q.change_pct,
-                "turnover": q.turnover,
-                "total_cap": q.total_cap,
-                "pe": getattr(q, "pe", None),
+                # §16.5-1：缺失字段 → None（不再输出 0.0 占位），并披露缺失列表。
+                "turnover": _quote_value(q, "turnover"),
+                "total_cap": _quote_value(q, "total_cap"),
+                "pe": _quote_value(q, "pe"),
+                "missing_fields": list(getattr(q, "missing_fields", ())),
             }
     return out
 
@@ -161,9 +176,11 @@ def _fetch_one_quote(code: str) -> dict | None:
         "name": q.name,
         "price": q.price,
         "change_pct": q.change_pct,
-        "turnover": q.turnover,
-        "total_cap": q.total_cap,
-        "pe": getattr(q, "pe", None),
+        # §16.5-1：缺失字段 → None（不再输出 0.0 占位），并披露缺失列表。
+        "turnover": _quote_value(q, "turnover"),
+        "total_cap": _quote_value(q, "total_cap"),
+        "pe": _quote_value(q, "pe"),
+        "missing_fields": list(getattr(q, "missing_fields", ())),
     }
 
 

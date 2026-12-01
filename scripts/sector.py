@@ -114,6 +114,22 @@ def get_sector_stocks(sector_name: str, data: dict) -> list:
     return []
 
 
+def _quote_value(q, field_name: str):
+    """读取 Quote 的估值/换手字段：缺失时返回 None（不得把 0 占位当有效值）。
+
+    §16.5-1 第五轮：``Quote`` 为兼容全仓既有 ``> 0`` 比较仍保留 float 0.0 占位，
+    缺失语义由 ``Quote.missing_fields``/``is_missing()`` 承载。展示与 JSON 输出
+    必须走本函数，避免把"未知"误读成：
+      - 缺失 PE/PB → "极便宜"；
+      - 缺失换手率 → "零换手/无成交"；
+      - 缺失市值 → "小市值"。
+    表格层再把 None 渲染成 "-"（见 print_table）。
+    """
+    if q.is_missing(field_name):
+        return None
+    return getattr(q, field_name)
+
+
 def fetch_sector_quotes(codes: list) -> list:
     """批量并行获取板块内标的行情摘要。"""
     raw = parallel_map(get_quote, codes, timeout=30)
@@ -126,10 +142,13 @@ def fetch_sector_quotes(codes: list) -> list:
                     "name": q.name,
                     "price": q.price,
                     "change_pct": q.change_pct,
-                    "pe": q.pe,
-                    "pb": q.pb,
-                    "turnover": q.turnover,
-                    "total_cap": q.total_cap,
+                    # §16.5-1：缺失估值/换手字段输出 None（不再输出 0.0 占位）。
+                    "pe": _quote_value(q, "pe"),
+                    "pb": _quote_value(q, "pb"),
+                    "turnover": _quote_value(q, "turnover"),
+                    "total_cap": _quote_value(q, "total_cap"),
+                    # 结构化披露缺失字段，供下游/LLM 区分"未知"与真实 0。
+                    "missing_fields": list(q.missing_fields),
                 }
             )
     return results
@@ -171,7 +190,7 @@ def print_table(quotes: list, finance: dict):
     )
     print("-" * 85)
 
-    # None 表示"未披露"——格式化为 "-"
+    # None 表示"未披露/缺失"——格式化为 "-"（§16.5-1：缺失估值不得显示成 0.0）
     def _f(v, spec):
         return format(v, spec) if v is not None else "-"
 
@@ -181,8 +200,8 @@ def print_table(quotes: list, finance: dict):
         np_yoy = fin.get("net_profit_yoy")
         print(
             f"{q['code']:<10} {q['name']:<10} {q['price']:>8.2f} {q['change_pct']:>7.2f} "
-            f"{q['pe']:>7.1f} {q['pb']:>6.2f} {_f(roe, '>7.2f')} "
-            f"{_f(np_yoy, '>8.2f')} {q['turnover']:>6.2f}"
+            f"{_f(q['pe'], '>7.1f')} {_f(q['pb'], '>6.2f')} {_f(roe, '>7.2f')} "
+            f"{_f(np_yoy, '>8.2f')} {_f(q['turnover'], '>6.2f')}"
         )
 
 
