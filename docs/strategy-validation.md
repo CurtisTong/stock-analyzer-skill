@@ -33,12 +33,12 @@ total_return_pct > 0      # 累计收益为正
 > 在 210 只 sector 池上全部为负（-31.7%~-44.5%）。选一个"对自己有利的池"
 > 即可刷出 oos_verified，单池验证无统计意义。
 >
-> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01** 按当前回测口径重跑）：
+> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01 收盘后**按当前回测口径重跑，两池末根统一为 2026-12-01 收盘 bar，`require_date` 披露见引擎 `survivorship_bias_disclosure.after_close_require_date`）：
 >
 > | 策略 | large 池 | default 池 | 状态 |
 > | --- | --- | --- | --- |
-> | balanced | -8.32% / 胜率 28.6% / 54 只 | -17.69% / 胜率 23.1% / 224 只 | in_sample |
-> | ma_volume_momentum | -11.48% / 胜率 35.7% / 54 只 | -27.02% / 胜率 23.1% / 224 只 | in_sample |
+> | balanced | -13.3% / 胜率 28.6% / 54 只 | -9.35% / 胜率 35.7% / 224 只 | in_sample |
+> | ma_volume_momentum | -19.29% / 胜率 35.7% / 54 只 | -25.22% / 胜率 28.6% / 224 只 | in_sample |
 >
 > 其余 4 个策略（quality_value / growth_momentum / defensive / turning_point）在 JSON 中
 > 无 OOS 记录，回落到 registry 默认 `in_sample`。
@@ -65,8 +65,8 @@ JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验
     "validation_status": "in_sample",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "pools": {
-        "default": {"win_rate_pct": 23.1, "n_stocks": 224, "total_return_pct": -17.69, "universe_fingerprint": "83e73ccb"},
-        "large":   {"win_rate_pct": 28.6, "n_stocks": 54,  "total_return_pct": -8.32,  "universe_fingerprint": "600558a3"}
+        "default": {"win_rate_pct": 35.7, "n_stocks": 224, "total_return_pct": -9.35, "universe_fingerprint": "83e73ccb"},
+        "large":   {"win_rate_pct": 28.6, "n_stocks": 54,  "total_return_pct": -13.3, "universe_fingerprint": "600558a3"}
     }
 }}
 ```
@@ -172,7 +172,7 @@ from strategies import get_validation
 print(get_validation("balanced"))
 # {'validation_status': 'in_sample',
 #  'validation_note': '双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample',
-#  'win_rate_pct': 28.6, 'n_stocks': 54, 'validated_at': '2026-12-01T11:36:58', ...}
+#  'win_rate_pct': 28.6, 'n_stocks': 54, 'validated_at': '2026-12-01T16:01:24', ...}
 ```
 
 ### 回滚：清除 OOS 覆盖
@@ -192,6 +192,7 @@ git rm data/strategy_oos_validation.json && git commit -m "docs: 清除策略 OO
 
 ## 历史
 
+- 2026-12-01：收盘后（16:01）按 `require_date` 口径重跑双池，两池末根统一为 2026-12-01 收盘 bar（`after_close_require_date.enabled=true`），更新 OOS 数字、池级 `validated_at` 与宇宙指纹；首跑（15:52）受收盘后盘中缓存复用缺陷影响（`require_date` 调用方在防抖窗口内拿到半根 bar，该缺陷已由并行工作流修复并加回归测试），已用可复现的 16:01 结果覆盖
 - 2026-11-22：按仓库实测校正 OOS 数字（balanced / ma_volume_momentum 双池全负，均保持 `in_sample`），补齐宇宙指纹校验、`git rm` 回滚路径与"16 份人设 ≠ 16 人圆桌"口径
 - 2026-08-26：双池联合判定 + 自校准最小池，依据 `docs/archive/reviews/backtest-philosophy-review-2026-08-26.md`
 - 2026-08-20：本文初稿
