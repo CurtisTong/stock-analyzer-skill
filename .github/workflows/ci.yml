@@ -145,22 +145,43 @@ jobs:
           #   3) release.yml validate 是否覆盖全部漂移门禁（防止旧 tag 绕过）。
           python3 scripts/dev/sync_ci_precommit.py --check
 
-      - name: 全仓覆盖率检查（.coveragerc 阈值）
+      - name: 全仓覆盖率门禁（阈值来自 .coveragerc，XML 制品可复核）
         run: |
-          # 主配置：全仓 scripts + omit 列表 + fail_under=48（见 .coveragerc）
+          # 阈值唯一真相 = .coveragerc 的 fail_under=48（缓冲口径见该文件头注释）。
+          # term 给人看，xml 供 upload-artifact 留基线：覆盖率不再只是日志里的百分比，
+          # 任何人都能下载 coverage-full.xml 复核 statements/branches 明细。
           # 不要管道到 tail：默认 bash -e 无 pipefail，tail 的 0 会吞掉 pytest 失败退出码
-          pytest --cov=scripts --cov-report=term tests/unit/
+          pytest --cov=scripts --cov-report=term --cov-report=xml:coverage-full.xml tests/unit/
 
-      - name: 核心目录覆盖率门禁（.coveragerc-core 阈值）
+      - name: 上传全仓覆盖率基线制品（14 天，门禁失败也保留）
+        # 门禁红时更需要制品定位下降点，故 always()；两档产物文件名/artifact 名互不冲突
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-full
+          path: coverage-full.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 核心目录覆盖率门禁（阈值来自 .coveragerc-core，XML 制品可复核）
         env:
           COVERAGE_RCFILE: .coveragerc-core
         run: |
-          # 核心 10 目录：fail_under=57（实测 60.60%，2026-11-19 起强制）
+          # 核心 10 目录：fail_under=57（实测 60.60%，2026-11-19 起强制；阈值唯一真相 = .coveragerc-core）
           # 长期目标 ≥80%；上调阈值必须同步 .coveragerc-core 与测试文档。
           pytest --cov=scripts/common --cov=scripts/fetchers --cov=scripts/data \
             --cov=scripts/business --cov=scripts/technical --cov=scripts/portfolio \
             --cov=scripts/monitor --cov=scripts/backtest --cov=scripts/strategies \
-            --cov=scripts/config --cov-report=term tests/unit/
+            --cov=scripts/config --cov-report=term --cov-report=xml:coverage-core.xml tests/unit/
+
+      - name: 上传核心目录覆盖率基线制品（14 天，门禁失败也保留）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-core
+          path: coverage-core.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   integration:
     name: 集成测试

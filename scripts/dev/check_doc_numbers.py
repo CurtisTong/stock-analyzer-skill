@@ -32,6 +32,17 @@ pre-commit / CI 门禁，防止大范围漂移无人发现。
 
     python3 scripts/dev/check_doc_numbers.py            # 只打印对账报告，exit 0
     python3 scripts/dev/check_doc_numbers.py --check    # 不一致时 exit 1（门禁）
+    python3 scripts/dev/check_doc_numbers.py --fix      # 自动回写 drift 类实测值（见下）
+
+``--fix`` 的回写策略（review 2026-11-30 §14.5-5：把"手工维护历史实测值"变成自动回写）：
+  - **只回写 ``drift`` 类**：它们是"某次实测的历史记录"（positioning 的"实测 N 项"、
+    README 的"全量 N passed / M skipped"、N 个测试文件），回写即刷新为当次实测，语义不变；
+  - **``floor`` 不回写**：``3800+`` 是对外下限承诺，自动把它抬到当次实测会让承诺随测试数
+    单调上升、随后任何回退都变红；下限只由 ``--check`` 判定（增长通过、跌破失败）；
+  - **``exact`` 不回写**：fetcher 结构数 / docs 份数 / INDEX 链接数是清单类事实，变化必须
+    人工确认口径后同步，脚本只报错。
+  - ``--fix`` 需要精确的 "passed / skipped" 口径，会额外跑一次全量 ``pytest tests/ -q``
+    （只用于回写，不进 ``--check`` 门禁）；``--check`` 仍以 ``--collect-only`` 为快速代理。
 """
 
 from __future__ import annotations
@@ -56,16 +67,23 @@ INDEX_FILE = DOCS_DIR / "INDEX.md"
 FETCHER_TOTAL = "fetcher_total"
 FETCHER_CORE = "fetcher_core"
 TESTS_COLLECTED = "tests_collected"
+TESTS_PASSED = "tests_passed"
+TESTS_SKIPPED = "tests_skipped"
 TEST_FILES = "test_files"
 DOCS_TOTAL = "docs_total"
 DOCS_ACTIVE = "docs_active"
 DOCS_ARCHIVE = "docs_archive"
 DOCS_LINKS = "docs_links"
 
+# 这些指标只在 --fix 模式（跑全量 pytest）采集，--check 门禁不采集（保持快速、无执行副作用）
+FIX_ONLY_METRICS = frozenset({TESTS_PASSED, TESTS_SKIPPED})
+
 METRIC_LABELS = {
     FETCHER_TOTAL: "fetcher 类总数（AST：直接子类 + 2 个间接子类）",
     FETCHER_CORE: "fetcher 核心链（AST：直接继承 BaseFetcher）",
     TESTS_COLLECTED: "pytest 收集测试数（--collect-only）",
+    TESTS_PASSED: "pytest 全量通过数（全量运行，仅 --fix）",
+    TESTS_SKIPPED: "pytest 全量跳过数（全量运行，仅 --fix）",
     TEST_FILES: "tests/ 下测试文件数（test_*.py）",
     DOCS_TOTAL: "docs/ Markdown 总数",
     DOCS_ACTIVE: "docs/ 活跃 Markdown（非 archive/）",
@@ -86,6 +104,11 @@ class Rule:
     pattern: re.Pattern[str]
     kind: str  # "exact" | "floor" | "drift"
     tolerance: float = 0.0
+    # --fix 回写时使用的指标（默认同 metric）。例：README 的 "全量 N passed" 门禁用
+    # collect-only 做代理，回写时用全量运行的 passed 精确值。
+    fix_metric: str | None = None
+    # True = 该指标在 --check 阶段不采集（无实际值不算不一致），仅 --fix 回写
+    check_optional: bool = False
 
 
 def _r(pattern: str) -> re.Pattern[str]:
@@ -109,10 +132,29 @@ RULES: tuple[Rule, ...] = (
     Rule("docs/product-architecture.md", FETCHER_CORE, _r(r"核心链\s*(\d+)"), "exact"),
     # === 测试规模：floor 承诺 + drift 历史实测量 ===
     Rule("docs/positioning.md", TESTS_COLLECTED, _r(r"(\d+)\+\s*项自动化测试"), "floor"),
-    # positioning 的 "实测 3869 项" 为带日期的 collect-only 历史实测
+    # positioning 的 "实测 3869 项" 为带日期的 collect-only 历史实测（--fix 可刷新）
     Rule("docs/positioning.md", TESTS_COLLECTED, _r(r"实测\s*(\d+)\s*项"), "drift", 0.10),
-    # README 的 "全量 N passed" 以收集总数为上界做 ±10% 漂移判定（passed ≤ collected）
-    Rule("README.md", TESTS_COLLECTED, _r(r"全量\s*(\d+)\s*passed"), "drift", 0.10),
+    # README 的 "全量 N passed" 以收集总数为上界做 ±10% 漂移判定（passed ≤ collected）；
+    # 回写时用全量运行的精确 passed（fix_metric），避免把 collected 写成 passed。
+    Rule(
+        "README.md",
+        TESTS_COLLECTED,
+        _r(r"全量\s*(\d+)\s*passed"),
+        "drift",
+        0.10,
+        fix_metric=TESTS_PASSED,
+    ),
+    # README 的 "M skipped"：skip 数受 --run-network / 环境依赖影响，只做宽松漂移校验；
+    # 该指标只在 --fix（全量运行）采集，--check 门禁不因它变慢（check_optional）。
+    Rule(
+        "README.md",
+        TESTS_SKIPPED,
+        _r(r"(\d+)\s*skipped"),
+        "drift",
+        0.50,
+        fix_metric=TESTS_SKIPPED,
+        check_optional=True,
+    ),
     # product-architecture 只校验 "测试 N+" 下限；其 "3365 passed" 是 2026-11-21
     # 审查时点的历史记录，不参与漂移门禁（避免与 collect-only 口径混用）
     Rule("docs/product-architecture.md", TESTS_COLLECTED, _r(r"测试\s*(\d+)\+"), "floor"),
@@ -176,6 +218,38 @@ def count_collected_tests(repo_root: Path = REPO_ROOT) -> int:
     return int(match.group(1))
 
 
+def count_test_outcomes(repo_root: Path = REPO_ROOT) -> tuple[int, int, int]:
+    """全量运行 pytest，解析 (passed, skipped, failed) 精确数；仅 --fix 回写时使用（较慢）。
+
+    与 ``count_collected_tests`` 的区别：collect-only 是"门槛代理"（快、无执行），
+    本函数真正执行测试，用于把 README 的 "全量 N passed / M skipped" 写准。
+    ``failed`` 供 --fix 发出警告（有失败时 passed 数仍按实际解析，但文档口径需注意）。
+    """
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        env=env,
+    )
+    output = f"{proc.stdout}\n{proc.stderr}"
+    passed = re.search(r"(\d+)\s+passed", output)
+    if passed is None:
+        tail = "\n".join(output.strip().splitlines()[-12:])
+        raise CollectionError(f"全量 pytest 运行失败（无法解析 'N passed'，rc={proc.returncode}）:\n{tail}")
+    skipped = re.search(r"(\d+)\s+skipped", output)
+    failed = re.search(r"(\d+)\s+failed", output)
+    errors = re.search(r"(\d+)\s+errors?\b", output)
+    return (
+        int(passed.group(1)),
+        int(skipped.group(1)) if skipped else 0,
+        int(failed.group(1)) if failed else (int(errors.group(1)) if errors else 0),
+    )
+
+
 def count_test_files(tests_dir: Path = TESTS_DIR) -> int:
     """tests/ 下 test_*.py 测试文件数（与 positioning.md "N 个测试文件" 口径一致）。"""
     return sum(1 for path in Path(tests_dir).rglob("test_*.py") if path.is_file())
@@ -206,8 +280,12 @@ def count_index_links(index_file: Path = INDEX_FILE) -> int:
     return len(module.parse_links(Path(index_file)))
 
 
-def collect_actuals(repo_root: Path = REPO_ROOT) -> tuple[dict[str, int | None], list[str]]:
-    """采集全部实测值；无法采集的指标记为 None 并附错误说明。"""
+def collect_actuals(repo_root: Path = REPO_ROOT, full_run: bool = False) -> tuple[dict[str, int | None], list[str]]:
+    """采集全部实测值；无法采集的指标记为 None 并附错误说明。
+
+    ``full_run=True``（仅 --fix 使用）额外全量执行 pytest，采集 PASSED / SKIPPED 精确数；
+    默认门禁模式不跑全量（collect-only 代理已足够做漂移判定），保证 pre-commit 快速。
+    """
     repo_root = Path(repo_root)
     actuals: dict[str, int | None] = {}
     errors: list[str] = []
@@ -221,6 +299,21 @@ def collect_actuals(repo_root: Path = REPO_ROOT) -> tuple[dict[str, int | None],
     except (CollectionError, subprocess.TimeoutExpired) as exc:
         actuals[TESTS_COLLECTED] = None
         errors.append(str(exc))
+
+    if full_run:
+        try:
+            passed, skipped, failed = count_test_outcomes(repo_root)
+            actuals[TESTS_PASSED] = passed
+            actuals[TESTS_SKIPPED] = skipped
+            if failed:
+                errors.append(
+                    f"全量 pytest 有 {failed} 项失败/错误（passed={passed}、skipped={skipped} "
+                    "仍按实际输出回写；请先修失败用例再确认文档口径）"
+                )
+        except (CollectionError, subprocess.TimeoutExpired) as exc:
+            actuals[TESTS_PASSED] = None
+            actuals[TESTS_SKIPPED] = None
+            errors.append(str(exc))
 
     actuals[TEST_FILES] = count_test_files(repo_root / "tests")
 
@@ -302,12 +395,17 @@ def rule_verdict(rule: Rule, declared: int, actual: int) -> tuple[bool, str]:
 
 
 def evaluate(declarations: list[Declaration], actuals: dict[str, int | None]) -> list[Finding]:
-    """对全部声明做实测对账，返回不一致项。"""
+    """对全部声明做实测对账，返回不一致项。
+
+    ``Rule.check_optional=True`` 的声明在指标未采集时跳过（不参与 --check 门禁）。
+    """
     findings: list[Finding] = []
     for decl in declarations:
         rule = decl.rule
         actual = actuals.get(rule.metric)
         if actual is None:
+            if rule.check_optional:
+                continue
             findings.append(
                 Finding(
                     f"{rule.doc}:{decl.line} 声明 {decl.declared}，但 {METRIC_LABELS.get(rule.metric, rule.metric)} "
@@ -324,6 +422,134 @@ def evaluate(declarations: list[Declaration], actuals: dict[str, int | None]) ->
                 )
             )
     return findings
+
+
+# ---------------------------------------------------------------------------
+# 自动回写（--fix）：只处理 drift 类"历史实测值"，exact/floor 保持人工同步
+# ---------------------------------------------------------------------------
+
+AUTO_FIX_KINDS = ("drift",)
+
+
+@dataclass(frozen=True)
+class FixChange:
+    doc: str
+    line: int
+    metric: str
+    old: int
+    new: int
+
+
+def _replace_group1(text: str, pattern: re.Pattern[str], value: int) -> tuple[str, list[tuple[int, int]]]:
+    """把 ``pattern`` 的 group 1 数字替换为 ``value``。
+
+    返回 (新文本, [(行号, 旧值)])；行号基于替换前的文本（替换不改行数）。
+    """
+    lines = text.splitlines()
+    replacements: list[tuple[int, int]] = []
+    new_value = str(value)
+    for idx, line in enumerate(lines):
+        matches = list(pattern.finditer(line))
+        if not matches:
+            continue
+        new_line = line
+        offset = 0
+        for match in matches:
+            start, end = match.span(1)
+            old = int(match.group(1))
+            new_line = f"{new_line[: start + offset]}{new_value}{new_line[end + offset:]}"
+            offset += len(new_value) - (end - start)
+            if old != value:
+                replacements.append((idx + 1, old))
+        lines[idx] = new_line
+    new_text = "\n".join(lines)
+    if text.endswith("\n"):
+        new_text += "\n"
+    return new_text, replacements
+
+
+def apply_fixes(
+    repo_root: Path = REPO_ROOT,
+    actuals: dict[str, int | None] | None = None,
+    rules: tuple[Rule, ...] = RULES,
+) -> tuple[list[FixChange], list[str], dict[str, int | None]]:
+    """按 RULES 把 drift 类声明回写为实测值。
+
+    返回 (改写清单, 警告清单, 本次使用的实测值)。``actuals=None`` 时现场采集，
+    并额外全量运行 pytest 以取得精确 passed/skipped（--fix 专用，不进 --check）。
+    """
+    repo_root = Path(repo_root)
+    warnings: list[str] = []
+    if actuals is None:
+        actuals, errors = collect_actuals(repo_root, full_run=True)
+        warnings.extend(errors)
+
+    originals: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    changes: list[FixChange] = []
+    for rule in rules:
+        if rule.kind not in AUTO_FIX_KINDS:
+            continue  # exact：清单类事实；floor：下限承诺。均不回写（策略见 docstring）
+        metric = rule.fix_metric or rule.metric
+        actual = actuals.get(metric)
+        if actual is None:
+            warnings.append(f"跳过 {rule.doc}（{METRIC_LABELS.get(metric, metric)} 实测值采集失败）")
+            continue
+        path = repo_root / rule.doc
+        if not path.exists():
+            warnings.append(f"跳过 {rule.doc}（文件不存在）")
+            continue
+        if rule.doc not in texts:
+            originals[rule.doc] = path.read_text(encoding="utf-8")
+            texts[rule.doc] = originals[rule.doc]
+        new_text, replaced = _replace_group1(texts[rule.doc], rule.pattern, actual)
+        changes.extend(FixChange(rule.doc, line, metric, old, actual) for line, old in replaced)
+        texts[rule.doc] = new_text
+
+    for doc, text in texts.items():
+        if text != originals[doc]:
+            (repo_root / doc).write_text(text, encoding="utf-8")
+
+    return changes, warnings, actuals
+
+
+def fix(
+    repo_root: Path = REPO_ROOT,
+    actuals: dict[str, int | None] | None = None,
+    rules: tuple[Rule, ...] = RULES,
+    check_after: bool = True,
+) -> int:
+    """CLI ``--fix``：回写 drift 声明并（可选）复验；返回 0 表示无剩余不一致。"""
+    repo_root = Path(repo_root)
+    changes, warnings, actuals = apply_fixes(repo_root, actuals=actuals, rules=rules)
+
+    print("🔧 文档声明数字自动回写（--fix）")
+    print("   策略：仅 drift 类（历史实测值）回写；exact/floor 保持人工同步")
+    for change in changes:
+        label = METRIC_LABELS.get(change.metric, change.metric)
+        print(f"   ✏️  {change.doc}:{change.line}  {label}: {change.old} → {change.new}")
+    for warning in warnings:
+        print(f"   ⚠️  {warning}")
+
+    if changes:
+        files = len({change.doc for change in changes})
+        print(f"\n已改写 {files} 个文件 / {len(changes)} 处声明")
+    else:
+        print("\n无改动：drift 类声明已是当次实测值（幂等 ✅）")
+
+    if not check_after:
+        return 0
+
+    # 回写后按同一批实测值复验：剩余不一致只可能是 exact/floor（需人工同步）
+    declarations, missing = collect_declarations(repo_root)
+    remaining = evaluate(declarations, actuals) + missing
+    if remaining:
+        print(f"\n仍有 {len(remaining)} 项非 drift 不一致需人工处理：")
+        for finding in remaining:
+            print(f"   ❌ {finding.message}")
+        return 1
+    print("✅ 回写后复验通过（drift 已是最新；exact/floor 无漂移）")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -345,20 +571,28 @@ def check(repo_root: Path = REPO_ROOT) -> int:
     print("\n实测值（AST / pytest --collect-only / 文件系统 / 链接解析）：")
     for metric, label in METRIC_LABELS.items():
         value = actuals.get(metric)
-        shown = "采集失败" if value is None else str(value)
+        if value is None and metric in FIX_ONLY_METRICS:
+            shown = "仅 --fix 采集"
+        else:
+            shown = "采集失败" if value is None else str(value)
         print(f"   {label:<48} {shown}")
 
     print("\n声明数字对账：")
     ok_count = 0
+    skipped_count = 0
     for decl in declarations:
         actual = actuals.get(decl.rule.metric)
+        label = METRIC_LABELS.get(decl.rule.metric, decl.rule.metric)
         if actual is None:
+            if decl.rule.check_optional:
+                skipped_count += 1
+                print(f"   ⏭  {label} = {decl.declared} @ {decl.rule.doc}:{decl.line}（仅 --fix 采集，门禁跳过）")
+                continue
             print(f"   ❌ {decl.rule.doc}:{decl.line} 声明 {decl.declared} → 实测值采集失败")
             continue
         ok, verdict = rule_verdict(decl.rule, decl.declared, actual)
         mark = "✓" if ok else "❌"
         ok_count += int(ok)
-        label = METRIC_LABELS.get(decl.rule.metric, decl.rule.metric)
         print(f"   {mark} {label} = {decl.declared} @ {decl.rule.doc}:{decl.line}（{verdict}）")
 
     # 采集失败 / 规则未命中的问题单独列出（逐条声明的 ❌ 已在上方给出 verdict）
@@ -366,9 +600,9 @@ def check(repo_root: Path = REPO_ROOT) -> int:
         print(f"   ❌ {finding.message}")
 
     total = len(declarations)
-    print(f"\n合计: {ok_count}/{total} 条声明通过，{len(findings)} 项不一致")
+    print(f"\n合计: {ok_count}/{total} 条声明通过，{skipped_count} 条仅 --fix 校验，" f"{len(findings)} 项不一致")
     if findings:
-        print("修复方法: 更新文档声明数字（或按新口径调整本脚本 RULES）；改口径后重跑本命令")
+        print("修复方法: 更新文档声明数字（drift 类可跑 `--fix` 自动回写；exact/floor 需按新口径人工同步）")
         return 1
     print("✅ 全部声明数字与实测一致（exact/floor/drift 规则见本脚本 docstring）")
     return 0
@@ -380,10 +614,16 @@ def errors_to_findings(errors: list[str]) -> list[Finding]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
         help="门禁模式：数字不一致时 exit 1（默认只打印对账报告，exit 0）",
+    )
+    mode.add_argument(
+        "--fix",
+        action="store_true",
+        help="自动回写 drift 类「历史实测值」（exact/floor 不回写，仍由 --check 报错）",
     )
     parser.add_argument(
         "--repo-root",
@@ -392,6 +632,9 @@ def main(argv: list[str] | None = None) -> int:
         help="仓库根目录（默认自动定位到本脚本所在仓库）",
     )
     args = parser.parse_args(argv)
+
+    if args.fix:
+        return fix(args.repo_root)
 
     rc = check(args.repo_root)
     if args.check:

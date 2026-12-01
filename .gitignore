@@ -71,9 +71,10 @@ data/*.json.lock
 scripts/data/*.lock
 .cache/*.lock
 
-# pytest 覆盖率报告
+# pytest 覆盖率报告（.coverage* 为 coverage.py 数据文件；*.xml 为 CI 上传的基线制品）
 .coverage
 .coverage.*
+coverage*.xml
 
 # 本地 skill 软链（由 install.sh 创建，不入版本控制）
 .claude/skills/

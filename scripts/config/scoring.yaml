@@ -188,14 +188,6 @@ sentiment:
     - [15000, 45]
     - [0, 35]      # ≤15000亿 → 35分
 
-# 长期持有评估维度权重（P2-20: 从 long_term.py 硬编码移入 YAML，支持运行时调参）
-# 四个维度权重之和应为 1.0
-long_term_weights:
-  moat: 0.30        # 护城河
-  growth: 0.25      # 成长性
-  stability: 0.25  # 稳定性
-  valuation: 0.20   # 估值
-
 # 子评分归一化上限（P1-15: 从 scoring.py 硬编码移入 YAML，支持运行时调参）
 # 这些值必须与 _score_* 函数的实际满分保持同步。
 # 留空或省略某个 key 时使用 scoring.py 中的 _SCORE_MAX_DEFAULT 默认值。
