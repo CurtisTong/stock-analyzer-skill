@@ -16,6 +16,7 @@ import os
 import time
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures import as_completed
+from datetime import date, timedelta
 from typing import List, Dict, Any, Optional
 
 from common import (
@@ -324,6 +325,154 @@ def _require_date_retry_label(attempts_by_code: Dict[str, int]) -> str:
     return f"已重试 {min(actual)}–{max(actual)} 次"
 
 
+# ═══════════════════════════════════════════════════════════════
+# 未就绪标的语义分类：stale（数据源未刷新）vs invalid（无效/长期停牌/退市）
+# ═══════════════════════════════════════════════════════════════
+#
+# 背景（docs/code-review-2026-11-30.md §18.5-4，2026-12-01 第七轮）：
+# 收盘后被 require_date 剔除的标的混了两类完全不同的原因——
+#   - ``stale``（数据源未刷新）：末根是最近的交易日（如昨天，或今天盘中半根），
+#     数据源刷盘/缓存还没跟上，重试或稍后重跑即可恢复；
+#   - ``invalid``（标的无效/长期停牌/退市）：末根为空或停在很久以前，再重试也
+#     不会出现当日收盘 bar，属于标的问题而非数据源问题。
+# 第六轮只报 ``not_ready_count`` 一个笼统数字，把"长期停牌/退市"混进"数据源
+# 未刷新"，既误导数据源健康度判断，也让报告无法解释剔除原因。本模块按末根
+# 日期距要求日期的**交易日**差分类，供 screener / backtest 披露层分开计数。
+#
+# 阈值口径（``_NOT_READY_STALE_MAX_TRADING_DAYS``）：
+# - 用**交易日**而非日历日：A 股约 242 个交易日/年，120 个交易日 ≈ 6 个自然月，
+#   与沪深交易所"连续停牌超过 6 个月"的长期停牌口径一致；日历日会把春节/国庆
+#   长假算进距离，长假后首次跑批时容易把只是"节前停牌几天"的票误判为长期停牌。
+# - 交易日历复用 ``data.config.is_trading_day``（同一 ``data/a_share_holidays.json``
+#   节假日表，与 ``after_close_require_date`` 同一口径）；该表当前只覆盖 2025–2026
+#   年，覆盖不到的年份 ``is_trading_day`` 退化为"仅剔除周末"，此时距离只会被
+#   **高估**（更早判成 invalid），方向偏保守，不会把长期停牌误报成未刷新。
+# - 阈值取严格大于：恰好 120 个交易日仍算 stale，第 121 个交易日才判 invalid。
+_NOT_READY_KIND_STALE = "stale"
+_NOT_READY_KIND_INVALID = "invalid"
+_NOT_READY_STALE_MAX_TRADING_DAYS = 120
+
+
+def _parse_iso_date(value: Any) -> Optional[date]:
+    """解析 'YYYY-MM-DD'（容忍带时间后缀）；空/非法返回 None。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _trading_days_between(start: date, end: date) -> int:
+    """统计 ``(start, end]`` 区间的 A 股交易日数（``start >= end`` → 0）。
+
+    节假日表缺失/未覆盖的年份 ``is_trading_day`` 退化为"仅剔除周末"（距离偏大、
+    偏保守），与 :func:`after_close_require_date` 的交易日口径一致。
+    """
+    if start >= end:
+        return 0
+    from data.config import is_trading_day
+
+    days = 0
+    cur = start
+    while cur < end:
+        cur += timedelta(days=1)
+        if is_trading_day(cur):
+            days += 1
+    return days
+
+
+def classify_not_ready(actual_date: Optional[str], require_date: Optional[str] = None) -> str:
+    """把收盘后未就绪标的分类为 ``stale`` / ``invalid``（口径见上方说明）。
+
+    Args:
+        actual_date: 数据源实际末根日期（``DataNotReadyError.details["actual_date"]``）。
+            空/非法 → ``invalid``（连末根都没有，重试无意义）。
+        require_date: 本批要求末根日期；None/非法 → 用北京时间今天作参考日。
+
+    Returns:
+        ``"invalid"``（标的无效/长期停牌/退市）或 ``"stale"``（数据源未刷新）。
+    """
+    actual = _parse_iso_date(actual_date)
+    if actual is None:
+        return _NOT_READY_KIND_INVALID
+    reference = _parse_iso_date(require_date)
+    if reference is None:
+        from dev.clock import market_now
+
+        reference = market_now().date()
+    if _trading_days_between(actual, reference) > _NOT_READY_STALE_MAX_TRADING_DAYS:
+        return _NOT_READY_KIND_INVALID
+    return _NOT_READY_KIND_STALE
+
+
+def not_ready_kind_from_error(exc: DataNotReadyError) -> tuple[str, str]:
+    """从 ``DataNotReadyError.details`` 取 ``(kind, actual_date)``，供批量入口分类。
+
+    ``actual_date`` 原样返回（空则空串），便于告警/披露如实展示数据源末根。
+    """
+    details = getattr(exc, "details", None) or {}
+    actual = details.get("actual_date")
+    kind = classify_not_ready(actual, details.get("require_date"))
+    return kind, str(actual or "")
+
+
+def split_not_ready_kinds(kinds: Dict[str, str]) -> tuple[List[str], List[str]]:
+    """把 ``{code: kind}`` 拆成排序后的 ``(stale_codes, invalid_codes)``。"""
+    stale = sorted(code for code, kind in kinds.items() if kind == _NOT_READY_KIND_STALE)
+    invalid = sorted(code for code, kind in kinds.items() if kind == _NOT_READY_KIND_INVALID)
+    return stale, invalid
+
+
+def _code_preview(codes: List[str], limit: int = 5) -> str:
+    """代码列表的告警预览（最多 ``limit`` 只，超出加"等"）。"""
+    ordered = sorted(codes)
+    preview = ", ".join(ordered[:limit])
+    return f"{preview} 等" if len(ordered) > limit else preview
+
+
+def format_not_ready_warning(
+    require_date: str,
+    total: int,
+    stale_codes: List[str],
+    invalid_codes: List[str],
+    attempts_by_code: Optional[Dict[str, int]] = None,
+    *,
+    extra_note: str = "",
+) -> str:
+    """组装收盘后未就绪剔除告警：stale / invalid 分开写，不再笼统"被剔除"。
+
+    - stale 段：``未刷新 N/M 只（已重试 k 次[，退避累计≤10s]；codes）``；
+    - invalid 段：``无效或长期停牌 K/M 只（末根超 120 个交易日；codes）``。
+
+    Args:
+        require_date: 本批要求末根日期（写进告警前缀）。
+        total: 本批标的数（分母）。
+        stale_codes / invalid_codes: 分类后的代码列表；空列表则省略该段。
+        attempts_by_code: 逐票实际尝试次数（交给 ``_require_date_retry_label``）。
+        extra_note: 追加到 stale 段括号内的说明（screening 用"退避累计≤Ns"）。
+
+    Returns:
+        单行人类可读告警；两类都为空时返回空串（调用方不应写入告警）。
+    """
+    clauses: List[str] = []
+    if stale_codes:
+        retry_label = _require_date_retry_label(attempts_by_code or {})
+        note = f"{retry_label}，{extra_note}" if extra_note else retry_label
+        clauses.append(f"未刷新 {len(stale_codes)}/{total} 只（{note}；{_code_preview(stale_codes)}）")
+    if invalid_codes:
+        clauses.append(
+            f"无效或长期停牌 {len(invalid_codes)}/{total} 只"
+            f"（末根超 {_NOT_READY_STALE_MAX_TRADING_DAYS} 个交易日；{_code_preview(invalid_codes)}）"
+        )
+    if not clauses:
+        return ""
+    return f"K线未刷新到收盘数据（要求末根 {require_date}）: " + "；".join(clauses)
+
+
 def prefetch_kline_after_close(
     codes: List[str],
     scale: int = 240,
@@ -337,10 +486,13 @@ def prefetch_kline_after_close(
         - ``kline_cache``: ``{normalized_code: bars}``。收盘后 ``DataNotReadyError``
           的标的**不出现**在结果中（不得用旧/盘中 bar 顶替）；其它取数失败沿用
           旧行为（仅记日志、不返回，数据缺失由下游按缺失口径处理）。
-        - ``data_warnings``: 人类可读告警（如 "K线未刷新到收盘数据: 3/50 只被剔除"）。
+        - ``data_warnings``: 人类可读告警。收盘后未就绪按语义分段披露（§18.5-4）：
+          ``未刷新 N/M 只（已重试 k 次…）`` 与 ``无效或长期停牌 K/M 只（末根超 120
+          个交易日…）`` 分开计数，不再笼统写"N 只被剔除"。
           盘中/非交易日恒为 ``[]``（行为与 ``data.helpers.prefetch_kline_all`` 一致）。
-        - ``not_ready_codes``: 收盘后确认"数据源未刷新到收盘"的标的（供调用方
-          从当批结果中剔除；盘中/非交易日恒为 ``[]``）。
+        - ``not_ready_codes``: 收盘后未就绪的标的（stale + invalid 全量，供调用方
+          从当批结果中剔除；盘中/非交易日恒为 ``[]``）。语义分类仅体现在
+          ``data_warnings`` 文案中（返回值形状保持不变，避免破坏调用方解包）。
     """
     normalized: List[str] = []
     for code in codes:
@@ -365,6 +517,7 @@ def prefetch_kline_after_close(
 
     results: Dict[str, list] = {}
     not_ready: Dict[str, str] = {}
+    not_ready_kinds: Dict[str, str] = {}
     not_ready_attempts: Dict[str, int] = {}
     failed: Dict[str, str] = {}
     getter = _default_kline_getter()
@@ -390,6 +543,8 @@ def prefetch_kline_after_close(
             except DataNotReadyError as exc:
                 not_ready[code] = str(exc)
                 details = getattr(exc, "details", None) or {}
+                # §18.5-4：区分 stale（数据源未刷新）/ invalid（无效/长期停牌/退市）
+                not_ready_kinds[code] = not_ready_kind_from_error(exc)[0]
                 try:
                     not_ready_attempts[code] = int(details.get("attempts") or 0)
                 except (TypeError, ValueError):
@@ -406,14 +561,17 @@ def prefetch_kline_after_close(
 
     data_warnings: List[str] = []
     if not_ready:
-        preview = ", ".join(sorted(not_ready)[:5])
-        suffix = " 等" if len(not_ready) > 5 else ""
-        retry_label = _require_date_retry_label(not_ready_attempts)
-        data_warnings.append(
-            f"K线未刷新到收盘数据（要求末根 {require_date}）: "
-            f"{len(not_ready)}/{len(normalized)} 只被剔除（{retry_label}，退避累计≤"
-            f"{_REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP:.0f}s；{preview}{suffix}）"
+        stale_codes, invalid_codes = split_not_ready_kinds(not_ready_kinds)
+        warning = format_not_ready_warning(
+            require_date,
+            len(normalized),
+            stale_codes,
+            invalid_codes,
+            not_ready_attempts,
+            extra_note=f"退避累计≤{_REQUIRE_DATE_RETRY_TOTAL_WAIT_CAP:.0f}s",
         )
+        if warning:
+            data_warnings.append(warning)
     if failed:
         data_warnings.append(f"K线取数失败: {len(failed)}/{len(normalized)} 只被剔除")
     return results, data_warnings, sorted(not_ready)
@@ -1282,6 +1440,10 @@ __all__ = [
     "after_close_require_date",
     "fetch_kline_after_close",
     "prefetch_kline_after_close",
+    "classify_not_ready",
+    "not_ready_kind_from_error",
+    "split_not_ready_kinds",
+    "format_not_ready_warning",
     "compute_features",
     "compute_factor_parts",
     "compute_weighted_score",

@@ -465,15 +465,21 @@ def simulate_strategy(ctx: SimContext):
     # 末端早于当日 → 不传（历史回测行为不变）。判定/重试/剔除逻辑复用 screening
     # 侧的公共 helper，避免两处漂移。
     from business.screening_service import (
-        _require_date_retry_label,
+        _NOT_READY_STALE_MAX_TRADING_DAYS,
         after_close_require_date,
         fetch_kline_after_close,
+        format_not_ready_warning,
+        not_ready_kind_from_error,
+        split_not_ready_kinds,
     )
 
     after_close_date = after_close_require_date(240)
     if after_close_date and ctx.eval_end_date and ctx.eval_end_date < after_close_date:
         after_close_date = None
     not_ready_codes: dict[str, str] = {}
+    # §18.5-4（2026-12-01 第七轮）：未就绪标的按语义分类，stale（数据源未刷新）
+    # 与 invalid（无效/长期停牌/退市）分开披露，不再混成一个"被剔除"数字。
+    not_ready_kinds: dict[str, str] = {}
     # 实际尝试次数（DataNotReadyError.details["attempts"] 回填）——告警文案如实
     # 披露重试次数，不写死"已重试 1 次"（第五轮起 screening 侧重试预算可配）。
     not_ready_attempts: dict[str, int] = {}
@@ -495,6 +501,7 @@ def simulate_strategy(ctx: SimContext):
         except DataNotReadyError as exc:
             # 数据源未刷新到收盘：剔除该票（不得静默用旧/盘中 bar），整批继续
             not_ready_codes[ncode] = str(exc)
+            not_ready_kinds[ncode] = not_ready_kind_from_error(exc)[0]
             details = getattr(exc, "details", None) or {}
             try:
                 not_ready_attempts[ncode] = int(details.get("attempts") or 0)
@@ -512,16 +519,25 @@ def simulate_strategy(ctx: SimContext):
 
     raw_kline = parallel_fetch_dict(codes, _fetch_kline, label="backtest:kline")
     data_warnings: list[str] = []
-    if not_ready_codes:
-        preview = ", ".join(sorted(not_ready_codes)[:5])
-        suffix = " 等" if len(not_ready_codes) > 5 else ""
+    stale_not_ready: list[str] = []
+    invalid_not_ready: list[str] = []
+    if not_ready_codes and after_close_date is not None:
+        # not_ready 只可能在 require_date 生效（收盘后）时产生；显式判 None 让
+        # 类型收窄与逻辑事实一致（mypy 无法从 not_ready_codes 推断）。
+        # §18.5-4：stale（数据源未刷新）与 invalid（无效/长期停牌/退市）分开写，
+        # 不再笼统"N 只被剔除"——两者的处置与解读完全不同。
+        stale_not_ready, invalid_not_ready = split_not_ready_kinds(not_ready_kinds)
         # 第五轮：screening 侧重试预算改为可配（默认 2 次重试/指数退避），文案按
         # 异常回填的**实际 attempts** 动态显示，不再写死"已重试 1 次"。
-        retry_label = _require_date_retry_label(not_ready_attempts)
-        data_warnings.append(
-            f"K线未刷新到收盘数据（要求末根 {after_close_date}）: "
-            f"{len(not_ready_codes)}/{len(codes)} 只被剔除（{retry_label}；{preview}{suffix}）"
+        warning = format_not_ready_warning(
+            after_close_date,
+            len(codes),
+            stale_not_ready,
+            invalid_not_ready,
+            not_ready_attempts,
         )
+        if warning:
+            data_warnings.append(warning)
     for code, bars in raw_kline.items():
         if bars and len(bars) >= min_history and bars[-1].day >= stale_cutoff:
             kline_data[code] = bars
@@ -535,8 +551,18 @@ def simulate_strategy(ctx: SimContext):
         "after_close_require_date": {
             "enabled": after_close_date is not None,
             "require_date": after_close_date,
+            # 兼容字段（第六轮及以前口径）：未就绪总数 + 全量代码
             "not_ready_count": len(not_ready_codes),
             "not_ready_codes": sorted(not_ready_codes),
+            # §18.5-4（第七轮）：按语义拆分——stale = 数据源未刷新（末根较近），
+            # invalid = 标的无效/长期停牌/退市（末根为空或超过阈值）。两者相加
+            # 等于 not_ready_count，便于新旧消费方并存迁移。
+            "not_ready_stale_count": len(stale_not_ready),
+            "not_ready_stale_codes": stale_not_ready,
+            "not_ready_invalid_count": len(invalid_not_ready),
+            "not_ready_invalid_codes": invalid_not_ready,
+            # 分类阈值（交易日）：末根距要求日期严格超过该值即判 invalid，供报告解释口径
+            "not_ready_stale_max_trading_days": _NOT_READY_STALE_MAX_TRADING_DAYS,
             # 第五轮：逐票实际尝试次数（screening 侧可配重试预算），供报告披露
             "not_ready_attempts": {code: not_ready_attempts[code] for code in sorted(not_ready_attempts)},
         },
