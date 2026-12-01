@@ -555,11 +555,15 @@ def main():
     )
     parser.add_argument(
         "--eval-end-date",
+        # 第七轮（§17.5-4 补充）：OOS 视角的同义别名，argparse 同 dest=eval_end_date，
+        # 两个 flag 完全等价（历史截止语义一致），非法日期/未配 walk-forward 的报错不变。
+        "--oos-end-date",
         type=_iso_date_arg,
         default=None,
         metavar="YYYY-MM-DD",
         help="Walk-forward 评估截止日期（默认最新一日；历史截止场景日期轴与评估"
-        "都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）",
+        "都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）。"
+        "--oos-end-date 为同义别名",
     )
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()

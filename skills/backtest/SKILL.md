@@ -30,6 +30,7 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 /backtest --codes 600519,000858,300750       # 指定股票池
 /backtest --optimize                         # 优化权重（目标最大化夏普比率）
 /backtest --walk-forward                     # Walk-forward 滚动窗口 OOS 验证
+/backtest --walk-forward --oos-end-date 2026-11-27  # 历史截止（= --eval-end-date 同义别名）：日期轴与评估窗口只取到该日，不要求当日有收盘 bar
 /backtest --scenarios                        # 牛/震/熊情景分析
 /backtest --capital 100000 --commission 0.00025  # 成本参数（v1.25+：本金/佣金/印花税/滑点/最低佣金）
 ```

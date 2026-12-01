@@ -174,6 +174,17 @@ jobs:
             --cov=scripts/monitor --cov=scripts/backtest --cov=scripts/strategies \
             --cov=scripts/config --cov-report=term --cov-report=xml:coverage-core.xml tests/unit/
 
+      - name: 覆盖率趋势基线对比（data/coverage_baseline.json，下降 >1pp 阻断）
+        run: |
+          # 依赖上面两步已在同一 job 生成 coverage-full.xml / coverage-core.xml
+          # （两步都写 --cov-report=xml:<name>，无需额外产物转换）。
+          # 绝对阈值门禁（fail_under 48/57）只拦"跌破下限"，拦不住缓慢下滑；
+          # 本步与 tracked 基线逐档比 line-rate，actual < baseline - 1.0pp 即阻断。
+          # 基线取 CI 既有实测（full 59.46% / core 71.29%，review 2026-11-30 §P0-1），
+          # 首次运行应为零差值；确认下降可接受时运行 coverage_check.py --update
+          # 刷新基线并在 PR 中说明原因（不要直接手改 JSON）。
+          python3 scripts/dev/coverage_check.py --check
+
       - name: 上传核心目录覆盖率基线制品（14 天，门禁失败也保留）
         if: always()
         uses: actions/upload-artifact@v4
