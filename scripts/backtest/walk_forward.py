@@ -27,6 +27,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from common.exceptions import DataNotReadyError
+
 from . import engine
 from .engine import MIN_HISTORY, simulate_strategy, SimContext
 
@@ -77,6 +79,9 @@ class WalkForwardResult:
     is_total_return: float = 0.0  # 样本内总收益（参考）
     n_valid_windows: int = 0
     errors: list = field(default_factory=list)
+    # §16.5-5（2026-11-30 第五轮）：日期轴披露——是否要求当日收盘 bar、主末根、
+    # 因 DataNotReadyError 被剔除出日期轴候选的票（不占用重试预算、不用旧 bar）。
+    date_axis: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """转为 dict 便于 JSON 序列化。"""
@@ -100,6 +105,7 @@ class WalkForwardResult:
             "is_total_return_pct": round(self.is_total_return, 2),
             "windows": self.windows,
             "errors": self.errors,
+            "date_axis": self.date_axis,
         }
 
 
@@ -146,7 +152,152 @@ def _calc_max_drawdown(returns: list) -> float:
     return max_dd * 100
 
 
-def _pool_date_axis(codes: list, datalen: int) -> list[str]:
+def _axis_require_date(eval_end_date: Optional[str] = None) -> Optional[str]:
+    """日期轴取数是否要求末根为当日收盘 bar（§16.5-5，2026-11-30 第五轮）。
+
+    背景：``_pool_date_axis`` 此前直接 ``engine.get_kline(...)`` 不传
+    ``require_date``——收盘后（15:00 之后、数据源尚未刷新到当日收盘）可能把
+    盘中半根/旧 bar 纳入日期轴与 ``engine._pool_main_end`` 的主末根判定。
+
+    判定**单源复用**第四轮 ``business.screening_service.after_close_require_date``
+    （北京时间交易日且 >= 15:00 且日 K → 当日日期；盘中/非交易日/其它周期 →
+    None），再按引擎同一 gate 收窄：只有日期轴锚定的评估末端是"最新一日"
+    （``eval_end_date`` 为空或 >= 当日）才要求当日收盘 bar；历史窗口
+    （``eval_end_date < 当日``，含 walk-forward 各历史评估段）不传，历史回测
+    口径不变。
+
+    Args:
+        eval_end_date: 日期轴将要服务的评估末端日期（ISO，None = 最新一日）
+
+    Returns:
+        'YYYY-MM-DD' 或 None（None = 不传 require_date）
+    """
+    from business.screening_service import after_close_require_date
+
+    require_date = after_close_require_date(240)
+    if require_date and eval_end_date and eval_end_date < require_date:
+        return None
+    return require_date
+
+
+def _fetch_axis_kline(ncode: str, datalen: int, require_date: Optional[str]) -> list:
+    """日期轴单票取数；需要时显式传 ``require_date`` 实参。
+
+    经 ``engine.get_kline`` 取数：engine 是该函数在本模块的唯一 re-export 点，
+    单测通过 monkeypatch(engine.get_kline) 注入 fixture，不能绕过。
+
+    注入的取数器若只接受旧签名（``(code, scale, datalen)``），窄匹配
+    ``unexpected keyword argument 'require_date'`` 后退化为旧调用——与
+    ``screening_service._call_get_kline`` 同一套兼容语义，避免把"取数器未接线"
+    误报成数据未就绪。
+    """
+    if require_date is None:
+        return engine.get_kline(ncode, scale=240, datalen=datalen)
+    try:
+        return engine.get_kline(ncode, scale=240, datalen=datalen, require_date=require_date)
+    except TypeError as exc:
+        if "require_date" not in str(exc):
+            raise
+        logger.debug("walk-forward 日期轴取数器不支持 require_date，按旧口径调用: %s", ncode)
+        return engine.get_kline(ncode, scale=240, datalen=datalen)
+
+
+def _build_pool_date_axis(
+    codes: list,
+    datalen: int,
+    *,
+    eval_end_date: Optional[str] = None,
+    errors: Optional[list] = None,
+) -> tuple[list[str], dict]:
+    """构建池级交易日历并返回 ``(日期轴, 披露)``，见 :func:`_pool_date_axis`。
+
+    §16.5-5（2026-11-30 第五轮）：日期轴取数接管 ``require_date``，并在
+    ``DataNotReadyError`` 时把该票**剔除出日期轴候选**（不重试、不等待——
+    日期轴是辅助数据，不占用跑批/引擎的重试预算；也不得用旧/半根 bar 顶替），
+    同时写入调用方 ``errors`` 并返回结构化披露。
+    """
+    from common import parallel_fetch_dict, normalize_quote_code
+
+    require_date = _axis_require_date(eval_end_date)
+    requested = list(codes)
+    not_ready: dict[str, str] = {}
+
+    def _fetch(code):
+        ncode = normalize_quote_code(code)
+        try:
+            return _fetch_axis_kline(ncode, datalen, require_date)
+        except DataNotReadyError as exc:
+            # 日期轴是辅助数据：单次取数，未就绪直接剔除候选（不重试/不退避）。
+            not_ready[ncode] = str(exc)
+            logger.warning("walk-forward 日期轴 K 线未刷新到收盘数据，剔除候选: %s", exc)
+            return []
+
+    disclosure: dict[str, Any] = {
+        "requested_count": len(requested),
+        "candidate_count": 0,
+        "length": 0,
+        "main_end": "",
+        "main_end_basis": "",
+        "mode": "index",  # 日期轴不可用时调用方回退绝对下标窗口
+        "note": "walk-forward 窗口日期轴；历史窗口（eval_end_date < 当日）不要求当日收盘 bar",
+        "after_close_require_date": {
+            "enabled": require_date is not None,
+            "require_date": require_date,
+        },
+    }
+
+    try:
+        fetched = parallel_fetch_dict(requested, _fetch, label="walk_forward:axis")
+    except Exception as e:  # noqa: BLE001 - 取数失败只降级，不阻断 walk-forward
+        logger.warning("walk-forward 日期轴构建失败: %s", e)
+        fetched = {}
+
+    # 未就绪剔除明细（fetch 阶段由工作线程回填，此处统一落披露）
+    disclosure["after_close_require_date"].update(
+        {
+            "not_ready_count": len(not_ready),
+            "not_ready_codes": sorted(not_ready),
+        }
+    )
+    if not_ready:
+        preview = ", ".join(sorted(not_ready)[:5])
+        suffix = " 等" if len(not_ready) > 5 else ""
+        expected = f"（要求末根 {require_date}）" if require_date else ""
+        msg = (
+            f"日期轴：日K取数未就绪{expected}——"
+            f"{len(not_ready)}/{len(requested)} 只被剔除出日期轴候选：{preview}{suffix}"
+        )
+        if errors is not None:
+            errors.append(msg)
+
+    series = [bars for bars in fetched.values() if bars and len(bars) >= MIN_HISTORY]
+    disclosure["candidate_count"] = len(series)
+    if not series:
+        return [], disclosure
+    last_days = {idx: bars[-1].day for idx, bars in enumerate(series)}
+    main_end, main_end_basis = engine._pool_main_end(last_days)
+    ref = max(series, key=len)
+    if main_end:
+        ref = [bar for bar in ref if bar.day <= main_end]
+    days = [bar.day for bar in ref]
+    disclosure.update(
+        {
+            "length": len(days),
+            "main_end": main_end,
+            "main_end_basis": main_end_basis,
+            "mode": "date",
+        }
+    )
+    return days, disclosure
+
+
+def _pool_date_axis(
+    codes: list,
+    datalen: int,
+    *,
+    eval_end_date: Optional[str] = None,
+    errors: Optional[list] = None,
+) -> list[str]:
     """构建池级交易日历（取历史最长的一只票的日期序列，并截到池主末根）。
 
     P1-3（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
@@ -164,30 +315,15 @@ def _pool_date_axis(codes: list, datalen: int) -> list[str]:
     取主末根后截断参考序列；历史不足 ``MIN_HISTORY`` 的取数结果不参与投票
     （引擎侧同样会因历史不足剔除，口径保持一致）。
 
+    §16.5-5（2026-11-30 第五轮）：取数接管 ``require_date``（收盘后要求末根为
+    当日收盘 bar），判定见 :func:`_axis_require_date`；``DataNotReadyError``
+    的票被剔除出日期轴候选并在 ``errors`` 留痕（见 :func:`_build_pool_date_axis`）。
+
     取数失败/无数据时返回 []，调用方回退到旧的绝对下标窗口（单票场景行为
-    不变，并在 errors 里留痕）。
+    不变，并在 ``errors`` 里留痕）。
     """
-    from common import parallel_fetch_dict, normalize_quote_code
-
-    def _fetch(code):
-        # 经 engine.get_kline 取数：engine 是该函数在本模块的唯一 re-export 点，
-        # 单测通过 monkeypatch(engine.get_kline) 注入 fixture，不能绕过。
-        return engine.get_kline(normalize_quote_code(code), scale=240, datalen=datalen)
-
-    try:
-        fetched = parallel_fetch_dict(codes, _fetch, label="walk_forward:axis")
-    except Exception as e:  # noqa: BLE001 - 取数失败只降级，不阻断 walk-forward
-        logger.warning("walk-forward 日期轴构建失败: %s", e)
-        return []
-    series = [bars for bars in fetched.values() if bars and len(bars) >= MIN_HISTORY]
-    if not series:
-        return []
-    last_days = {idx: bars[-1].day for idx, bars in enumerate(series)}
-    main_end, _basis = engine._pool_main_end(last_days)
-    ref = max(series, key=len)
-    if main_end:
-        ref = [bar for bar in ref if bar.day <= main_end]
-    return [bar.day for bar in ref]
+    axis, _disclosure = _build_pool_date_axis(codes, datalen, eval_end_date=eval_end_date, errors=errors)
+    return axis
 
 
 def _period_date_range(result: dict) -> Optional[dict]:
@@ -232,7 +368,14 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     # 绝对 bar 下标在异构历史长度股票池下 OOS/IS 日期错位（280 根 vs 200 根
     # 同一 index 相差约 3 个月）。先把窗口偏移翻译成池级日期轴上的真实日期，
     # 再把日期传给引擎，由引擎按每只票自身 K 线日期映射 index。
-    axis = _pool_date_axis(config.codes, datalen)
+    #
+    # §16.5-5（2026-11-30 第五轮）：日期轴取数接管 require_date——收盘后要求
+    # 末根为当日收盘 bar，DataNotReadyError 的票剔除日期轴候选并在
+    # errors/date_axis 留痕（不重试、不用旧/半根 bar）。日期轴以"最新一日"
+    # 数据为锚（eval_end_date 为空 → 与引擎最新一日同口径）；各窗口的历史
+    # 评估段仍由引擎侧 gate（eval_end_date < 当日）保证不传 require_date。
+    axis, axis_disclosure = _build_pool_date_axis(config.codes, datalen, errors=result.errors)
+    result.date_axis = axis_disclosure
     date_mode = len(axis) > MIN_HISTORY
 
     for w in range(config.n_windows):

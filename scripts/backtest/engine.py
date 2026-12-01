@@ -464,12 +464,19 @@ def simulate_strategy(ctx: SimContext):
     # 常规回测（eval_end_date=None）收盘后传 require_date；walk-forward 历史窗口
     # 末端早于当日 → 不传（历史回测行为不变）。判定/重试/剔除逻辑复用 screening
     # 侧的公共 helper，避免两处漂移。
-    from business.screening_service import after_close_require_date, fetch_kline_after_close
+    from business.screening_service import (
+        _require_date_retry_label,
+        after_close_require_date,
+        fetch_kline_after_close,
+    )
 
     after_close_date = after_close_require_date(240)
     if after_close_date and ctx.eval_end_date and ctx.eval_end_date < after_close_date:
         after_close_date = None
     not_ready_codes: dict[str, str] = {}
+    # 实际尝试次数（DataNotReadyError.details["attempts"] 回填）——告警文案如实
+    # 披露重试次数，不写死"已重试 1 次"（第五轮起 screening 侧重试预算可配）。
+    not_ready_attempts: dict[str, int] = {}
 
     # 并行获取 K 线数据
     def _fetch_kline(code):
@@ -488,6 +495,11 @@ def simulate_strategy(ctx: SimContext):
         except DataNotReadyError as exc:
             # 数据源未刷新到收盘：剔除该票（不得静默用旧/盘中 bar），整批继续
             not_ready_codes[ncode] = str(exc)
+            details = getattr(exc, "details", None) or {}
+            try:
+                not_ready_attempts[ncode] = int(details.get("attempts") or 0)
+            except (TypeError, ValueError):
+                not_ready_attempts[ncode] = 0
             logger.warning("回测 K 线未刷新到收盘数据，剔除出股票池: %s", exc)
             return []
 
@@ -503,9 +515,12 @@ def simulate_strategy(ctx: SimContext):
     if not_ready_codes:
         preview = ", ".join(sorted(not_ready_codes)[:5])
         suffix = " 等" if len(not_ready_codes) > 5 else ""
+        # 第五轮：screening 侧重试预算改为可配（默认 2 次重试/指数退避），文案按
+        # 异常回填的**实际 attempts** 动态显示，不再写死"已重试 1 次"。
+        retry_label = _require_date_retry_label(not_ready_attempts)
         data_warnings.append(
             f"K线未刷新到收盘数据（要求末根 {after_close_date}）: "
-            f"{len(not_ready_codes)}/{len(codes)} 只被剔除（已重试 1 次；{preview}{suffix}）"
+            f"{len(not_ready_codes)}/{len(codes)} 只被剔除（{retry_label}；{preview}{suffix}）"
         )
     for code, bars in raw_kline.items():
         if bars and len(bars) >= min_history and bars[-1].day >= stale_cutoff:
@@ -522,6 +537,8 @@ def simulate_strategy(ctx: SimContext):
             "require_date": after_close_date,
             "not_ready_count": len(not_ready_codes),
             "not_ready_codes": sorted(not_ready_codes),
+            # 第五轮：逐票实际尝试次数（screening 侧可配重试预算），供报告披露
+            "not_ready_attempts": {code: not_ready_attempts[code] for code in sorted(not_ready_attempts)},
         },
         "note": (
             f"末根 K 线距今 > {stale_days} 天或历史不足 {min_history} 根的代码被排除出股票池；"
