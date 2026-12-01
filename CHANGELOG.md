@@ -55,32 +55,23 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-11-30 第二轮审查整改：data 层 P2 / CLI 契约第二半 / 回测口径 / 分发与门禁）
-
 > 依据：`docs/code-review-2026-11-30.md` §13.5 遗留清单。全量 `pytest tests/` → **4047 passed / 19 skipped**，12 项门禁（含新增文档校验）+ 三层 mypy + black/ruff 全绿。
-
 **data 层正确性（4 项）**
-
 - **指数代码归一化**（P1-3）：`Quote.code` 语义改为**请求侧身份**，fetcher 回包 code 仅校验/留痕；腾讯批量行情按"裸码→请求归一化码"回填。`quote.py sh000001` 不再返回 `sz000001`、`sz399001` 补齐前缀；新增 16 项测试。
 - **多标的行情血缘**（P1-4）：`data_quality.envelope_rows` 新增 `codes/requested_count`，按标的取降级链并统计 `missing_codes/missing_rows`；`quote.py --json-envelope` 不再把缺失标的的链贴到成功行。
 - **时区口径统一北京时间**（P2-6）：`is_trading_day` / `sentiment_panel` / `zt_pool` / `market_snapshot` / `_now_iso` / `checked_at` 统一 `dev.clock.market_now()`；UTC 周五 16:30（=北京周六）不再误判交易日。
 - **收盘后盘中价 staleness**（P2-3/P1-9）：`data_quality.envelope` 新增 `intraday_after_close`，收盘后仍读到当日 <15:00 的缓存盘价 → quote 域 degraded、`conclusions_allowed=False`；缓存命中 `data_time` 恒为数据自身 `fetch_time`。
-
 **CLI 契约第二半（P1-1/P1-15 + 免责）**
-
 - **失败/无数据统一 JSON + exit≠0**：`technical.py`、`sector.py`、`snapshots.py`（diff 缺快照）、`hot_rank.py`（缺股票池）、`chan.py`（`valid:false`）、`classifier.py`（行情/K 线不可用）、`stock.py`（核心域全失败，坏代码不再 exit 0）全部改走 `emit_error`；`partial` 仍保留 exit 0 降级信封。
 - **JSON 免责统一**：`cli_base.attach_disclaimer` 接入 stock/technical/sector/screener/chan/classifier 的 `-j` 顶层；`stock.py --brief` 文本补免责；`portfolio-web` / `portfolio-natural` SKILL 补免责声明与持仓数据边界。`backtest` disclaimer 未接（遗留，见 §14.5）。
 - 新增 `test_cli_contract_remainder.py`（18 项）；classifier 旧测试 mock 补有效 K 线。
-
 **回测/策略正确性（4 项）**
-
 - **PE 未知不再当亏损股**（P1-5）：`_build_hist_quote` 保持 `pe=None`；`valuation_score` 对未知 PE 返回中性 50（仅真实亏损 `eps<0` 走亏损分支）；实测累计期 `parts.valuation` 5→50。
 - **OOS 90 天 TTL 写侧收口**（P1-6）：`multi_stock_backtest` 写侧采集池 `validated_at` 传入 `evaluate_multi_pool`；旧格式顶层时间迁移到池明细，旧池/缺时间戳池不再落盘 `oos_verified`。
 - **walk-forward 改日期轴**（P1-3）：窗口偏移翻译为真实日期，`SimContext` 按每票日期 `bisect` 映射，异构历史长度股票池 IS/OOS 日期一致不重叠，消除边界泄漏。
 - **多票尾根不一致不再整批失败**（P1-4）：`_align_pool_dates` 按公共末日对齐/剔除离群并披露，评估改池级日期网格，`min_stocks`/`effective_universe_size` 用可评估数。
 - 新增 `test_backtest_round2.py`（14 项），3 处编码旧 bug 的测试按新语义精确化。
-
 **工程/分发/门禁**
-
 - **死代码清理**：删除 `business/long_term.py`（510 行）与 `strategies/factors/valuation_ext.py`（176 行）及专属测试（全仓引用确认后）。
 - **npm 分发修复**（P1-23）：`install-plugin.js` postinstall 幂等生成 `.dsh/skills`（软链优先、失败降级副本、不阻断安装）；`package.json` 白名单 `scripts/dev/experts_cli.py` + `multi_fetch.py`；契约测试改为**真实 tarball + 生成逻辑**校验（负向可复现，替换原有"只查 package.json 文本"假绿）。
 - **`.gitignore`**：补 `data/macro_history.csv` 与 `scripts/data/macro_history.csv`。
@@ -89,33 +80,24 @@
 - **portfolio_web 安全**（B-1/B-2）：token 在 stderr 请求日志与 stdout URL 中脱敏；响应补 CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy 四个安全头。
 
 ### Fixed（2026-11-30 深度审查整改：4 个 P0 + 主路径假警报 + CLI 契约）
-
 > 依据：`docs/code-review-2026-11-30.md`（4 P0 / 24 P1）与 `docs/functional-review-2026-11-30.md`（7 角色）。本轮先收口 P0 与用户主路径 P1；全量 `pytest tests/ -q` → **3949 passed / 17 skipped**，12 项 CI 门禁 + 三层 mypy + black/ruff 全绿。
-
 **P0 收口（4 项）**
-
 - **`/stock` 评分静默失真**（`scripts/stock.py`、`scripts/common/__init__.py`、`scripts/technical/scoring.py`、`scripts/business/stock_analysis.py`）：按文档命令 `python3 scripts/stock.py sh600519` 运行时 `sys.path[0]` 只有 `scripts/`，顶层 `experts/` 不可导入 → 市场环境判定恒回退"震荡"、评分静默偏移（实测 37.2 偏空 vs 41.4 中性）且 `data_quality=ok`。现由 `common` 集中注入项目根（一处覆盖所有入口）+ `stock.py` 显式补充；`detect_market_environment` 导入失败显式回传 `degraded=["market_detector_import"]`，业务层写入 `data_warnings`/score 标记；新增子进程级回归（不设 `PYTHONPATH`）。修复后两种调用方式评分一致、stderr 无 `ModuleNotFoundError`。
 - **`/stock debate` 空数据打分**（`scripts/dev/experts_cli.py`）：子进程硬编码 `"python3"`（macOS 默认 3.9）导致 quote/finance 子进程全失败后仍由 6/8 专家在空数据上打分、`exit 0`、stderr 为空。现全部改用 `sys.executable`；新增核心域守卫：全失败 → 8/8 专家弃权、`composite_score=None`、stderr 明确报错；部分失败保留打分但输出 `data_quality.status=partial`；`debate` 全失败不投票、不落库。新增 6 项回归。
 - **缠论笔序列非法**（`scripts/chan/bi.py`）：原"相邻分型滑窗 + 间隔不足就跳过"会在错位分型上续配，250 根实测 41 笔中 14 对同向、21 对首尾不相接，且 `valid:true` 进入评分与买卖信号。重写为标准链式构建（同型更极端则延伸并同步上一笔端点、异型且 `idx` 差 ≥2 才收盘），实测 34 笔、同向/不连续均归零；中枢/线段/背驰/买卖点随合法序列重算；新增 12 项不变量性质测试（交替、首尾相接、间隔、方向端点一致）。SKILL 与 `chan/__init__.py` 同步口径说明。
 - **复权口径契约失守**（`scripts/data/__init__.py`、`scripts/fetchers/kline/tencent_kline.py`、`scripts/common/exceptions/__init__.py`）：显式 `adjust="qfq"` 在前复权源不可用时可静默返回 `adjust="none"`（仅 debug 日志）；腾讯 K 线硬编码 `web.ifzq.gtimg.cn` 已被 WAF 恒 501。现 `get_kline` 在口径不一致时打 WARNING（不再 debug）、禁止写错口径缓存，新增 `strict_adjust=True` 抛 `KlineAdjustMismatchError` 供强口径调用方接管；缓存命中改为"口径必须相等"；腾讯 K 线改 host 兜底（`ifzq.gtimg.cn` 优先）；akshare（`adjust="qfq"`）/baostock（`adjustflag="2"`）标注 qfq 口径自证。新增 10 项回归。
-
 **持仓主路径（5 项，`scripts/portfolio/*`）**
-
 - **破位语义拆分**：成本 -5% 规则只称"浮亏超成本纪律线"（技术面未确认失守），只有 `technical.py features.breakdown` 才称"技术破位"；`--full` 拆两段表格；与 `skills/portfolio/SKILL.md:260` 权威口径一致。
 - **缺 `total_assets` 假回撤**：报告侧与写侧均禁用回撤熔断（`drawdown=None` + 明确告警），不再出现 260% 假回撤/"建议暂停加仓"；连亏/冷却期不受影响。
 - **集中度自适应**：top3 仅 N≥4、top5 仅 N≥6 时检查，结构性噪音消失；结论文本只统计集中度类告警（不再把保护告警计入）；摘要按严重度排序（保护 > 回撤降级 > 破位 > 成本线 > 停牌 > 单票 > 行业 > topN）。
 - **自选股行情**：`_fetch_live_quotes_or_none` 并入 watchlist 代码，自选表不再恒 `0.0 / -100% / 可能停牌`。
 - **停牌/无报价状态**：持仓行新增 `quote_ok/is_suspended`，显示"⏸ 停牌/无报价"，不再显示 🟢 健康；`pnl` 保持 None。
-
 **监控与 CLI 机器契约（P1-1/2/21/22、P1-15）**
-
 - **`monitor.py` 新增 `--probe` 真实探活**（quote/kline/finance 各打一次真实取数，输出可用性/耗时/数据源/错误）；`--sources` 明确标注"配置状态、不探活"；`skills/_shared/references/guardrails.md` 的排查指引同步改为 `--probe`——修复"数据源全挂时 monitor 仍全绿"。
 - **聚合型 CLI 失败契约**：`screener`（空结果）、`announcements`、`chip`、`chip_dist`、`industry_beta`（beta=None）、`backtest --all/--walk-forward/--optimize`（无有效结果）在 `-j` 下统一输出 `{"error","error_code"}` + `exit 1`；`events` 区分"取数失败/标的无效"与"确实无事件"（无效代码 → `exit 1` JSON error，不再输出"近 30 日无重大事件"）。
 - **`-j` stdout 纯 JSON**：`factor_ic`、`multi_stock_backtest`、`backtest -j --benchmark` 的进度/正文改 stderr。
 - **`technical.py` K 线域质量透出**：`data_quality` 不再用实时行情价伪造 K 线域，改按 K 线自身的 source/adjust/陈旧度判级；`meta` 新增 `kline_source/kline_adjust/kline_count/kline_degraded`，文本报告在 `adjust=none/unknown` 时警告"MA/MACD/缠论/回测口径可能失真"。
-
 **文档口径（定位核验整改）**
-
 - `docs/positioning.md`：fetcher 统一为"39 个（核心故障转移链 37）"、测试 3869 项、测试文件 247 个；`docs/product-architecture.md` 修正 37/39 归因（去掉错误的 yfinance/pytdx 说法，实际是 `akshare_quote`/`efinance_quote` 两个间接子类）。
 - `README.md`：同步 fetcher 数字与行情域真实故障转移顺序；"全量 2800+ passed"→实测 3857 passed；「30 秒上手」补 Python 3.11+ 前置警告（macOS 自带 python3=3.9 会 `TypeError`）。
 - `scripts/demo.sh`：修 Python 版本守卫与不可重放步骤（`stock.py quick`→`--brief`、不存在的 `market.py`→指数快照）。
@@ -184,6 +166,7 @@
 - **口径 docstring 更正**：Wilder 与通达信/同花顺 SMA 公式数学恒等，真实差异来自初始化/预热与 2 位小数舍入；真正会大幅分叉的是 Cutler/EMA 口径（约 15%–17% 判定相反）。
 - **报告/摘要接线**：`technical.py` RSI 段新增背离/趋势回调/多周期/数据质量行；`stock_analysis` 摘要保留完整 `rsi_data`；screener 结果新增 `rsi_zone`。
 - **data**: 全市场行情改腾讯批量预取，5382 只 10.2s
+- **scripts**: 删除死代码 long_term/valuation_ext 并补 .gitignore
 
 ### Fixed（2026-11-27 分模块深度审查 P0 × 5 + P1 × 30）
 - **分模块深度审查（2026-11-27）P0 × 5 + P1 × 30 全量修复**（报告见 `docs/code-review-2026-11-27.md`，12 模块并行审查 + 关键项二次独立复现）：
@@ -216,6 +199,9 @@
 - **stock**: add a dedicated quick-mode report template
 - **positioning**: establish single source of truth and drop unverified claims
 - **technical**: 补北交所与停牌样本实测结论
+- 记录第二轮审查整改与最终验证口径
+- 同步 2026-11-30 审查修复记录与定位数字
+- 新增 2026-11-30 深度审查与多角色功能审查报告
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -285,6 +271,21 @@
 - **scripts**: 兼容 akshare 接口改名避免数据源失效
 - **technical**: RSI 提醒过滤预热期并对齐证据基线
 - **technical**: RSI 标记停牌缺口并警示复牌跳空
+- **backtest**: walk-forward 日期轴保留 engine.get_kline 取数入口
+- **ci**: 三入口门禁对齐 + 文档链接/数字单源校验
+- **ci**: npm 分发补 .dsh/skills 与 debate 依赖，契约测试防假绿
+- **portfolio**: web token 脱敏与安全响应头
+- **backtest**: PE 未知中性化/OOS 写侧 TTL/walk-forward 日期轴/尾根对齐
+- **scripts**: CLI 失败契约第二半收口并统一 JSON 免责
+- **data**: 指数身份/多标的血缘/北京时区/收盘后陈旧价四项收口
+- **scripts**: demo.sh 修复不可重放步骤并加 Python 版本守卫
+- **scripts**: 聚合型 CLI 失败契约 + events 假绿 + monitor 真实探活
+- **portfolio**: 破位语义/假回撤/集中度/自选/停牌五项收口
+- **technical**: K 线质量按事实判级并在文本/JSON 透出
+- **data**: 复权口径契约显式化 + 腾讯 K 线 host 兜底
+- **experts**: debate 子进程改 sys.executable 且空数据全弃权
+- **stock**: 入口注入项目根，修复 /stock 评分静默失真
+- **technical**: 缠论笔改标准链式构建，修复同向/不连续
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
@@ -297,6 +298,8 @@
 - **ci**: 忽略分析 skill 生成的 reports 报告产物
 - **test**: 修正歧义变量名l以满足ruff E741
 - **data**: 因子 IC 移出 tracked 并加不可用守卫
+- **scripts**: rebase 后重新生成 commands.json（合入远端 RSI 脚本）
+- **ci**: 修复并行提交遗留的 black/ruff 违约
 
 ### Other
 - merge: fixture 化执行口径测试 + E0 两腿基准
