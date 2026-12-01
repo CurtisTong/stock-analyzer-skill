@@ -483,3 +483,50 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 5. **定位数字单源**：`check_doc_numbers.py` 已把 29 条声明纳入 exact/floor/drift 校验，但 positioning/README 的"实测 3869/3857/247"仍是手写值（drift 内），待下一轮改为由脚本生成或自动回写。
 
 > 第二轮最终验证：`pytest tests/` → **4047 passed / 19 skipped**（第一轮 3949 → +98 项）；12 项门禁（含新增文档链接/数字校验）+ 三层 mypy + black/ruff 全绿；`tests/contracts` 在 node/npm 可用环境 277 + 8 项通过。
+
+---
+
+## 15. 第三轮修复记录（2026-12-01，对应 §14.5 遗留）
+
+用户要求"push 后继续后续任务"：先 rebase 远端 8 个 RSI 提交并 push 前两轮成果（`1fe3ad5`），随后按 §14.5 推进第三轮。
+
+### 15.1 data 缺失语义与收盘穿透
+
+| 项 | 修复 | 取舍/验证 |
+| :-- | :-- | :-- |
+| K 线 amount 缺失 | `KlineBar.amount_missing` 标记 + 缺失源写 None（序列化 null）；Amihud 缺失返回 None；regime 缺失不出 `turnover`；hot_rank 缺失用 `volume×均价` 估算并披露 | 不用 `Optional[float]`：全仓仍有多处 `bar.amount > 0` 比较且不在本轮范围，None 会 TypeError；保留 0 占位 + 显式标记最稳 |
+| 新浪行情估值字段 | PE/PB/市值/换手率空串→None + `is_minimal/is_realtime`，信封置 None 判 degraded | 沿用项目"最小源"既有语义 |
+| 收盘后旧盘中日K | ≥15:00 + 交易日 + 缓存 fetch_time<15:00 → 强制重拉一次（120s 原子防抖；失败回退缓存+warning） | 14:30 缓存→15:05 重拉→再读不重拉；盘中/非交易日不触发 |
+| 未做 | screener 动量因子未接 `amihud_missing`（`momentum.py` 不在本轮允许清单）；`Quote` 对象内字段仍 0.0（仅信封层置 None） | 列入遗留 |
+
+### 15.2 回测与 CLI
+
+- 尾根对齐改"多数末根 + 剔除离群 + 截断半根"，`_align_pool_dates` 增量披露 `main_end_basis/last_day_distribution/dropped_details`；同质池指标与第二轮逐值一致（测试用基线锁定），异构池窗口不再被停牌票缩短。
+- `walk_forward._pool_date_axis` 与引擎主末根对齐，数据不足窗口补 `reason`；边界窗口（axis 恰长 160/161）测试覆盖。
+- `backtest -j` 全分支接 `attach_disclaimer`；engine 兼容 amount 缺失（透传 None）。
+- **未做**：`data/strategy_oos_validation.json` 未重跑（属产品决策 + 联网长任务；且本轮对齐/amount 口径已变，历史数字需刷新）。建议命令：
+  ```bash
+  python3 scripts/multi_stock_backtest.py --strategies balanced,ma_volume_momentum --update-validation --pool-type default
+  python3 scripts/multi_stock_backtest.py --strategies balanced,ma_volume_momentum --update-validation --pool-type large
+  ```
+
+### 15.3 工程/门禁
+
+- CI 两档覆盖率输出 XML 并 `upload-artifact@v4`（`coverage-full` / `coverage-core`，14 天）；`.gitignore` 补 `coverage*.xml`。本机用 `--cov-report=xml` 真实生成并解析验证，GH Actions 上传未真实触发（YAML 结构 + 本地生成替代）。
+- `check_doc_numbers.py --fix`：仅回写 drift 类历史实测值（floor/exact 保持人工、幂等）；本轮自动刷新 README 的 passed 数与 positioning 的 collect/测试文件数。
+- 删除 `scoring.yaml::long_term_weights` 死配置（对应已删 `business/long_term.py`），helpers docstring 同步。
+
+### 15.4 最终验证（第三轮）
+
+- `pytest tests/` → **4109 passed / 19 skipped**（第二轮 4047 → +62 项；含远端 RSI 新测试）
+- 12 项门禁 exit 0（含 `check_docs_links` / `check_doc_numbers --check` / `sync_ci_precommit` 三入口）；三层 mypy（247+23+30 文件）；black（585 文件）/ruff 全绿。
+- rebase 远端 `453eb98`（CHANGELOG 自动格式化）后重跑门禁与全量测试通过，再 push。
+
+### 15.5 仍未处理（建议第四轮）
+
+1. `strategies/factors/momentum.py` 接 `amihud_missing`（缺失→不惩罚升级为"显式中性/降级"）；`Quote` 对象内缺失字段语义统一。
+2. `require_date` 接线到 screener/backtest 收盘后跑批（本轮只做数据层穿透）。
+3. `data/strategy_oos_validation.json` 按新口径重跑（两池）。
+4. `screener` 默认裸数组是否改信封（破坏性，需产品决策）；`announcements/chip/chip_dist` "空结果=失败"口径确认。
+5. GitHub Actions 覆盖率制品真实上传验证（本机无 Actions）；npm 全局安装全链路验证。
+6. 定位数字的日期字段仍手工维护（`--fix` 不写日期）。
