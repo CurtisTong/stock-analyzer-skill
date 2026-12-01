@@ -497,7 +497,8 @@ class ScreeningService:
     def __init__(self):
         self.default_strategy = "balanced"
         # 2026-11-30 review §15.5-2：最近一次批量取数的数据未就绪告警
-        # （收盘后日 K 未刷新而被剔除的标的），供调用方透出，不改变 screen() 返回形状。
+        # （收盘后日 K 未刷新而被剔除的标的），供调用方透出；默认裸 list 契约
+        # 不变，第六轮起可通过 screen(envelope=True) 随信封一并透出。
         self.last_data_warnings: List[str] = []
 
     def screen(
@@ -505,7 +506,8 @@ class ScreeningService:
         codes: List[str],
         strategy: str = "balanced",
         filters: Optional[Dict[str, Any]] = None,
-    ) -> List[Dict[str, Any]]:
+        envelope: bool = False,
+    ) -> List[Dict[str, Any]] | Dict[str, Any]:
         """
         选股筛选。
 
@@ -513,11 +515,18 @@ class ScreeningService:
             codes: 股票代码列表
             strategy: 策略名称
             filters: 筛选条件
+            envelope: 可选信封（第六轮，§17.5-4）。默认 False 保持旧契约**裸
+                list** 不变；True 时返回 ``{rows, data_quality, data_warnings}``，
+                判级复用 ``common.data_quality``（与 screener CLI 同一实现），
+                空结果/全失败按 CLI 的 ``no_data`` 语义落 ``data_quality.status=
+                failed``（见 :meth:`_screen_envelope`）。
 
         Returns:
-            筛选结果列表
+            筛选结果列表（envelope=False）或信封 dict（envelope=True）
         """
         filters = filters or {}
+        # 每次调用重置告警：避免上一次批量取数的未就绪告警泄漏到本次信封。
+        self.last_data_warnings = []
 
         # 验证策略（走锁内 API 而非直读 STRATEGIES）
         if not strategy_exists(strategy):
@@ -534,7 +543,8 @@ class ScreeningService:
                 logger.warning(f"跳过无效代码: {c}")
 
         if not normalized_codes:
-            return []
+            results: List[Dict[str, Any]] = []
+            return self._screen_envelope(results, normalized_codes) if envelope else results
 
         # 获取行情数据
         quotes = get_quotes(normalized_codes)
@@ -573,7 +583,50 @@ class ScreeningService:
         # 排序
         results.sort(key=lambda r: r.get("score", 0), reverse=True)
 
+        if envelope:
+            return self._screen_envelope(results, normalized_codes)
         return results
+
+    def _screen_envelope(self, rows: List[Dict[str, Any]], requested_codes: List[str]) -> Dict[str, Any]:
+        """把 screen() 结果包成 ``{rows, data_quality, data_warnings}`` 信封。
+
+        第六轮（docs/code-review-2026-11-30.md §17.5-4）：旧 API 返回裸 list，
+        消费方无法区分"跑完了没选到"与"取数全失败/股票池无效"（与 P1-21 同类
+        假绿问题）。本方法**不改变默认契约**（``screen(envelope=False)`` 仍返回
+        裸 list），只在显式要求时给出可机读信封：
+
+        - ``data_quality``：复用 ``common.data_quality.envelope_rows``（与
+          screener CLI 的 ``_json_payload_for_rows`` 同一判级实现）。传入请求侧
+          代码后，"全部标的未返回"判 ``failed``、"部分缺失"判 ``degraded``、
+          正常判 ``ok``，并带 ``conclusions_allowed`` 供下游收紧结论强度。
+        - ``data_warnings``：本次批量取数的收盘后未就绪告警（
+          ``self.last_data_warnings``）；盘中/非交易日为空列表。
+        - 空结果/全失败：screener CLI 对空结果走 ``emit_error(..., code="no_data")``
+          且非 0 退出，**不得输出 ok 假绿**；本方法不能退出进程，因此把同一语义
+          落在 ``data_quality.status=failed`` / ``conclusions_allowed=False``
+          上（rows 保持空列表，不伪造行）。
+
+        Args:
+            rows: ``screen()`` 产出的结果行（含被硬过滤的 rejected 行）。
+            requested_codes: 本次请求的归一化代码（用于行级缺失判级）。
+
+        Returns:
+            ``{"rows": [...], "data_quality": {...}, "data_warnings": [...]}``
+        """
+        from common import data_quality as dq
+
+        warnings = list(self.last_data_warnings)
+        payload = dq.envelope_rows(
+            rows,
+            codes=requested_codes or None,
+            requested_count=len(requested_codes) or None,
+        )
+        data_quality = payload["data_quality"]
+        if not rows:
+            # CLI 语义：空结果 = no_data（emit_error 非 0 退出），不得判 ok。
+            data_quality["status"] = dq.STATUS_FAILED
+            data_quality["conclusions_allowed"] = False
+        return {"rows": payload["rows"], "data_quality": data_quality, "data_warnings": warnings}
 
     def _prefetch_finance(self, codes: List[str]) -> Dict[str, List[dict]]:
         """预获取财务数据。"""

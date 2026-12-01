@@ -378,6 +378,18 @@ def _progress(*parts, **kwargs):
     print(*parts, file=stream, **kwargs)
 
 
+def _iso_date_arg(value: str) -> str:
+    """argparse 类型：校验并规范化 ``YYYY-MM-DD``（非法值直接报错，不静默忽略）。
+
+    第六轮（§17.5-4）：``--eval-end-date`` 会决定日期轴截断与窗口锚定，格式错误
+    若被静默放过会变成"按字符串比较的任意日期"，必须在入口拒绝。
+    """
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"日期格式需为 YYYY-MM-DD，实际 {value!r}") from exc
+
+
 def _payload_has_result(payload: dict) -> bool:
     """按**输出形状**判断本次回测是否真的拿到了结果（review P1，2026-11-27）。
 
@@ -541,8 +553,21 @@ def main():
         default=5,
         help="Walk-forward 窗口数量（默认 5）",
     )
+    parser.add_argument(
+        "--eval-end-date",
+        type=_iso_date_arg,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="Walk-forward 评估截止日期（默认最新一日；历史截止场景日期轴与评估"
+        "都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）",
+    )
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()
+
+    # §17.5-4：--eval-end-date 只对 walk-forward 生效，其它分支静默忽略会误导
+    # 用户以为回测按截止日跑了（实际没有），入口直接拒绝。
+    if args.eval_end_date and not args.walk_forward:
+        parser.error("--eval-end-date 仅用于 --walk-forward")
 
     # P0-5：JSON 模式下进度输出必须离开 stdout，否则整段输出无法被 json.loads
     global _JSON_MODE
@@ -593,7 +618,9 @@ def main():
         _progress(
             f"\n🔄 Walk-forward 回测: {args.strategy} "
             f"(train={args.train_days}d, test={args.test_days}d, "
-            f"windows={args.n_windows}, top={args.top})",
+            f"windows={args.n_windows}, top={args.top}"
+            + (f", eval_end={args.eval_end_date}" if args.eval_end_date else "")
+            + ")",
         )
         config = WalkForwardConfig(
             strategy_name=args.strategy,
@@ -602,6 +629,8 @@ def main():
             test_days=args.test_days,
             n_windows=args.n_windows,
             top_n=args.top,
+            # §17.5-4：历史截止场景的配置入口（默认 None = 最新一日，行为不变）
+            eval_end_date=args.eval_end_date,
         )
         wf_result = run_walk_forward(config)
         d = wf_result.to_dict()

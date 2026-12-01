@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-01T01:07:57Z",
+    "generated_at": "2026-12-01T08:34:35Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 48,
     "version": "2",
@@ -95,6 +95,7 @@
         "--train-days",
         "--test-days",
         "--n-windows",
+        "--eval-end-date",
         "-j",
         "--json"
       ],
@@ -284,6 +285,14 @@
           "default": 5,
           "type": "int",
           "help": "Walk-forward 窗口数量（默认 5）"
+        },
+        {
+          "flags": [
+            "--eval-end-date"
+          ],
+          "required": false,
+          "type": "_iso_date_arg",
+          "help": "Walk-forward 评估截止日期（默认最新一日；历史截止场景日期轴与评估都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）"
         },
         {
           "flags": [

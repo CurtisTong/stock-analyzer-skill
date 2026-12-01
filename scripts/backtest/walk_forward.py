@@ -25,6 +25,7 @@
 
 import logging
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Optional
 
 from common.exceptions import DataNotReadyError
@@ -48,6 +49,10 @@ class WalkForwardConfig:
         top_n: 每轮选股数量
         holding_days: 持有天数
         step_days: 窗口滚动步长（默认 = test_days，无重叠）
+        eval_end_date: 评估截止日期（ISO 'YYYY-MM-DD'）。None = 最新一日
+            （第五轮行为不变）；显式给出时日期轴截断到该日、窗口整体后移，
+            使最后一个 OOS 窗口的末端日期正好落在该日（历史截止场景：轴与
+            评估都不要求当日收盘 bar）。
     """
 
     strategy_name: str
@@ -60,6 +65,14 @@ class WalkForwardConfig:
     step_days: int = 0  # 0 时自动设为 test_days
     atr_stop_multiplier: float | None = None  # ATR 止损倍数（None=固定 -8%）
     trailing_stop_pct: float | None = None  # 移动止盈回撤比例（None=固定 +20%）
+    # 第六轮（§17.5-4）：_pool_date_axis 早已支持 eval_end_date 参数但无配置入口，
+    # 历史截止场景（"as of 某日"）只能改内部函数。显式给出时：
+    # - 日期轴取数截断到该日（主末根 ≤ 截止日），并因 eval_end_date < 当日而不传
+    #   require_date（历史回测口径）；
+    # - 窗口整体后移，最后一个 OOS 窗口末端 = 截止日；
+    # - 引擎取数深度追加"截止日→今天"的日历日数，保证截止日前的窗口历史可取到。
+    # 默认 None = 最新一日，第五轮行为完全不变。
+    eval_end_date: str | None = None
 
 
 @dataclass
@@ -93,6 +106,8 @@ class WalkForwardResult:
                 "n_windows": self.config.n_windows,
                 "top_n": self.config.top_n,
                 "holding_days": self.config.holding_days,
+                # 第六轮：显式评估截止日随结果透出（None = 最新一日，默认行为不变）
+                "eval_end_date": self.config.eval_end_date,
             },
             "n_valid_windows": self.n_valid_windows,
             "oos_returns": self.oos_returns,
@@ -150,6 +165,55 @@ def _calc_max_drawdown(returns: list) -> float:
         if dd > max_dd:
             max_dd = dd
     return max_dd * 100
+
+
+def _normalize_eval_end_date(value: Optional[str]) -> Optional[str]:
+    """规范化 walk-forward 评估截止日期（第六轮，§17.5-4）。
+
+    日期轴截断/窗口锚定都依赖 ISO 字符串比较，非法值会被误当"很远的历史/未来"，
+    因此**显式报错**而不是静默忽略。
+
+    Args:
+        value: ``WalkForwardConfig.eval_end_date``；None/空串 = 最新一日（不截断）。
+
+    Returns:
+        'YYYY-MM-DD' 或 None。
+
+    Raises:
+        ValueError: 不是合法 ISO 日期。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"eval_end_date 需为 YYYY-MM-DD，实际 {value!r}") from exc
+
+
+def _eval_end_extra_bars(eval_end_date: Optional[str]) -> int:
+    """评估截止日早于今天时的额外取数深度（日历日上界 + 10 根冗余）。
+
+    ``get_kline`` 只返回最近 datalen 根（右对齐"今天"）：固定 datalen 在历史
+    截止日越早时越可能取不到截止日之前足够的窗口历史。按"截止日 → 今天"的
+    日历日数多取（日历日数 ≥ 交易日数，是安全上界），再留 10 根冗余，保证
+    截断到截止日后日期轴仍覆盖全部窗口。None/未来日期 → 0（默认行为不变）。
+    """
+    if not eval_end_date:
+        return 0
+    try:
+        target = date.fromisoformat(eval_end_date)
+    except ValueError:
+        return 0
+    try:
+        from dev.clock import market_now
+
+        today = market_now().date()
+    except Exception:  # noqa: BLE001 - 时钟不可用时退到本机日期，只影响取数深度
+        today = datetime.now().date()
+    return max(0, (today - target).days) + 10
 
 
 def _axis_require_date(eval_end_date: Optional[str] = None) -> Optional[str]:
@@ -215,6 +279,11 @@ def _build_pool_date_axis(
     ``DataNotReadyError`` 时把该票**剔除出日期轴候选**（不重试、不等待——
     日期轴是辅助数据，不占用跑批/引擎的重试预算；也不得用旧/半根 bar 顶替），
     同时写入调用方 ``errors`` 并返回结构化披露。
+
+    §17.5-4（2026-11-30 审查第六轮）：``eval_end_date`` 从"只影响 require_date
+    的 gate"扩展为**日期轴截止日**——取到的序列先截断到 ``day <= eval_end_date``
+    再参与主末根投票与轴构建，因此轴主末根 ≤ 截止日（历史截止场景不会把截止日
+    之后的数据带进窗口）；None = 不截断（第五轮行为不变）。
     """
     from common import parallel_fetch_dict, normalize_quote_code
 
@@ -239,7 +308,11 @@ def _build_pool_date_axis(
         "main_end": "",
         "main_end_basis": "",
         "mode": "index",  # 日期轴不可用时调用方回退绝对下标窗口
-        "note": "walk-forward 窗口日期轴；历史窗口（eval_end_date < 当日）不要求当日收盘 bar",
+        "eval_end_date": eval_end_date,
+        "note": (
+            "walk-forward 窗口日期轴；eval_end_date 给定时截断到该日（历史截止，"
+            "不要求当日收盘 bar）；未给定时锚定最新一日"
+        ),
         "after_close_require_date": {
             "enabled": require_date is not None,
             "require_date": require_date,
@@ -270,7 +343,16 @@ def _build_pool_date_axis(
         if errors is not None:
             errors.append(msg)
 
-    series = [bars for bars in fetched.values() if bars and len(bars) >= MIN_HISTORY]
+    # §17.5-4：历史截止日先截断再参与主末根投票/长度统计（截止日之后的数据
+    # 不得进入日期轴；否则窗口末端会越过用户声明的评估截止日）。
+    series = []
+    for bars in fetched.values():
+        if not bars:
+            continue
+        if eval_end_date:
+            bars = [bar for bar in bars if bar.day <= eval_end_date]
+        if len(bars) >= MIN_HISTORY:
+            series.append(bars)
     disclosure["candidate_count"] = len(series)
     if not series:
         return [], disclosure
@@ -319,6 +401,9 @@ def _pool_date_axis(
     当日收盘 bar），判定见 :func:`_axis_require_date`；``DataNotReadyError``
     的票被剔除出日期轴候选并在 ``errors`` 留痕（见 :func:`_build_pool_date_axis`）。
 
+    §17.5-4（2026-11-30 审查第六轮）：``eval_end_date`` 现在是**日期轴截止日**
+    （截断到该日，主末根 ≤ 截止日）；None = 最新一日（第五轮行为不变）。
+
     取数失败/无数据时返回 []，调用方回退到旧的绝对下标窗口（单票场景行为
     不变，并在 ``errors`` 里留痕）。
     """
@@ -343,18 +428,29 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
        datalen 必须恒定，否则 eval 边界与真实日期错位、OOS 全部重叠）。
     2. 构建池级日期轴，把窗口偏移翻译成真实日期（P1-3，2026-11-30 第二轮：
        绝对 bar 下标在异构历史长度股票池下会错位）。对每个窗口 w：
-       - IS 评估段 = 日期轴 [MIN_HISTORY, w*step + train_days)
-       - OOS 评估段 = 日期轴 [w*step + train_days, w*step + train_days + test_days)
+       - IS 评估段 = 日期轴 [MIN_HISTORY, window_offset + w*step + train_days)
+       - OOS 评估段 = 日期轴 [window_offset + w*step + train_days,
+         window_offset + w*step + train_days + test_days)
        - 日期轴不可用时回退旧下标口径（eval_start/eval_end）。
     3. 在 IS 段运行 simulate_strategy（引擎按每只票自身日期映射 index）
     4. 在 OOS 段运行 simulate_strategy
     5. 汇总所有窗口的 OOS 收益
+
+    §17.5-4（2026-11-30 审查第六轮）：``config.eval_end_date`` 显式给出时，
+    日期轴截断到该日、``window_offset`` 使最后一个 OOS 窗口末端 = 截止日
+    （历史截止场景：轴与评估都不要求当日收盘 bar）；默认 None 时
+    ``window_offset=0``，与第五轮行为完全一致。
 
     Returns:
         WalkForwardResult 含 OOS 夏普/胜率/回撤 + IS 参考
     """
     result = WalkForwardResult(config=config)
     step = config.step_days or config.test_days
+    # §17.5-4（第六轮）：评估截止日（None = 最新一日，第五轮行为不变）。
+    # 历史截止日越早，取数越需要更深：按"截止日→今天"的日历日数追加深度，
+    # 保证截断到截止日后日期轴/引擎仍覆盖全部窗口历史。
+    eval_end_date = _normalize_eval_end_date(config.eval_end_date)
+    extra_bars = _eval_end_extra_bars(eval_end_date)
 
     # P0-1 修复：get_kline 只返回最近 datalen 根（bars 永远右对齐"今天"），
     # 引擎把 datalen 设为 MIN_HISTORY + total_days + 10，并把 eval 边界当 bars
@@ -362,7 +458,10 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     # 窗口映射到同一段真实日期、IS 还覆盖自己的 OOS。
     # 所有窗口统一传覆盖全部窗口所需的最大数据深度，datalen 恒定。
     max_total_days = (config.n_windows - 1) * step + config.train_days + config.test_days
-    datalen = MIN_HISTORY + max_total_days + 10
+    # 引擎内部 datalen = MIN_HISTORY + total_days + 10；传入"含截止日历史深度"的
+    # total_days，让引擎也能取到截止日之前的窗口历史（默认 extra_bars=0 不变）。
+    fetch_total_days = max_total_days + extra_bars
+    datalen = MIN_HISTORY + fetch_total_days + 10
 
     # P1-3（2026-11-30 第二轮）：窗口改用**日期口径**。
     # 绝对 bar 下标在异构历史长度股票池下 OOS/IS 日期错位（280 根 vs 200 根
@@ -374,12 +473,24 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     # errors/date_axis 留痕（不重试、不用旧/半根 bar）。日期轴以"最新一日"
     # 数据为锚（eval_end_date 为空 → 与引擎最新一日同口径）；各窗口的历史
     # 评估段仍由引擎侧 gate（eval_end_date < 当日）保证不传 require_date。
-    axis, axis_disclosure = _build_pool_date_axis(config.codes, datalen, errors=result.errors)
+    #
+    # §17.5-4（2026-11-30 审查第六轮）：eval_end_date 显式给出时，日期轴截断到
+    # 该日（见 _build_pool_date_axis），窗口整体后移使最后一个 OOS 窗口末端正好
+    # 落在截止日——历史截止场景下轴与评估都不要求当日收盘 bar。
+    axis, axis_disclosure = _build_pool_date_axis(
+        config.codes, datalen, eval_end_date=eval_end_date, errors=result.errors
+    )
     result.date_axis = axis_disclosure
     date_mode = len(axis) > MIN_HISTORY
+    # 历史截止：窗口整体后移，让最后一个 OOS 窗口的 test_end 索引 = 轴末根，
+    # 即 oos_end_date == eval_end_date（轴主末根 ≤ 截止日；数据在该日缺失时
+    # 自然落到最近的前一交易日）。None（默认）→ offset=0，第五轮行为不变。
+    window_offset = 0
+    if date_mode and eval_end_date:
+        window_offset = max(0, len(axis) - 1 - max_total_days)
 
     for w in range(config.n_windows):
-        train_start = w * step
+        train_start = window_offset + w * step
         train_end = train_start + config.train_days
         test_start = train_end
         test_end = test_start + config.test_days
@@ -429,7 +540,9 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             "top_n": config.top_n,
             "holding_days": config.holding_days,
             # P0-1：数据深度对所有窗口恒定，不能用 train_end 表达历史区间。
-            "total_days": max_total_days,
+            # §17.5-4：历史截止场景追加"截止日→今天"的深度，窗口在截断后的
+            # 日期轴上才能取到截止日之前足够的历史。
+            "total_days": fetch_total_days,
             "atr_stop_multiplier": config.atr_stop_multiplier,
             "trailing_stop_pct": config.trailing_stop_pct,
         }
