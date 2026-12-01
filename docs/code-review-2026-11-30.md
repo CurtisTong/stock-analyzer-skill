@@ -655,3 +655,50 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 3. `ScreeningService.screen()` 默认信封化决策；`walk-forward` 日期轴 `eval_end_date` 的 CLI 别名/文档章节。
 4. 停牌/退市票在 `not_ready_count` 中的语义分离（stale vs invalid）；OOS 重跑脚本化（避免手工两次复跑）。
 5. 覆盖率趋势制品长期化（当前仅上传 XML，无基线对比）。
+
+---
+
+## 19. 第七轮修复记录（2026-12-01，对应 §18.5 遗留）
+
+### 19.1 OOS 刷新脚本化（§18.5-4）
+
+- 新增 `scripts/dev/oos_refresh.py`：
+  - **门禁**：复用 `after_close_require_date(240)` 单源，交易日 ≥15:00 才放行；否则 exit 2 并提示 `--force`（放行时写入"可能受盘中半根/上游修订影响"风险告警）。
+  - **串行两池**：按 `--pool-types default,large` 顺序调 `multi_stock_backtest.py --update-validation -j`；逐池校验 stdout 纯 JSON；任一池失败立即停止并报告已完成池。
+  - **写后校验**：`data/strategy_oos_validation.json` 的 `validated_at` 必须在本次运行窗口内（ε=300s）、指纹非空、状态合法；用读侧 `evaluate_multi_pool` 复核 `oos_verified` 与池明细一致。
+  - **末根抽样**：`--verify-last-bar N`（默认 5，0 关闭）从两池确定性抽样，`get_kline(require_date=当日)` 校验；失败默认报告、`--strict` 才 exit 1。
+  - **复跑一致性**：`--reproduce` 对 default 池再跑一次**不带 `--update-validation`**（不写 JSON），前后 SHA256 证明 JSON 未被改写，指标差异超容差只告警；结构失败 exit 1。
+  - **输出**：`-j` stdout 纯 JSON、进度 stderr；报告落 `reports/oos_refresh_<ts>.json`（gitignored）。
+- `docs/strategy-validation.md` 新增"一键重跑（脚本化）"章节（时段建议 16:00 后、门禁/校验语义、与手工命令关系、失败排查）。
+- **遗留**：脚本首跑未真实触发两池（仅 mock + dry-run，避免并行污染 OOS JSON）；首次真实运行需观察 `multi_stock_backtest -j` 纯 JSON 与 15:00–16:00 上游 bar 修订导致的复跑漂移。
+
+### 19.2 not_ready stale / invalid 语义分离（§18.5-4）
+
+- 分类：`actual_date` 为空/非法 → `invalid`；末根距要求日期 **>120 个交易日** → `invalid`；其余 → `stale`（120 交易日 ≈6 个月，对齐沪深交易所长期停牌口径；节假日表未覆盖年份退化为只剔周末，方向偏保守）。
+- 共用实现放 `business/screening_service.py`（`classify_not_ready` 等 4 个 helper），screener 与 backtest 同源；引擎披露新增 stale/invalid 计数与代码、阈值字段，旧 `not_ready_count/codes` 保留；告警分段"未刷新 N 只 / 无效或长期停牌 M 只"。
+- **遗留**：walk-forward 日期轴的 `after_close_require_date` 仍只有聚合字段（`walk_forward.py` 当轮不在清单内）；极端"源故障返回空 bar"会被归 invalid（可后续用 `details.source` 细分）。
+
+### 19.3 覆盖率趋势基线门禁（§18.5-5）
+
+- `scripts/dev/coverage_check.py` 解析两档 coverage XML 的 line-rate，对比 `data/coverage_baseline.json`（full 59.46% / core 71.29%，来源 CI f58b1e1 实测；**不使用本机 3.15 数字**）；`actual < baseline - 1.0pp` 才失败（-1.00pp 边界仍通过），缺 XML 跳过告警，`--update` 回写并刷新 `recorded_at`/`source`，`-j` 纯 JSON。
+- `.github/workflows/ci.yml` 在两档覆盖率 step 之后新增 `coverage_check.py --check`（复用同 job 已生成的 XML）；既有阈值（48/57）与 artifact 上传不变。
+- **遗留**：新 step 未镜像到 pre-commit/release 的 `sync_ci_precommit` 登记（当轮允许文件不含配置）；首次真实 CI 若因并行改动净降 >1pp 会红，需评审后 `--update`；缺 XML 时静默 skip 属设计（前序 step 会先红）。
+
+### 19.4 CLI 别名与文档
+
+- `backtest` 增 `--oos-end-date`（与 `--eval-end-date` 同 dest/同校验/同 help），`skills/backtest/SKILL.md` 补历史截止用法；`commands.json` 重生成。
+
+### 19.5 最终验证（第七轮）
+
+- `pytest tests/` → **4297 passed / 20 skipped**（第六轮 4218 → +79）；12 项门禁 exit 0；三层 mypy（249+23+30）；black（597 文件）/ruff。
+- `check_doc_numbers --fix` 刷新 collect 4313 / passed 4297 / 测试文件 262。
+- 已 rebase 远端 `5d2b086`（CHANGELOG auto）后提交。
+
+### 19.6 仍未处理（建议第八轮）
+
+1. **覆盖率趋势门禁登记到三入口**（pre-commit/release 的 `sync_ci_precommit` 白名单 + hook），否则只有 CI 入口生效。
+2. `screener` 默认裸数组信封化 / `announcements/chip/chip_dist` 空结果口径（破坏性，需产品确认）。
+3. `ScreeningService.screen()` 默认信封化决策；`walk-forward` 日期轴 `eval_end_date` 在 `strategy-validation.md` 的专门章节（当前仅在 SKILL/帮助中）。
+4. **OOS 脚本首跑真实两池**（16:00 后串行）并归档报告；把 `--reproduce` 差异与上游修订窗口写成运维手册。
+5. GitHub Actions 真实触发验证（覆盖率制品 + 趋势门禁 step 的真实执行）；npm 全局安装 + 真实 `claude` CLI 分支。
+6. `walk-forward` 日期轴 `not_ready` 语义分离；`data/coverage_baseline.json` 随 CI Python 版本升级的刷新流程文档化。
