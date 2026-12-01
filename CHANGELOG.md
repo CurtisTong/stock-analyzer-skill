@@ -55,22 +55,15 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-01 第三轮审查整改：缺失语义 / 收盘穿透 / 尾根对齐 / 覆盖率制品）
-
 > 依据：`docs/code-review-2026-11-30.md` §14.5 遗留清单（第三轮）。全量 `pytest tests/` → **4109 passed / 19 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **data 缺失语义与收盘穿透（3 项）**
-
 - **K 线 amount 缺失当 0**（`data/types.py`、`data/__init__.py`、`technical/pipeline.py`、`strategies/regime/detector.py`、`hot_rank.py`）：新增 `KlineBar.amount_missing` 显式标记，无 amount 源（sina/akshare/efinance）写 None、`to_dict()` 序列化为 `null`；`_calc_amihud` 样本缺失返回 `None`（不再以 0 冒充"流动性最好"并在动量因子中免罚）；regime 只统计有 amount 的 bar，全部缺失时不出 `turnover` 键（不伪造缩量）；`hot_rank` 缺失时用 `volume×均价` 估算并披露 `amount_recent_estimated`。保留 `float 0.0` 占位 + 标记（最小侵入，避免全仓 `bar.amount > 0` 比较在 None 上 TypeError）。
 - **新浪行情估值字段缺失当 0**（`common/parsers.py`）：PE/PB/总市值/流通市值/换手率空串改 None，并标 `is_minimal=True` + `is_realtime=True`；信封层 `neutralize_minimal_quotes` 置 None、quote 域 degraded、`conclusions_allowed=False`。
 - **收盘后旧盘中日 K 穿透**（`data/__init__.py`）：`get_kline(scale=240)` 在"北京时间 ≥15:00 + 交易日 + 缓存 fetch_time 为当日 <15:00"时**强制重拉一次**（原子防抖 120s，并行 screener 不重复拉；重拉失败回退缓存 + warning），不再把未收线盘中价当收盘价。新增 29 项测试。
-
 **回测与 CLI（2 项）**
-
 - **尾根对齐改"多数末根"**（`backtest/engine.py`）：新增 `_pool_main_end`（严格多数众数；平局取较低中位数，偏截断不偏剔除）；晚于主末根截断半根、早于主末根剔除并披露 `main_end_basis/last_day_distribution/dropped_details`，停牌离群票不再缩短全池窗口；`walk_forward._pool_date_axis` 末日与引擎主末根对齐，数据不足窗口补机器可读 `reason`。新增 15 项测试。
 - **backtest `-j` 免责**（`backtest/cli.py`）：默认/`--all`/`--walk-forward`/`--optimize` 失败与成功分支顶层统一 `attach_disclaimer`；engine 兼容 data 层 `amount_missing/None`（不伪造 0）。
-
 **工程与门禁（2 项）**
-
 - **覆盖率基线制品**（`.github/workflows/ci.yml`、`.gitignore`）：checks job 两档覆盖率输出 `coverage-full.xml` / `coverage-core.xml` 并 `upload-artifact@v4`（保留 14 天、artifact 名不同），阈值仍来自 `.coveragerc(-core)`，制品可复核；`.gitignore` 补 `coverage*.xml`。
 - **数字单源 `--fix` 与死配置清理**（`scripts/dev/check_doc_numbers.py`、`scripts/config/scoring.yaml`、`scripts/data/helpers.py`）：`--fix` 仅回写 drift 类历史实测值（floor/exact 保持人工，幂等），本轮自动刷新 README/positioning 的 passed/collect/测试文件数；删除 `long_term_weights` 死配置并修正 helpers docstring。
 
@@ -222,6 +215,7 @@
 - 记录第二轮审查整改与最终验证口径
 - 同步 2026-11-30 审查修复记录与定位数字
 - 新增 2026-11-30 深度审查与多角色功能审查报告
+- 记录第三轮整改（缺失语义/收盘穿透/尾根对齐/覆盖率制品）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -306,6 +300,9 @@
 - **experts**: debate 子进程改 sys.executable 且空数据全弃权
 - **stock**: 入口注入项目根，修复 /stock 评分静默失真
 - **technical**: 缠论笔改标准链式构建，修复同向/不连续
+- **ci**: 覆盖率 XML 基线制品 + 数字单源 --fix + 死配置清理
+- **backtest**: 尾根对齐改多数末根 + 数据不足窗口披露 + JSON 免责
+- **data**: amount/估值字段缺失语义 + 收盘后旧盘中日K穿透
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
