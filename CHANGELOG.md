@@ -55,20 +55,13 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-01 第五轮审查整改：Quote 缺失消费端 / require_date 收口 / OOS 重算）
-
 > 依据：`docs/code-review-2026-11-30.md` §16.5 遗留清单（第五轮）。全量 `pytest tests/` → **4198 passed / 20 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **Quote 缺失语义收口（1 项）**
-
 - **剩余消费端改用 `is_missing()`/`to_dict()`**（`sector.py`、`hot_rank.py`、`sector_etf_strength.py`、`business/screening_service.py`）：缺失 PE/换手/市值不再以 0 参与排序/筛选/展示——sector 表格缺失列显示 `-`、JSON 输出 `null` + `missing_fields`；hot_rank 换手缺失不再被当"零成交"剔除、热度分用中性代理并披露；`_hard_filter` 的 total_cap 缺失**不再误报"市值过小"**（跳过市值硬过滤并写 `data_warnings`），真实小市值仍拒。新增 16 项测试。
-
 **跑批与 walk-forward 收口（2 项）**
-
 - **`require_date` 重试预算**（`business/screening_service.py`）：默认 **2 次重试、×2 指数退避、单票总等待硬上限 10s**（`STOCK_KLINE_REQUIRE_DATE_RETRIES` / `_RETRY_DELAY` 可配），批量剔除告警按真实 attempts 显示；backtest 引擎告警同步改为真实重试次数，不再写死"已重试 1 次"。新增 7 项重试预算测试。
 - **walk-forward 日期轴接 `require_date`**（`backtest/walk_forward.py`）：复用 `after_close_require_date` 单源判定——交易日 ≥15:00 且最新一日才传；历史窗口不传；`DataNotReadyError` 单次剔除候选并写 `errors`/披露（不重试、不用旧 bar）；`WalkForwardResult` 新增 `date_axis` 披露。新增 12 项测试。
-
 **OOS 数据按新口径重算（1 项）**
-
 - **两池四组重算**（`data/strategy_oos_validation.json`）：balanced default **-17.69% / 胜率 23.1% / 224 只**、large **-8.32% / 28.6% / 54 只**；ma_volume_momentum default **-27.02% / 23.1% / 224 只**、large **-11.48% / 35.7% / 54 只**（均 2026-12-01）。四池全部 **in_sample**（状态机判定，未手工改），池级 `validated_at` + `universe_fingerprint` 齐全（写侧 TTL/指纹实测生效）；default 池指纹更新为 `83e73ccb`。
 - 同时修复 `multi_stock_backtest -j --update-validation` 的写侧进度污染 stdout（JSON 模式改 stderr，`json.loads` 恢复纯净）。
 - 定位证据链同步：`docs/positioning.md` 证据行、`docs/strategy-validation.md` 表格/JSON 节选、`methodology.md` 现状披露全部更新为新数字与日期（消除"positioning 已更新、其它文档仍旧"的新漂移）。
@@ -247,6 +240,7 @@
 - 新增 2026-11-30 深度审查与多角色功能审查报告
 - 记录第三轮整改（缺失语义/收盘穿透/尾根对齐/覆盖率制品）
 - 记录第四轮整改（因子缺失语义/收盘后 require_date/数字日期/npm 链路）
+- 记录第五轮整改（Quote 缺失消费端/require_date 收口/OOS 重算）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -337,6 +331,9 @@
 - **ci**: 数字 --fix 自动维护日期 + npm 安装链路离线契约
 - **scripts**: 收盘后跑批接线 require_date，半根 bar 不再静默当收盘
 - **data**: 因子缺失语义收口（amihud_missing/Quote.missing_fields）
+- **data**: 两池 OOS 按新口径重算并同步定位/验证证据
+- **backtest**: walk-forward 日期轴接 require_date + 引擎告警真实重试次数
+- **scripts**: Quote 缺失字段剩余消费端 + 市值缺失文案 + 重试预算
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
