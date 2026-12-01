@@ -568,3 +568,47 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 3. `screener` 默认裸数组信封化 / 空结果口径（破坏性，需产品确认）。
 4. GitHub Actions 覆盖率制品真实上传、npm 全局安装 + 真实 claude CLI 分支验证。
 5. `walk-forward` 日期轴接管 `require_date`；数据源 15:00–15:30 未刷新时的重试预算调优。
+
+---
+
+## 17. 第五轮修复记录（2026-12-01，对应 §16.5 遗留）
+
+### 17.1 Quote 缺失语义剩余消费端
+
+- `sector.py` / `hot_rank.py` / `sector_etf_strength.py` 改走 `Quote.is_missing()` 与 `to_dict()`：缺失 PE/换手/市值不再以 0 参与排序/筛选/展示（表格 `-`、JSON `null` + `missing_fields`、热点分中性代理并披露）。
+- `_hard_filter`（screening_service）：`total_cap` 缺失时跳过市值硬过滤并写 `data_warnings`，真实小市值仍拒——修复"未知被误报市值过小"。
+- **遗留**：`ScreeningService.screen()` 旧 API 仍返回裸 list；`announcements/chip/chip_dist` 的"空结果=失败"产品口径未定。
+
+### 17.2 require_date 重试预算与 walk-forward 收口
+
+- 重试预算：默认 2 次重试、×2 指数退避、单票总等待 ≤10s（env 可配）；批量剔除告警按真实 attempts；引擎告警同步真实重试次数。
+- walk-forward 日期轴：复用 `after_close_require_date` 单源判定，最新一日才传 `require_date`，历史窗口不传；未就绪票单次剔除并写 `errors`/`date_axis.after_close_require_date` 披露；轴主末根仍按 `_pool_main_end` 截断。
+- **遗留**：轴以"最新一日"为锚（轴取数在 15:00 后会传当日 require_date，但各窗口评估段不传，历史口径不变）；全池轴候选未就绪时回退绝对下标并以 fail-loud 收场（无专门降级文案）。
+
+### 17.3 OOS 数据重算（本轮最大数据变更）
+
+| 策略/池 | 旧（2026-10/11 口径） | 新（2026-12-01 新口径） |
+| :-- | :-- | :-- |
+| balanced / default | n=210，胜率 21.4%，-18.32% | n=224，胜率 23.1%，**-17.69%** |
+| balanced / large | n=55，胜率 35.7%，-6.67% | n=54，胜率 28.6%，**-8.32%** |
+| ma_volume / default | n=55（旧"假双池"残留），21.4%，-16.06% | n=224，23.1%，**-27.02%** |
+| ma_volume / large | n=50，21.4%，-6.38% | n=54，35.7%，**-11.48%** |
+
+- 四池全部 `in_sample`（状态机计算，未手工改）；池级 `validated_at` + `universe_fingerprint` 齐全（写侧 TTL/指纹实测生效），default 池指纹更新为 `83e73ccb`（large 保持 `600558a3`）。
+- 修复 `multi_stock_backtest -j --update-validation` 写侧进度污染 stdout（JSON 模式改 stderr）。
+- 同步 `positioning.md` 证据行 / `docs/strategy-validation.md` / `methodology.md`，消除新的文档漂移。
+- **遗留**：两池末端日期差一天（default 盘中 11:16 半根 vs large 11-30 收盘；已用统一末根缓解）。严格口径建议**收盘后（≥15:00）两池各重跑一次**，届时 `require_date` 接线生效、末根统一为当日收盘。
+
+### 17.4 最终验证（第五轮）
+
+- `pytest tests/` → **4198 passed / 20 skipped**（第四轮 4163 → +35）；12 项门禁 exit 0；三层 mypy（247+23+30）；black（589 文件）/ruff。
+- `check_doc_numbers --fix` 刷新：collect 4214、passed 4198、测试文件 256。
+- 已 rebase 远端 `4cfa4e4`（CHANGELOG auto）后提交。
+
+### 17.5 仍未处理（建议第六轮）
+
+1. 收盘后重跑两池 OOS（末根统一为当日收盘，消除 default/large 差一天）；`strategy_oos_validation.json` 末尾换行格式统一。
+2. `screener` 默认裸数组信封化 / `announcements/chip/chip_dist` 空结果口径（破坏性，需产品确认）。
+3. GitHub Actions 覆盖率制品真实上传验证；npm 全局安装 + 真实 `claude` CLI 分支（需联网/账号环境）。
+4. `ScreeningService.screen()` 裸 list 信封化；`_pool_date_axis` 增 `eval_end_date` 配置入口。
+5. 两池复现提示：避免与其它重网络任务并行跑（缓存竞争会导致末根对齐剔除离群票）。
