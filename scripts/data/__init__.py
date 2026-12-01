@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +284,104 @@ def get_quotes(codes: list, use_cache: bool = True) -> list:
     return [q for q in results.values() if q is not None]
 
 
+# ---------- P2-3/P2-7：收盘后"当日盘中 K 线"缓存穿透 ----------
+#
+# 背景（2026-11-30 review §14.5-1 / P2-3 / P2-7）：日 K 缓存 TTL 1 小时，
+# 14:00 跑批写入的当日半根 bar 在 15:05 仍命中缓存 → 收盘价/最高低/成交量缺
+# 最后 60 分钟（含 14:57-15:00 集合竞价）却被当完整日 K 喂给跑批。
+# 修复：命中缓存时若「北京时间 >= 15:00 + 当日交易日 + 缓存 fetch_time 为当日
+# < 15:00」→ 视为未收线缓存，穿透重拉一次（不是仅标 stale）；盘中/非交易日/
+# 已收线缓存不触发。同进程短时间防抖（默认 120s），避免源故障时反复重拉。
+_KLINE_MARKET_CLOSE_MINUTE = 15 * 60  # 北京时间 15:00 收盘（与 is_trading_hours 同口径）
+_AFTER_CLOSE_REFETCH_DEBOUNCE_S = 120.0
+_after_close_refetch_guard: dict[str, float] = {}
+_after_close_refetch_guard_lock = threading.Lock()
+_BEIJING_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
+
+
+def _parse_market_wall_time(raw: Any) -> datetime | None:
+    """把 fetch_time 解析成**北京时间墙上钟**（naive）。
+
+    兼容三种历史数据：naive 北京时间 ISO（当前 ``_now_iso`` 口径）、带 +08:00
+    的 aware ISO（旧版/未来迁移）、以及无法解析的空值（返回 None，不穿透）。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(_BEIJING_TZ).replace(tzinfo=None)
+    return parsed
+
+
+def _cache_fetch_time(cached: list) -> str:
+    """取缓存记录的 fetch_time（同一批数据共用取数时刻，取末条即可）。"""
+    for record in reversed(cached):
+        if isinstance(record, dict) and record.get("fetch_time"):
+            return str(record["fetch_time"])
+    return ""
+
+
+def _should_refetch_intraday_kline(cached: list, scale: int) -> bool:
+    """缓存是否为「当日盘中取回的日 K」且当前已收盘（P2-3/P2-7）。
+
+    触发条件全部满足才穿透：
+    1. scale == 240（日 K；分钟级有独立 TTL，不在本单范围）；
+    2. 缓存记录带 fetch_time（旧缓存无戳时宁可不穿透，避免每次重拉）；
+    3. 当前北京时间 >= 15:00 且当天是交易日（盘中/非交易日不触发）；
+    4. fetch_time 与当前同为当日，且 fetch_time < 15:00（已是收盘后取的缓存不触发）。
+    """
+    if scale != 240 or not cached:
+        return False
+    fetch_dt = _parse_market_wall_time(_cache_fetch_time(cached))
+    if fetch_dt is None:
+        return False
+    try:
+        from dev.clock import market_now
+
+        now = market_now().replace(tzinfo=None)
+    except Exception as exc:  # noqa: BLE001 - 时钟不可用时保守不穿透
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("data._should_refetch_intraday_kline", exc)
+        return False
+    now_minutes = now.hour * 60 + now.minute
+    if now_minutes < _KLINE_MARKET_CLOSE_MINUTE:
+        return False
+    from .config import is_trading_day
+
+    if not is_trading_day(now.date()):
+        return False
+    fetch_minutes = fetch_dt.hour * 60 + fetch_dt.minute
+    return fetch_dt.date() == now.date() and fetch_minutes < _KLINE_MARKET_CLOSE_MINUTE
+
+
+def _claim_after_close_refetch(key: str) -> bool:
+    """为一次穿透重拉"占位"：防抖窗口内已重拉过则返回 False（P2-3/P2-7）。
+
+    检查与记录在同一次锁内完成，避免 screener 等并行拉 K 线的线程在同一缓存键上
+    同时穿透（否则 N 个线程会几乎同时重拉同一个未收线缓存）。顺手清理过期条目，
+    避免进程长期运行后字典无限增长。
+    """
+    now = time.monotonic()
+    with _after_close_refetch_guard_lock:
+        last = _after_close_refetch_guard.get(key)
+        if last is not None and (now - last) < _AFTER_CLOSE_REFETCH_DEBOUNCE_S:
+            return False
+        stale_keys = [
+            stale_key
+            for stale_key, ts in _after_close_refetch_guard.items()
+            if now - ts >= _AFTER_CLOSE_REFETCH_DEBOUNCE_S
+        ]
+        for stale_key in stale_keys:
+            _after_close_refetch_guard.pop(stale_key, None)
+        _after_close_refetch_guard[key] = now
+        return True
+
+
 def get_kline(
     code: str,
     scale: int = 240,
@@ -338,6 +437,8 @@ def get_kline(
         key_params["adjust"] = requested_adjust
     key = cache.cache_key_for_stock("kline", code, **key_params)
 
+    cached_bars: list = []
+    force_refetch_after_close = False
     if use_cache:
         cached = cache.get_json(key, cache_ttl)
         if cached:
@@ -349,15 +450,40 @@ def get_kline(
             # 2026-11-30 review §5 P0-4：显式要求口径时，缓存口径**必须相等**才命中。
             # 修复前把"口径未知（空串）"当万能匹配，旧缓存/未知源数据会被当作 qfq 返回。
             if not requested_adjust or cached_adjust == requested_adjust:
-                if require_date is None:
-                    return cached_bars
-                # 缓存命中也要比对末根日期：TTL 内可能是不完整的当日数据，
-                # 不比对就会把盘中/旧数据静默喂给跑批。
-                if cached_bars and cached_bars[-1].day == require_date:
-                    return cached_bars
+                # P2-3/P2-7（2026-11-30 review §14.5-1）：日 K 缓存命中，但当前已是
+                # 收盘后而缓存仍是**当日盘中**取回的（fetch_time < 15:00）→ 末根 bar
+                # 缺最后一段（含 14:57-15:00 集合竞价），不能当收盘 K 线返回，穿透重拉。
+                # 盘中/非交易日/已收线缓存不触发；同进程短时间防抖，避免反复重拉。
+                if _should_refetch_intraday_kline(cached, scale):
+                    if _claim_after_close_refetch(key):
+                        force_refetch_after_close = True
+                        logger.warning(
+                            "收盘后缓存仍是当日盘中 K 线（fetch_time=%s），穿透重拉: %s scale=%s",
+                            _cache_fetch_time(cached),
+                            code,
+                            scale,
+                        )
+                    else:
+                        logger.debug(
+                            "收盘后盘中 K 线缓存刚穿透重拉过，防抖期内沿用缓存: %s scale=%s",
+                            code,
+                            scale,
+                        )
+                if not force_refetch_after_close:
+                    if require_date is None:
+                        return cached_bars
+                    # 缓存命中也要比对末根日期：TTL 内可能是不完整的当日数据，
+                    # 不比对就会把盘中/旧数据静默喂给跑批。
+                    if cached_bars and cached_bars[-1].day == require_date:
+                        return cached_bars
 
     records = _kline_manager.fetch(code, scale=scale, datalen=datalen)
     if not records or not isinstance(records, list):
+        if force_refetch_after_close and cached_bars:
+            # 穿透重拉失败（全源不可用）：回退缓存里的当日盘中 bar 并留 warning，
+            # 比直接返回 []（伪装成"无数据"）更诚实；防抖避免反复重拉打爆源。
+            logger.warning("收盘后穿透重拉失败，回退当日盘中 K 线缓存（数据未收线）: %s scale=%s", code, scale)
+            return cached_bars
         return []
 
     # P1（2026-11-27 review §4.3）：取数时刻在转换/写缓存前固化。
@@ -745,10 +871,28 @@ def _infer_kline_adjust(d: dict) -> str:
     return ""
 
 
+def _is_missing_amount(raw: Any) -> bool:
+    """成交额是否缺失（P2-1，2026-11-30 review §14.5-1）。
+
+    None / 空串 / "-" 视为缺失；显式 0（含 "0"）**不**算缺失——停牌日成交额
+    确实可能为 0，把它改写成"缺失"会掩盖真实值。键完全缺席（新浪/akshare 等
+    不返回 amount 的源）也按缺失处理。
+    """
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        return raw.strip() in ("", "-")
+    return False
+
+
 def _dict_to_kline_bar(d: dict, code: str = "") -> KlineBar:
     to_float, to_int = _get_common_helpers()
     source = d.get("source", "")
     raw_volume = to_int(d.get("volume"))
+    # P2-1：amount 缺失（源不返回 / 显式 None / 旧缓存无该键）→ 落 0.0 占位 +
+    # amount_missing=True；下游不得把该 0 当真实成交额（见 types.KlineBar）。
+    raw_amount = d.get("amount")
+    amount_missing = _is_missing_amount(raw_amount)
     # #11: 部分数据源返回 "date" 而非 "day"，兼容两种键名
     day = d.get("day", "") or d.get("date", "") or d.get("day_str", "")
     return KlineBar(
@@ -758,13 +902,14 @@ def _dict_to_kline_bar(d: dict, code: str = "") -> KlineBar:
         low=to_float(d.get("low")),
         close=to_float(d.get("close")),
         volume=_normalize_volume(raw_volume, source, code),
-        amount=_normalize_amount(to_float(d.get("amount")), source),
+        amount=_normalize_amount(0.0 if amount_missing else to_float(raw_amount), source),
         pct_chg=to_float(d.get("pct_chg")),
         source=source,
         # P1（§4.3）：同 _dict_to_quote，取数时刻由 get_kline() 里的
         # _stamp_fetch_time() 固化，此处仅兜底未经 data 层的直接构造。
         fetch_time=d.get("fetch_time") or _now_iso(),
         adjust=_infer_kline_adjust(d),  # P0-2：复权口径随 bar 落盘，下游可识别
+        amount_missing=amount_missing,  # P2-1：显式缺失语义
     )
 
 

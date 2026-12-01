@@ -2,6 +2,8 @@
 
 import logging
 import re
+from typing import Any
+
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
@@ -158,8 +160,17 @@ def parse_tencent_line(line: str) -> dict[str, str]:
 SINA_QUOTE_URL = "https://hq.sinajs.cn/list={codes}"
 
 
-def parse_sina_quote_line(line: str) -> dict[str, str]:
-    """解析新浪行情单行: var hq_str_sh600989="名称,今开,昨收,当前价,最高,最低,...";"""
+def parse_sina_quote_line(line: str) -> dict[str, Any]:
+    """解析新浪行情单行: var hq_str_sh600989="名称,今开,昨收,当前价,最高,最低,...";
+
+    P2-1（2026-11-30 review §14.5-1）：新浪行情是最小字段源——有实时价/量/额，
+    但不提供 PE/PB/市值/换手率。修复前这些字段返回空串，经 data 层 ``to_float``
+    落 0 且不标 ``is_minimal``，``data_quality`` 判 ok、0 被当真实估值。现改为：
+    缺失字段返回 None，并显式标 ``is_minimal=True``（THS 同口径），让
+    ``neutralize_minimal_quotes`` 在信封层把 0 占位估值置 None、域判 degraded。
+    ``is_realtime=True``：新浪 hq 是实时快照，与 THS K 线端点不同，需显式声明，
+    否则 ``_dict_to_quote`` 的 ``not is_minimal`` 默认会把它误标为非实时。
+    """
     if '="' not in line:
         return {}
     var_part, data_part = line.split('="', 1)
@@ -188,11 +199,15 @@ def parse_sina_quote_line(line: str) -> dict[str, str]:
         "amount": fields[9],  # 成交额
         "change_pct": change_pct,
         "change_amt": change_amt,
-        "turnover": "",  # 新浪不直接提供换手率
-        "pe": "",  # 新浪不直接提供 PE
-        "pb": "",  # 新浪不直接提供 PB
-        "total_cap": "",  # 新浪不直接提供总市值
-        "circulating_cap": "",
+        # P2-1：缺失字段一律 None（不得用空串/0 伪装"真实估值 0"）。
+        "turnover": None,  # 新浪不直接提供换手率
+        "pe": None,  # 新浪不直接提供 PE
+        "pb": None,  # 新浪不直接提供 PB
+        "total_cap": None,  # 新浪不直接提供总市值
+        "circulating_cap": None,
+        # P1-7 / P2-1：最小字段源标记（data_quality 判降级 + 0 占位估值置 None）
+        "is_minimal": True,
+        "is_realtime": True,  # 实时快照（与 THS K 线端点区分）
     }
 
 

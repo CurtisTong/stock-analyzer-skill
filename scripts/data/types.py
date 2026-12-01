@@ -66,9 +66,27 @@ class KlineBar:
     #   ""     = 未知/未标注（其它源，默认空串保持向后兼容）
     # 下游计算 MA/MACD/回测收益前应检查该字段，避免跨口径混用。
     adjust: str = ""
+    # P2-1 (2026-11-30 review §14.5-1)：成交额缺失的**显式标记**。
+    # 新浪/akshare 等源不返回成交额，修复前统一落 0，被下游当成"真实成交额 0"：
+    # `_calc_amihud` 得 0（= 流动性最好，不触发动量因子的流动性惩罚）、regime
+    # 20 日均额 = 0（伪装成极端缩量）、hot_rank 多日榜 recent_amount 全 0 排序失效。
+    #
+    # 取舍（为什么不用 Optional[float]）：全仓仍有多处 `bar.amount > 0` 的既有
+    # 比较（如 `strategies/regime/classifier.py` 的回测路径、`technical/pipeline`
+    # 的金额过滤），改 Optional 会在 None 上抛 TypeError 并波及本轮不可改文件；
+    # 按"最小侵入"保留 float 0.0 作为占位，缺失语义由本字段承载：
+    #   True  = 该 bar 的 amount 不可用（0.0 只是占位，禁止当真实成交额消费）
+    #   False = amount 可用（0.0 也可能是真实值，如停牌日成交额）
+    # 序列化（to_dict）在缺失时把 amount 置 None，JSON 消费方不会看到伪 0。
+    amount_missing: bool = False
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.amount_missing:
+            # 缺失语义透出到 JSON：amount=null + amount_missing=true，
+            # 避免"amount=0.0"被报告/LLM 当成真实成交额。
+            data["amount"] = None
+        return data
 
     def get(self, key: str, default=None):
         """#9: dict 兼容方法，支持 b.get('close') 语法访问 dataclass 字段。

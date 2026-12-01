@@ -89,6 +89,10 @@ class AkshareKlineFetcher(BaseFetcher):
                         "high": str(row.get(col_high, 0)),
                         "low": str(row.get(col_low, 0)),
                         "volume": str(row.get(col_volume, 0)),
+                        # P2-1（2026-11-30 review §14.5-1）：本 fetcher 不映射成交额列，
+                        # 显式写 None 让 data 层落 amount_missing=True，而不是落 0
+                        # 被 Amihud/regime/hot_rank 当真实成交额消费。
+                        "amount": None,
                         "source": "akshare",
                     }
                 )

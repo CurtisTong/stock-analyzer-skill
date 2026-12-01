@@ -480,8 +480,8 @@ class TestPipeline:
         assert out["amihud_illiq"] > 0
 
     def test_amihud_calc_short(self):
-        """数据不足 → 0（123-124 行）。"""
-        assert _calc_amihud([1.0], [1.0]) == 0.0
+        """数据不足 → None（P2-1：不得返回 0 伪装"流动性最好"）。"""
+        assert _calc_amihud([1.0], [1.0]) is None
 
     def test_amihud_calc_clean(self):
         """正常 Amihud 计算（127-146 行）。"""
@@ -498,9 +498,9 @@ class TestPipeline:
         assert out > 0
 
     def test_amihud_no_valid(self):
-        """全部非法 → 0（143-144 行）。"""
+        """全部非法/缺失 → None（P2-1：不得返回 0 伪装"流动性最好"）。"""
         out = _calc_amihud([10.0, 11.0], [None, None])
-        assert out == 0.0
+        assert out is None
 
     def test_compute_all_indicators(self):
         """全部指标（indicator=None 默认路径）。"""

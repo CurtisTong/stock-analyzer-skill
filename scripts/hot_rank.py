@@ -106,6 +106,43 @@ def rank_today(codes: list, top: int = 100) -> list:
     return eligible[:top]
 
 
+def _recent_amount_from_bars(bars: list) -> tuple[float | None, bool]:
+    """近 N 日累计成交额；amount 缺失时按 volume×均价估算并显式标记（P2-1）。
+
+    P2-1（2026-11-30 review §14.5-1）：多日榜原先 ``sum((b.amount or 0) ...)``，
+    新浪/akshare 源 amount 全 0 → recent_amount=0、hot_score=0，排序失效且看起来
+    像"没成交"。现在：
+    - amount 可用（amount_missing=False 且 > 0）：直接用真实成交额；
+    - amount 缺失但 volume/价格可用：按 ``volume × 均价`` 估算（与
+      ``rank_historical`` 既有口径一致），并返回 estimated=True 供输出披露；
+    - 两者都不可用：返回 (None, False)——不写 0，调用方输出 hot_score=null 排末尾。
+
+    Returns:
+        (累计成交额或 None, 是否含估算值)
+    """
+    total = 0.0
+    found = False
+    estimated = False
+    for bar in bars:
+        amount = getattr(bar, "amount", 0.0) or 0.0
+        if not getattr(bar, "amount_missing", False) and float(amount) > 0:
+            total += float(amount)
+            found = True
+            continue
+        volume = float(getattr(bar, "volume", 0) or 0)
+        high = float(getattr(bar, "high", 0) or 0)
+        low = float(getattr(bar, "low", 0) or 0)
+        close = float(getattr(bar, "close", 0) or 0)
+        avg_price = (high + low) / 2 if high > 0 and low > 0 else close
+        if volume > 0 and avg_price > 0:
+            total += volume * avg_price
+            found = True
+            estimated = True
+    if not found:
+        return None, False
+    return total, estimated
+
+
 def rank_recent_days(codes: list, days: int, top: int = 100) -> list:
     """多日热度榜：粗筛 + 拉 K 线 + 近 N 日累计成交额排序。"""
     print(
@@ -126,9 +163,11 @@ def rank_recent_days(codes: list, days: int, top: int = 100) -> list:
     for q in rough:
         bars = kline_map.get(q.code) or []
         bars = bars[-days:] if len(bars) > days else bars
-        recent_amount = sum((b.amount or 0) for b in bars)
+        # P2-1：amount 缺失不得当 0（会让多日榜排序失效且看起来"全无成交"）。
+        # 缺失时用 volume×均价估算并披露；两者都不可用 → hot_score=None 排末尾。
+        recent_amount, amount_estimated = _recent_amount_from_bars(bars)
         # 退而用：单日换手率作 turnover 代理（K线无 turnover 字段）
-        hot = recent_amount * math.log1p(max(q.turnover, 1))
+        hot = recent_amount * math.log1p(max(q.turnover, 1)) if recent_amount is not None else None
         rows.append(
             {
                 "code": q.code,
@@ -137,11 +176,13 @@ def rank_recent_days(codes: list, days: int, top: int = 100) -> list:
                 "change_pct": q.change_pct,
                 "amount_1d": q.amount,
                 "amount_recent": recent_amount,
+                "amount_recent_estimated": amount_estimated,
                 "hot_score": hot,
             }
         )
 
-    rows.sort(key=lambda r: r["hot_score"], reverse=True)
+    # None（成交额不可用）不得参与排序当 0，统一排到末尾
+    rows.sort(key=lambda r: (r["hot_score"] is None, -(r["hot_score"] or 0.0)))
     return rows[:top]
 
 
@@ -275,7 +316,10 @@ def _load_window_snapshots(n_days: int) -> dict:
                 continue
             entry = counter.setdefault(code, {"count": 0, "name": row.get("name", ""), "latest_score": 0})
             entry["count"] += 1
-            entry["latest_score"] = max(entry["latest_score"], row.get("hot_score", 0))
+            # P2-1：hot_score 可能是 None（成交额不可用），不得参与 max() 比较
+            score = row.get("hot_score")
+            if score is not None:
+                entry["latest_score"] = max(entry["latest_score"], score)
     return counter
 
 

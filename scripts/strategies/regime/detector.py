@@ -34,7 +34,8 @@ def detect_signals(benchmark: str = "sh000300", window: int = 60) -> Dict[str, f
             "breadth": 0.0 ~ 1.0,         # 20日内阳线占比
             "turnover": 0.0 ~ +∞,         # 20日均成交额（亿元）
         }
-        数据不足时所有信号返回 0.0
+        数据不足时所有信号返回 0.0；K 线有量但源不提供 amount 时 **不含
+        "turnover" 键**（P2-1：信号不可用，不得用 0 伪装成"极端缩量"）。
     """
     try:
         bars = get_kline(benchmark, scale=240, datalen=window)
@@ -64,7 +65,9 @@ def compute_signals_from_bars(bars) -> Dict[str, float]:
         bars: K 线列表（最近的 bar 在末尾）
 
     Returns:
-        dict: index_trend / volatility / breadth / turnover / national_team
+        dict: index_trend / volatility / breadth / turnover / national_team。
+        近 20 日 bar 全部缺 amount（amount_missing=True）时**不含 turnover 键**
+        （P2-1：缺席 = 不可用，不写 0）。
     """
     if not bars or len(bars) < 20:
         return _zero_signals()
@@ -99,20 +102,36 @@ def compute_signals_from_bars(bars) -> Dict[str, float]:
         breadth = sum(1 for r in recent if r > 0) / len(recent) if recent else 0.5
 
     # ---- 4. 成交额：20 日均成交额（亿元）----
+    # P2-1（2026-11-30 review §14.5-1）：amount 缺失的 bar（新浪/akshare 源落 0）
+    # 不得当真实成交额 0 参与均值——修复前 amounts_yi 为空 → turnover=0 静默伪装成
+    # "极端缩量"，下游无法区分"真的没成交"与"源没给成交额"。
+    # 现在只统计**显式有值**的 bar（amount_missing=False）；一个都没有时
+    # **不输出 turnover 键**（缺席 = 信号不可用），classify_regime 的
+    # `signals.get("turnover", 0)` 会走"未知"分支（其缩量 panic 分支要求
+    # turnover > 0，因此 0 默认值不会造成误判缩量），消费方用 `"turnover" in signals`
+    # 区分"不可用"与"真为 0"。
     recent_bars = bars[-20:] if len(bars) >= 20 else bars
-    amounts_yi = [to_float(b.amount) / 1e8 for b in recent_bars if b.amount > 0]
-    turnover = statistics.mean(amounts_yi) if amounts_yi else 0
+    amounts_yi = [
+        to_float(b.amount) / 1e8
+        for b in recent_bars
+        if not getattr(b, "amount_missing", False) and to_float(b.amount) > 0
+    ]
+    turnover = statistics.mean(amounts_yi) if amounts_yi else None
 
     # v2.9: 国家队 ETF 放量信号（叠加 signals 用于追溯）
     national_team = _detect_national_team_signal(bars)
 
-    return {
+    signals: Dict[str, float] = {
         "index_trend": round(index_trend, 4),
         "volatility": round(annualized_vol, 2),
         "breadth": round(breadth, 4),
-        "turnover": round(turnover, 2),
         "national_team": national_team,
     }
+    if turnover is not None:
+        signals["turnover"] = round(turnover, 2)
+    else:
+        logger.debug("regime: 近 20 日 K 线全部缺 amount，turnover 信号不可用（不按 0 处理）")
+    return signals
 
 
 def _compute_constituent_breadth(bars) -> Optional[float]:
