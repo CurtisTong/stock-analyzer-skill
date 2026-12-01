@@ -612,3 +612,46 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 3. GitHub Actions 覆盖率制品真实上传验证；npm 全局安装 + 真实 `claude` CLI 分支（需联网/账号环境）。
 4. `ScreeningService.screen()` 裸 list 信封化；`_pool_date_axis` 增 `eval_end_date` 配置入口。
 5. 两池复现提示：避免与其它重网络任务并行跑（缓存竞争会导致末根对齐剔除离群票）。
+
+---
+
+## 18. 第六轮修复记录（2026-12-01 收盘后，对应 §17.5 遗留）
+
+### 18.1 require_date 收盘穿透缺陷（本轮最重要）
+
+- **现象**（收盘后重跑 OOS 时实测）：`get_kline(require_date=当日)` 在"收盘后盘中日 K 缓存穿透"的 120s 防抖窗口内，因缓存末根日期 == require_date 而**静默返回 14:30 取的半根 bar**；首次 OOS 重跑（15:52）的 ma_volume/default 因此失真 4.3pp（-29.56% → 稳定 -25.22%）。
+- **修复**：`data/__init__.py` cache 命中分支——显式 `require_date` 调用**绕过防抖强制重拉**；重拉失败不回退盘中缓存，抛 `DataNotReadyError`（`reason` 字段说明"缓存为当日盘中半根且穿透重拉失败"）由上层重试/剔除；`require_date=None` 调用保持防抖期沿用缓存的既有性能语义。
+- **回归**：`tests/unit/test_require_date_debounce_round6.py`（4 项：绕过防抖/普通调用沿用/失败抛错/普通调用回退）。
+
+### 18.2 API 入口（非破坏性）
+
+- `ScreeningService.screen(envelope=False)`：默认裸 list 不变；`envelope=True` → `{rows, data_quality, data_warnings}`，空结果/全失败按 CLI `no_data` 语义；`last_data_warnings` 每次调用重置。
+- `WalkForwardConfig.eval_end_date` + `backtest/cli.py --eval-end-date`：日期轴先截断到截止日再投票主末根、窗口前移锚定、追加"截止日→今天"取数深度、轴/引擎均不传 require_date；非法日期 exit 2、未配 walk-forward 时 parser.error。默认 None 行为与第五轮一致（既有 44 项通过）。
+- **遗留**：`screen()` 默认信封化仍属产品决策（破坏性）；CLI 未暴露 `--oos-end-date` 别名。
+
+### 18.3 收盘后 OOS 重跑（末根统一）
+
+| 策略/池 | 第五轮（盘中/11-30 混合） | 第六轮（收盘后，末根 2026-12-01） |
+| :-- | :-- | :-- |
+| balanced / default | -17.69% / 23.1% / 224 | **-9.35% / 35.7% / 224** |
+| balanced / large | -8.32% / 28.6% / 54 | **-13.3% / 28.6% / 54** |
+| ma_volume / default | -27.02% / 23.1% / 224 | **-25.22% / 28.6% / 224** |
+| ma_volume / large | -11.48% / 35.7% / 54 | **-19.29% / 35.7% / 54** |
+
+- 命令：`multi_stock_backtest.py --strategies balanced,ma_volume_momentum --update-validation --pool-type default|large -j`（稳定重跑 default 32s / large 24s；两次独立复跑一致）。
+- 四池全部 `in_sample`；两池末根独立校验 224/224、54/54 全为 2026-12-01；`after_close_require_date.enabled=true`；池级 `validated_at`+指纹齐全，状态机未手工改。
+- 同步 positioning / strategy-validation / methodology；`check_doc_numbers --fix` 刷新 collect 4235 / passed 4219 / 测试文件 258（全量实测 4218 passed，属网络型用例 ±1 波动）。
+- **遗留**：停牌/退市票计入 `not_ready_count`（非 stale 口径）属披露语义小瑕疵；收盘后立即（15:52）跑仍受上游 bar 修订影响，建议 16:00 后再跑并串行。
+
+### 18.4 最终验证（第六轮）
+
+- `pytest tests/` → **4218 passed / 20 skipped**（第五轮 4198 → +20）；12 项门禁 exit 0；三层 mypy（247+23+30）；black（591 文件）/ruff。
+- 已 rebase 远端 `7ca2b01`（CHANGELOG auto）后提交。
+
+### 18.5 仍未处理（建议第七轮）
+
+1. `screener` 默认裸数组信封化 / `announcements/chip/chip_dist` 空结果口径（破坏性，需产品确认）。
+2. GitHub Actions 覆盖率制品真实上传验证；npm 全局安装 + 真实 `claude` CLI 分支。
+3. `ScreeningService.screen()` 默认信封化决策；`walk-forward` 日期轴 `eval_end_date` 的 CLI 别名/文档章节。
+4. 停牌/退市票在 `not_ready_count` 中的语义分离（stale vs invalid）；OOS 重跑脚本化（避免手工两次复跑）。
+5. 覆盖率趋势制品长期化（当前仅上传 XML，无基线对比）。
