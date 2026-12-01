@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import normalize_quote_code, DATA_DIR
+from common.cli_base import attach_disclaimer
 from strategies import get_strategy, list_strategies, get_validation
 from .metrics import run_backtest, deflated_sharpe_ratio
 
@@ -577,7 +578,8 @@ def main():
         d = wf_result.to_dict()
         has_result = _payload_has_result(d)
         if args.json:
-            payload = _with_data_quality(d)
+            # 合规口径（§13.5/§14.5-2）：机器可读输出顶层自带免责声明。
+            payload = attach_disclaimer(_with_data_quality(d))
             if not has_result:
                 payload["error"] = "Walk-forward 回测无有效窗口（全部窗口数据不足/取数失败）"
                 payload["error_code"] = "no_data"
@@ -621,7 +623,7 @@ def main():
         result = optimize_weights(codes, args.strategy, args.top, args.days, validate=args.validate, **cost_kwargs)
         has_result = _payload_has_result(result)
         if args.json:
-            payload = _with_data_quality(result)
+            payload = attach_disclaimer(_with_data_quality(result))
             if not has_result:
                 payload["error"] = "权重优化无有效试验（全部回测失败或 K 线不足），best_sharpe=-999 不是成功结果"
                 payload["error_code"] = "no_data"
@@ -693,14 +695,18 @@ def main():
         valid_reports = [r for r in results.values() if isinstance(r, dict) and _payload_has_result(r)]
         if args.json:
             if not valid_reports:
-                payload = {
-                    "error": "策略比较无有效结果（全部策略回测失败或 K 线不足）",
-                    "error_code": "no_data",
-                    "strategies": results,
-                }
+                payload = attach_disclaimer(
+                    {
+                        "error": "策略比较无有效结果（全部策略回测失败或 K 线不足）",
+                        "error_code": "no_data",
+                        "strategies": results,
+                    }
+                )
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
                 sys.exit(1)
-            print(json.dumps(results, ensure_ascii=False, indent=2))
+            # 合规口径（§13.5/§14.5-2）：--all 的成功输出也是顶层 dict，
+            # 追加 disclaimer 键（各策略键不变，按 strategy 名取用不受影响）。
+            print(json.dumps(attach_disclaimer(results), ensure_ascii=False, indent=2))
         else:
             header = (
                 f"{'策略':<18} {'总收益%':>8} {'夏普':>6} {'索提诺':>7} {'信息比':>7} {'最大回撤%':>8} {'胜率%':>6}"
@@ -765,7 +771,8 @@ def main():
         )
         _attach_validation(report)
         if args.json:
-            print(json.dumps(_with_data_quality(report), ensure_ascii=False, indent=2))
+            # 合规口径（§13.5/§14.5-2）：顶层自带 disclaimer，消费方无需自行补齐。
+            print(json.dumps(attach_disclaimer(_with_data_quality(report)), ensure_ascii=False, indent=2))
             if "error" in report:
                 sys.exit(1)
         elif "error" in report:

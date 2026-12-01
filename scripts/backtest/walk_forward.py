@@ -147,7 +147,7 @@ def _calc_max_drawdown(returns: list) -> float:
 
 
 def _pool_date_axis(codes: list, datalen: int) -> list[str]:
-    """构建池级交易日历（取历史最长的一只票的日期序列）。
+    """构建池级交易日历（取历史最长的一只票的日期序列，并截到池主末根）。
 
     P1-3（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
     walk-forward 窗口改用**日期口径**后，需要先把"窗口天数偏移"翻译成真实
@@ -156,6 +156,13 @@ def _pool_date_axis(codes: list, datalen: int) -> list[str]:
     再把窗口偏移直接当下标。用池内最长序列做日期轴可覆盖全部窗口偏移，其余
     股票由引擎按自身日期映射 index（短历史票在早期窗口自然缺席，而不是把
     同一 index 当同一日期）。
+
+    §14.5-3（2026-11-30 第三轮）：日期轴的末日必须与引擎 ``_align_pool_dates``
+    的**主末根**一致。否则盘中跑时最长序列的末根是当日半根 bar，而引擎已把
+    它截断（多数票末根为上一交易日）——窗口末端 ``axis[test_end]`` 会指向一根
+    引擎不评估的日期，边界窗口名存实亡/越界。这里复用 ``engine._pool_main_end``
+    取主末根后截断参考序列；历史不足 ``MIN_HISTORY`` 的取数结果不参与投票
+    （引擎侧同样会因历史不足剔除，口径保持一致）。
 
     取数失败/无数据时返回 []，调用方回退到旧的绝对下标窗口（单票场景行为
     不变，并在 errors 里留痕）。
@@ -172,10 +179,14 @@ def _pool_date_axis(codes: list, datalen: int) -> list[str]:
     except Exception as e:  # noqa: BLE001 - 取数失败只降级，不阻断 walk-forward
         logger.warning("walk-forward 日期轴构建失败: %s", e)
         return []
-    series = [bars for bars in fetched.values() if bars]
+    series = [bars for bars in fetched.values() if bars and len(bars) >= MIN_HISTORY]
     if not series:
         return []
+    last_days = {idx: bars[-1].day for idx, bars in enumerate(series)}
+    main_end, _basis = engine._pool_main_end(last_days)
     ref = max(series, key=len)
+    if main_end:
+        ref = [bar for bar in ref if bar.day <= main_end]
     return [bar.day for bar in ref]
 
 
@@ -240,20 +251,20 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
 
         if date_mode:
             # 可用日期轴必须覆盖本窗口末端；否则该窗口无法在日期口径下评估。
+            # §14.5-3（2026-11-30 第三轮）：跳过窗口必须带机器可读 reason，
+            # 只写 errors 人类文本时下游无法区分"数据不足跳过"与"回测报错"。
             if test_end >= len(axis):
-                result.errors.append(
-                    f"window {w}: 可用历史不足（窗口需 {test_end + 1} 个交易日，" f"实际仅 {len(axis)} 个），该窗口跳过"
-                )
-                result.windows.append({**window_info, "status": "insufficient_data"})
+                reason = f"可用历史不足（窗口需 {test_end + 1} 个交易日，实际仅 {len(axis)} 个）"
+                result.errors.append(f"window {w}: {reason}，该窗口跳过")
+                result.windows.append({**window_info, "status": "insufficient_data", "reason": reason})
                 continue
             # IS 评估 [MIN_HISTORY, train_end)；OOS 评估 [train_end, test_end)。
             # 边界日期对所有股票一致——每只票按自身日期映射 index，不再错位。
             is_start_off = MIN_HISTORY
             if train_end <= is_start_off:
-                result.errors.append(
-                    f"window {w}: IS 窗口为空（train_end={train_end} <= MIN_HISTORY={MIN_HISTORY}），该窗口跳过"
-                )
-                result.windows.append({**window_info, "status": "insufficient_data"})
+                reason = f"IS 窗口为空（train_end={train_end} <= MIN_HISTORY={MIN_HISTORY}）"
+                result.errors.append(f"window {w}: {reason}，该窗口跳过")
+                result.windows.append({**window_info, "status": "insufficient_data", "reason": reason})
                 continue
             window_info.update(
                 {
@@ -292,8 +303,9 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
         # IS（训练段）回测——因子历史含窗口前数据
         is_result = simulate_strategy(is_ctx)
         if "error" in is_result:
+            reason = f"IS: {is_result['error']}"
             result.errors.append(f"window {w} IS: {is_result['error']}")
-            result.windows.append({**window_info, "status": "is_error"})
+            result.windows.append({**window_info, "status": "is_error", "reason": reason})
             continue
         is_returns = is_result.get("returns", [])
 
@@ -309,8 +321,9 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             oos_ctx = SimContext(**is_kwargs, eval_start=train_end, eval_end=test_end)
         oos_result = simulate_strategy(oos_ctx)
         if "error" in oos_result:
+            reason = f"OOS: {oos_result['error']}"
             result.errors.append(f"window {w} OOS: {oos_result['error']}")
-            result.windows.append({**window_info, "status": "oos_error"})
+            result.windows.append({**window_info, "status": "oos_error", "reason": reason})
             continue
 
         oos_returns = oos_result.get("returns", [])

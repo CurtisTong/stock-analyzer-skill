@@ -63,6 +63,9 @@ def _build_hist_quote(bars, i, fin, code):
     P1-14：总市值/换手优先从可用字段推导（净资产 + 每股净资产 → 股本），
            无法推导时通过 ``_factor_degradation`` 上报，由 simulate_strategy 汇总披露，
            不伪造 0 以外的数字、不改因子模块。
+    §14.5-1（2026-11-30 第三轮）：``bar.amount`` 缺失语义兼容——源不返回成交额时
+           ``amount`` 只是占位 0.0（由 ``amount_missing`` 标记），或未来改为
+           Optional/移除属性；统一用 ``getattr`` 读取，缺失时传 ``None``（不伪造 0）。
     """
     from data.helpers import compute_pe
 
@@ -83,6 +86,13 @@ def _build_hist_quote(bars, i, fin, code):
         total_cap = shares * close / 1e8  # 亿元
     volume = to_float(getattr(bars[i], "volume", 0))
     turnover = volume / shares * 100 if shares and volume > 0 else 0.0  # %（按总股本近似）
+    # amount 语义兼容（§14.5-1，2026-11-30 第三轮 data 层）：成交额可能因数据源
+    # 不返回而缺失——KlineBar 用 amount_missing 标记缺失（amount 只是占位 0.0），
+    # 也可能未来改成 Optional/移除属性。引擎不伪造 0：缺失时传 None，由因子层按
+    # 缺失口径处理（liquidity_score 的 to_float(None)=0 即该分量不计分）。
+    amount = getattr(bars[i], "amount", None)
+    if amount is None or bool(getattr(bars[i], "amount_missing", False)):
+        amount = None
 
     degraded = []
     if total_cap <= 0:
@@ -95,7 +105,7 @@ def _build_hist_quote(bars, i, fin, code):
         "price": close,
         "pe": pe,
         "pb": pb,
-        "amount": bars[i].amount,
+        "amount": amount,
         "volume": bars[i].volume,
         "total_cap": total_cap,
         "turnover": turnover,
@@ -272,8 +282,37 @@ def _total_cost_rate(
     return per_side * 2 + stamp_tax + slippage * 2
 
 
+def _pool_main_end(last_days: dict) -> tuple[str, str]:
+    """从 ``{code: 末根日期}`` 选出池主末根，返回 ``(主末根日期, 选取依据)``。
+
+    §14.5-3（2026-11-30 第三轮）：旧实现取 ``min(各票末根)`` 作公共末日是
+    **过度保守**的——只要池里有 1 只票尾部停牌/数据滞后，全池评估窗口就被
+    它缩短（4 只数据完整的票陪跑 1 只停牌票）。改为"多数末根 + 剔除离群"：
+
+    - **严格多数**（某日期出现次数 > n/2）→ 该日期为主末根。晚于它的尾根是
+      盘中半根 bar（截断即可，不剔除）；早于它的是尾部停牌/数据滞后离群票
+      （剔除并在 ``date_alignment`` 披露原因）。
+    - **无严格多数**（平局/全不同）→ 取较低中位数。平局时偏向"截断"而非
+      "剔除"：为保住一只票去剔除多数票（或把多数票截短）都得不偿失。
+
+    主末根一定是池内某个真实末根日期（中位数也取排序后的元素），因此截断后
+    至少有一条序列保留到主末根。
+    """
+    if not last_days:
+        return "", "empty"
+    from collections import Counter
+
+    counts = Counter(last_days.values())
+    n = len(last_days)
+    best_day, best_count = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if best_count * 2 > n:  # 严格多数（> n/2）
+        return best_day, "majority"
+    ordered = sorted(last_days.values())
+    return ordered[(n - 1) // 2], "median"
+
+
 def _align_pool_dates(kline_data: dict, min_history: int) -> tuple[dict, dict]:
-    """把股票池各票 K 线对齐到**公共末根日期**，消除尾根不一致导致的整批失败。
+    """把股票池各票 K 线对齐到**多数末根日期**，消除尾根不一致导致的整批失败。
 
     P1-4（docs/code-review-2026-11-30.md §6.2，2026-11-30 第二轮）：
     ``get_kline`` 返回的 bars 右对齐各自的"最后一根"，盘中跑时可能出现
@@ -282,63 +321,89 @@ def _align_pool_dates(kline_data: dict, min_history: int) -> tuple[dict, dict]:
     交易日），``date_groups`` 无任一日凑齐 ``min_stocks`` 只 → valid_dates 空
     → 整批 "回测失败，无有效数据"。
 
-    修复：先求池内公共末日 ``common_end = min(各票末根日期)``，把晚于公共末日的
-    尾根截断（半根/未收线 bar 不进入评估样本）；若截断后历史不足 ``min_history``
-    则剔除该票并披露。保留各票左侧历史（因子历史不受损），日期网格的对齐由
+    §14.5-3（2026-11-30 第三轮）：第二轮的 ``common_end = min(各票末根)`` 仍
+    过度保守——1 只尾部停牌票会缩短全池窗口。现在按 :func:`_pool_main_end`
+    取"多数末根"作主末根，然后：
+
+    - 末根 **晚于** 主末根 → 截断尾根（半根/未收线 bar 不进入评估样本），
+      记入 ``trimmed_codes``（reason=late_tail_truncated）；
+    - 末根 **早于** 主末根 → 视为离群票剔除，记入 ``dropped_details``
+      （reason=tail_last_day_earlier），不再拖累全池窗口；
+    - 截断/剔除后历史不足 ``min_history`` → 剔除并说明原因。
+
+    保留各票左侧历史（因子历史不受损），日期网格的对齐由
     ``simulate_strategy`` 的池级日期网格完成。
 
     Returns:
         (aligned_kline_data, disclosure)。disclosure 供
-        ``survivorship_bias_disclosure["date_alignment"]`` 输出，包含公共区间、
-        被截断的股票与被剔除的股票，便于报告解释"为什么某票没参与"。
+        ``survivorship_bias_disclosure["date_alignment"]`` 输出，包含主末根、
+        选取依据、被截断的股票与被剔除的股票（含原因），便于报告解释
+        "为什么某票没参与"以及"窗口为什么没有被单只停牌票缩短"。
     """
     if not kline_data:
         return {}, {"note": "空股票池"}
 
-    last_days = {code: bars[-1].day for code, bars in kline_data.items() if bars}
+    last_days: dict[str, str] = {code: bars[-1].day for code, bars in kline_data.items() if bars}
     if not last_days:
         return {}, {"note": "全部股票无有效 K 线"}
 
-    # 迭代收敛公共末日：截断后某票可能在公共末日停牌，导致其末根更早，
-    # 需要再收紧一次（最多几轮即可收敛）。
-    common_end = min(last_days.values())
+    main_end, main_end_basis = _pool_main_end(last_days)
     aligned: dict = {}
-    for _ in range(5):
-        aligned = {}
-        for code, bars in kline_data.items():
-            trimmed = [b for b in bars if b.day <= common_end]
-            if len(trimmed) < min_history:
-                continue
-            aligned[code] = trimmed
-        if not aligned:
-            return {}, {"note": "公共末根对齐后无股票满足最小历史要求", "common_end": common_end}
-        new_end = min(bars[-1].day for bars in aligned.values())
-        if new_end == common_end:
-            break
-        common_end = new_end
-
-    # 截断/剔除明细（只列真正发生变化的票，避免报告噪音）
     trimmed_codes: dict[str, dict] = {}
+    dropped_details: dict[str, dict] = {}
     for code, bars in kline_data.items():
-        if code not in aligned:
+        if not bars:
+            dropped_details[code] = {"last_day": "", "reason": "empty_kline"}
             continue
-        if bars[-1].day > aligned[code][-1].day:
-            trimmed_codes[code] = {"before_last": bars[-1].day, "after_last": aligned[code][-1].day}
-    dropped = [code for code in kline_data if code not in aligned]
+        last_day = bars[-1].day
+        if last_day < main_end:
+            # 尾根早于主末根：尾部停牌/数据滞后的离群票。若保留它，全池评估
+            # 窗口会被它缩短回旧问题，因此剔除并披露原因。
+            dropped_details[code] = {
+                "last_day": last_day,
+                "reason": "tail_last_day_earlier",
+                "note": f"末根早于池主末根 {main_end}（尾部停牌/数据滞后），剔除以免缩短全池评估窗口",
+            }
+            continue
+        trimmed = bars if last_day == main_end else [b for b in bars if b.day <= main_end]
+        if len(trimmed) < min_history:
+            dropped_details[code] = {
+                "last_day": last_day,
+                "reason": "insufficient_history_after_alignment",
+                "note": f"对齐到主末根 {main_end} 后仅剩 {len(trimmed)} 根 < 最小历史 {min_history}",
+            }
+            continue
+        aligned[code] = trimmed
+        if last_day > trimmed[-1].day:
+            trimmed_codes[code] = {
+                "before_last": last_day,
+                "after_last": trimmed[-1].day,
+                "reason": "late_tail_truncated",
+            }
 
     first_days = [bars[0].day for bars in aligned.values() if bars]
     disclosure = {
-        "common_end": common_end,
+        "common_end": main_end,
         "common_start": max(first_days) if first_days else "",
+        "main_end_basis": main_end_basis,
+        "last_day_distribution": dict(sorted(last_days.items(), key=lambda kv: kv[1])),
         "trimmed_count": len(trimmed_codes),
         "trimmed_codes": trimmed_codes,
-        "dropped_count": len(dropped),
-        "dropped_codes": dropped,
+        "dropped_count": len(dropped_details),
+        "dropped_codes": list(dropped_details),
+        "dropped_details": dropped_details,
         "note": (
-            "各票 K 线按池内公共末根日期对齐：晚于公共末日的尾根（盘中半根/未收线 bar）被截断，"
-            "历史不足的股票被剔除；评估日网格按池级日期轴统一，避免同日 index 错位"
+            "各票 K 线按池内**多数末根日期**对齐（严格多数取众数，平局取较低中位数）："
+            "晚于主末根的尾根（盘中半根/未收线 bar）被截断；早于主末根的尾部停牌/数据滞后票"
+            "被剔除并披露原因；评估日网格按池级日期轴统一，避免同日 index 错位，"
+            "也避免单只离群票缩短全池评估窗口"
         ),
     }
+    if not aligned:
+        return {}, {
+            **disclosure,
+            "note": "主末根对齐后无股票满足最小历史要求（可能池内历史普遍不足）",
+        }
     return aligned, disclosure
 
 
