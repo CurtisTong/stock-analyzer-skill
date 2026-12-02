@@ -17,9 +17,15 @@
 11. 严格复跑（第九轮）：超差 exit 1 vs 非 strict 只 warning、run_reproduce 语义；
 12. --official 预设（第九轮）：flag 解析/覆盖规则/冲突报错/dry-run 计划；
 13. 数据快照指纹（第九轮）：确定性、数据变化即变、与上一份报告对比 warning、
-    成功才采集、失败只留痕。
+    成功才采集、失败只留痕；
+14. 报告字段 schema（第九轮稳定性证据）；
+15. 财务预热（第十轮）：取数入口与 ``engine._fetch_finance`` 同参（归一化代码、
+    **不传 periods/use_cache**）、dry-run 只计划不取数、ok/degraded/failed 分类与
+    统计、失败只 warning 不阻断、执行顺序（K 线预热 → 财务预热 → 跑池）、
+    报告 ``warmup.finance`` 字段、``--warmup`` 旧语义不回归、``--official`` 默认
+    开启与显式关闭冲突报错、两开关可独立使用。
 
-全部 mock 子进程 / get_kline / parallel_fetch_dict，不联网、不跑真实回测。
+全部 mock 子进程 / get_kline / get_finance / parallel_fetch_dict，不联网、不跑真实回测。
 """
 
 from __future__ import annotations
@@ -1180,3 +1186,371 @@ class TestStabilityReportFields:
         assert payload["options"]["warmup"] is False
         assert payload["options"]["strict_reproduce"] is False
         assert payload["reproduce"] is None
+
+
+# ═══════════════════════════════════════════════════════════════
+# 15. 财务数据预热（第十轮：--warmup-finance）
+# ═══════════════════════════════════════════════════════════════
+
+
+def _finance_meta(
+    *,
+    is_degraded: bool = False,
+    source: str = "eastmoney",
+    actual_periods: int = 4,
+    degraded_fields: tuple[str, ...] = (),
+) -> SimpleNamespace:
+    """模拟 FinanceMeta（只含预热统计用到的字段）。"""
+    return SimpleNamespace(
+        source=source,
+        is_degraded=is_degraded,
+        actual_periods=actual_periods,
+        degraded_fields=list(degraded_fields),
+    )
+
+
+def _finance_records(n: int = 4) -> list[SimpleNamespace]:
+    """模拟非空 FinanceRecord 列表（预热只判空，不读字段）。"""
+    return [SimpleNamespace(eps=1.0, roe=10.0) for _ in range(n)]
+
+
+class TestFinanceWarmupEntry:
+    """取数入口必须与 engine._fetch_finance 完全同参，否则预热落在另一个缓存桶。"""
+
+    def test_uses_normalized_code_and_no_keyword_args(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_get_finance(*args, **kwargs):  # noqa: ANN001 - 测试替身
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return _finance_records(), _finance_meta()
+
+        import data as data_pkg
+
+        monkeypatch.setattr(data_pkg, "get_finance", fake_get_finance)
+        records, _meta = refresh._get_finance("sh600000")
+        # 引擎调用形态：get_finance(normalize_finance_code(code))
+        # → 只传归一化后的大写代码；不传 periods/use_cache（用默认值 = 引擎同参）
+        assert captured["args"] == ("SH600000",)
+        assert captured["kwargs"] == {}
+        assert len(records) == 4
+
+    def test_normalizes_lowercase_twelve_digit_codes(self, monkeypatch):
+        """normalize_finance_code 会补交易所前缀并大写（与引擎同源 helper）。"""
+        captured: dict = {}
+
+        def fake_get_finance(*args, **kwargs):  # noqa: ANN001 - 测试替身
+            captured["args"] = args
+            return _finance_records(), _finance_meta()
+
+        import data as data_pkg
+
+        monkeypatch.setattr(data_pkg, "get_finance", fake_get_finance)
+        refresh._get_finance("600000")
+        assert captured["args"] == ("SH600000",)
+
+
+class TestFinanceWarmupPlan:
+    def test_plan_counts_dedup_across_pools_without_fetching(self, monkeypatch):
+        _patch_pool_codes(
+            monkeypatch,
+            {"default": ["sh600000", "sh600001", "sh600002"], "large": ["sh600001", "sh600003"]},
+        )
+
+        def boom(*args, **kwargs):  # noqa: ANN001 - dry-run 不应取数
+            raise AssertionError("plan_finance_warmup 不应调用 get_finance")
+
+        monkeypatch.setattr(refresh, "_get_finance", boom)
+        plan = refresh.plan_finance_warmup(("default", "large"))
+        assert plan.enabled is True
+        assert plan.executed is False
+        assert plan.requested == 4  # 跨池按代码去重
+        assert plan.per_pool_requested == {"default": 3, "large": 2}
+        assert plan.codes_source == {"default": "mock:default", "large": "mock:large"}
+
+
+class TestFinanceWarmupExecution:
+    def test_ok_degraded_failed_classification_and_stats(self, monkeypatch):
+        _patch_pool_codes(
+            monkeypatch,
+            {"default": ["sh600000", "sh600001", "sh600002"], "large": ["sh600003"]},
+        )
+
+        def fake_get_finance(code):  # noqa: ANN001 - 测试替身
+            if code == "sh600000":
+                return _finance_records(4), _finance_meta()
+            if code == "sh600001":
+                return _finance_records(2), _finance_meta(is_degraded=True, degraded_fields=("roe",))
+            if code == "sh600002":
+                return [], _finance_meta(actual_periods=0)  # 空 records 无异常 → 降级
+            raise RuntimeError("upstream down")
+
+        monkeypatch.setattr(refresh, "_get_finance", fake_get_finance)
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+
+        report = refresh.run_finance_warmup(
+            {"default": ["sh600000", "sh600001", "sh600002"], "large": ["sh600003"]},
+            timeout_sec=30,
+        )
+        assert report.enabled is True
+        assert report.executed is True
+        # 三分互斥：requested = ok + degraded + failed
+        assert (report.requested, report.ok, report.degraded, report.failed) == (4, 1, 2, 1)
+        assert report.duration_sec >= 0
+        assert report.per_pool_requested == {"default": 3, "large": 1}
+        assert len(report.problems) == 3
+        assert {problem.status for problem in report.problems} == {"degraded", "failed"}
+        degraded = [problem for problem in report.problems if problem.status == "degraded"]
+        assert {problem.code for problem in degraded} == {"sh600001", "sh600002"}
+        failed = [problem for problem in report.problems if problem.status == "failed"]
+        assert failed[0].code == "sh600003"
+        assert "upstream down" in failed[0].error
+        assert failed[0].pools == ["large"]
+
+    def test_missing_parallel_result_counts_as_failed(self, monkeypatch):
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000", "sh600001"]})
+        monkeypatch.setattr(refresh, "_get_finance", lambda code: (_finance_records(), _finance_meta()))
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", lambda items, fetch_fn, *, label="", timeout=60.0: {})
+        report = refresh.run_finance_warmup({"default": ["sh600000", "sh600001"]})
+        assert report.failed == 2
+        assert all("未返回结果" in problem.error for problem in report.problems)
+
+    def test_empty_codes_is_executed_noop(self, monkeypatch):
+        monkeypatch.setattr(refresh, "_get_finance", lambda code: (_finance_records(), _finance_meta()))
+        report = refresh.run_finance_warmup({})
+        assert report.requested == 0
+        assert report.executed is True
+        assert report.duration_sec == 0.0
+
+    def test_warning_only_on_degraded_or_failed(self):
+        clean = refresh.FinanceWarmupReport(enabled=True, executed=True, requested=2, ok=2)
+        assert refresh.finance_warmup_warnings(clean) == []
+        assert refresh.finance_warmup_warnings(None) == []
+        assert refresh.finance_warmup_warnings(refresh.FinanceWarmupReport(enabled=False)) == []
+
+        degraded = refresh.FinanceWarmupReport(enabled=True, executed=True, requested=2, ok=1, degraded=1, failed=0)
+        warnings = refresh.finance_warmup_warnings(degraded)
+        assert len(warnings) == 1
+        assert "财务预热未完全成功" in warnings[0]
+        assert "requested 2 / ok 1 / 降级 1 / 失败 0" in warnings[0]
+        assert "可能跨运行漂移" in warnings[0]
+
+
+class TestFinanceWarmupCLI:
+    def test_default_off_without_official(self):
+        args, _pools, _strategies = refresh._parse_cli_args([])
+        assert args.warmup_finance is False
+
+    def test_official_enables_finance_by_default(self):
+        args, _pools, _strategies = refresh._parse_cli_args(["--official"])
+        assert args.warmup_finance is True
+
+    def test_explicit_finance_flag_without_official(self):
+        args, _pools, _strategies = refresh._parse_cli_args(["--warmup-finance"])
+        assert args.warmup_finance is True
+        assert args.warmup is False  # 两开关独立：K 线预热不被连带开启
+
+    def test_explicit_no_finance_keeps_kline_warmup(self):
+        args, _pools, _strategies = refresh._parse_cli_args(["--warmup", "--no-warmup-finance"])
+        assert args.warmup is True
+        assert args.warmup_finance is False
+
+    def test_official_conflict_with_no_warmup_finance_is_error(self, capsys):
+        rc = refresh.main(["--official", "--no-warmup-finance", "--dry-run"])
+        assert rc == refresh.EXIT_GATE
+        err = capsys.readouterr().err
+        assert "冲突" in err and "--no-warmup-finance" in err
+
+
+class TestFinanceWarmupMainFlow:
+    def _run_main(self, monkeypatch, tmp_path, extra: list[str], run=None) -> int:
+        _freeze(TRADING_DAY)
+        monkeypatch.setattr(refresh, "_run_subprocess", _fake_success if run is None else run)
+        monkeypatch.setattr(refresh, "OOS_FILE", _write_oos(tmp_path / "oos.json", _oos_payload()))
+        return refresh.main(
+            ["-j", *extra, "--verify-last-bar", "0", "--snapshot-sample", "0", "--report-dir", str(tmp_path)]
+        )
+
+    def test_official_order_kline_then_finance_then_pools(self, monkeypatch, capsys, tmp_path):
+        _patch_pool_codes(
+            monkeypatch,
+            {"default": ["sh600000", "sh600001"], "large": ["sh600001", "sh600002"]},
+        )
+        events: list[tuple[str, str]] = []
+
+        def fake_kline(code, scale, datalen, require_date):  # noqa: ANN001 - 测试替身
+            events.append(("kline", code))
+            return _bars()
+
+        def fake_finance(code):  # noqa: ANN001 - 测试替身
+            events.append(("finance", code))
+            return _finance_records(), _finance_meta()
+
+        def fake_run(cmd, *, timeout_sec):  # noqa: ANN001 - 测试替身
+            events.append(("pools", _pool_arg(cmd)))
+            return _fake_success(cmd, timeout_sec=timeout_sec)
+
+        monkeypatch.setattr(refresh, "_get_kline", fake_kline)
+        monkeypatch.setattr(refresh, "_get_finance", fake_finance)
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+        monkeypatch.setattr(refresh, "_run_subprocess", fake_run)
+
+        rc = self._run_main(monkeypatch, tmp_path, ["--official"], run=fake_run)
+        assert rc == refresh.EXIT_OK
+        payload = json.loads(capsys.readouterr().out)
+
+        kinds = [kind for kind, _ in events]
+        first_pool = kinds.index("pools")
+        # 顺序：K 线预热 → 财务预热 → 正式跑池（财务预热必须在 K 线之后）
+        assert kinds[:first_pool] == ["kline"] * 3 + ["finance"] * 3
+        # 正式两池 + 复跑第 3 次（--official 含 --reproduce，不写 JSON）都在预热之后
+        assert kinds[first_pool:] == ["pools", "pools", "pools"]
+
+        finance = payload["warmup"]["finance"]
+        assert payload["options"]["warmup_finance"] is True
+        assert finance["enabled"] is True
+        assert finance["executed"] is True
+        assert finance["phase"] == "after_kline_before_pools"
+        assert (finance["requested"], finance["ok"], finance["degraded"], finance["failed"]) == (3, 3, 0, 0)
+        assert set(finance["per_pool_requested"]) == {"default", "large"}
+        assert [code for kind, code in events if kind == "finance"] == ["sh600000", "sh600001", "sh600002"]
+
+    def test_finance_failure_warns_but_does_not_block(self, monkeypatch, capsys, tmp_path):
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000", "sh600001"], "large": ["sh600002"]})
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+
+        def boom(code):  # noqa: ANN001 - 全失败
+            raise RuntimeError("finance upstream down")
+
+        monkeypatch.setattr(refresh, "_get_finance", boom)
+        rc = self._run_main(monkeypatch, tmp_path, ["--warmup-finance"])
+        assert rc == refresh.EXIT_OK  # 财务预热失败不阻断主流程
+        payload = json.loads(capsys.readouterr().out)
+        finance = payload["warmup"]["finance"]
+        assert finance["enabled"] is True
+        assert (finance["requested"], finance["ok"], finance["degraded"], finance["failed"]) == (3, 0, 0, 3)
+        assert any("财务预热未完全成功" in warning for warning in payload["warnings"])
+        assert any("缺失财务数据的策略（如 balanced）可能跨运行漂移" in warning for warning in payload["warnings"])
+
+    def test_warmup_alone_does_not_touch_finance(self, monkeypatch, capsys, tmp_path):
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000"], "large": ["sh600001"]})
+        monkeypatch.setattr(refresh, "_get_kline", lambda *args, **kwargs: _bars())
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+
+        def boom(code):  # noqa: ANN001 - 旧的 --warmup 不应触发财务预热
+            raise AssertionError("--warmup 语义不变：仍只预热 K 线")
+
+        monkeypatch.setattr(refresh, "_get_finance", boom)
+        rc = self._run_main(monkeypatch, tmp_path, ["--warmup"])
+        assert rc == refresh.EXIT_OK
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["options"]["warmup"] is True
+        assert payload["options"]["warmup_finance"] is False
+        assert payload["warmup"]["finance"]["enabled"] is False
+        assert payload["warmup"]["ok"] == 2
+
+    def test_finance_warmup_independent_of_kline(self, monkeypatch, capsys, tmp_path):
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000"], "large": ["sh600001"]})
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+
+        def boom_kline(*args, **kwargs):  # noqa: ANN001 - 未开 --warmup 不应取 K 线
+            raise AssertionError("未开 --warmup 不应预热 K 线")
+
+        monkeypatch.setattr(refresh, "_get_kline", boom_kline)
+        monkeypatch.setattr(refresh, "_get_finance", lambda code: (_finance_records(), _finance_meta()))
+        rc = self._run_main(monkeypatch, tmp_path, ["--warmup-finance"])
+        assert rc == refresh.EXIT_OK
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["options"]["warmup"] is False
+        assert payload["warmup"]["enabled"] is False
+        assert payload["warmup"]["finance"]["enabled"] is True
+        assert payload["warmup"]["finance"]["executed"] is True
+        assert payload["warmup"]["finance"]["ok"] == 2
+
+    def test_finance_markdown_line_and_report_file(self, monkeypatch, capsys, tmp_path):
+        _freeze(TRADING_DAY)
+        monkeypatch.setattr(refresh, "_run_subprocess", _fake_success)
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000"], "large": ["sh600001"]})
+        monkeypatch.setattr(refresh, "_get_finance", lambda code: (_finance_records(), _finance_meta()))
+        monkeypatch.setattr(refresh, "_parallel_fetch_dict", _fake_parallel)
+        monkeypatch.setattr(refresh, "OOS_FILE", _write_oos(tmp_path / "oos.json", _oos_payload()))
+
+        rc = refresh.main(
+            [
+                "--warmup-finance",
+                "--verify-last-bar",
+                "0",
+                "--snapshot-sample",
+                "0",
+                "--report-dir",
+                str(tmp_path),
+            ]
+        )
+        assert rc == refresh.EXIT_OK
+        out = capsys.readouterr().out
+        assert "财务预热：requested 2 / ok 2 / 降级 0 / 失败 0" in out
+
+        report = json.loads(next(tmp_path.glob("oos_refresh_*.json")).read_text(encoding="utf-8"))
+        finance = report["warmup"]["finance"]
+        assert finance["executed"] is True
+        assert finance["requested"] == 2
+        assert len(finance["problems"]) == 0
+        assert report["options"]["warmup_finance"] is True
+
+
+class TestFinanceWarmupDryRun:
+    def test_official_dry_run_plans_finance_without_fetching(self, monkeypatch, capsys):
+        _freeze(TRADING_DAY)
+        _patch_pool_codes(
+            monkeypatch,
+            {"default": ["sh600000", "sh600001", "sh600002"], "large": ["sh600002", "sh600003"]},
+        )
+
+        def boom(*args, **kwargs):  # noqa: ANN001 - dry-run 不应取数
+            raise AssertionError("dry-run 不应真实取财务/K 线数据")
+
+        monkeypatch.setattr(refresh, "_get_finance", boom)
+        monkeypatch.setattr(refresh, "_get_kline", boom)
+        monkeypatch.setattr(refresh, "_run_subprocess", boom)
+
+        rc = refresh.main(["--official", "--dry-run", "-j"])
+        assert rc == refresh.EXIT_OK
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["official"] is True
+        assert payload["options"]["warmup_finance"] is True
+        finance = payload["warmup"]["finance"]
+        assert finance["enabled"] is True
+        assert finance["executed"] is False
+        assert finance["requested"] == 4  # 跨池按代码去重
+        assert finance["per_pool_requested"] == {"default": 3, "large": 2}
+        assert finance["phase"] == "after_kline_before_pools"
+
+    def test_official_dry_run_progress_mentions_finance(self, monkeypatch, capsys):
+        _freeze(TRADING_DAY)
+        _patch_pool_codes(monkeypatch, {"default": ["sh600000"], "large": ["sh600001"]})
+        rc = refresh.main(["--official", "--dry-run", "-j"])
+        assert rc == refresh.EXIT_OK
+        captured = capsys.readouterr()
+        assert "财务预热（计划）" in captured.err
+        assert "engine._fetch_finance" in captured.err
+
+    def test_default_report_includes_finance_schema(self, monkeypatch, capsys, tmp_path):
+        _freeze(TRADING_DAY)
+        monkeypatch.setattr(refresh, "_run_subprocess", _fake_success)
+        monkeypatch.setattr(refresh, "OOS_FILE", _write_oos(tmp_path / "oos.json", _oos_payload()))
+        rc = refresh.main(["-j", "--snapshot-sample", "0", "--verify-last-bar", "0", "--report-dir", str(tmp_path)])
+        assert rc == refresh.EXIT_OK
+        payload = json.loads(capsys.readouterr().out)
+        finance = payload["warmup"]["finance"]
+        assert set(finance) >= {
+            "enabled",
+            "executed",
+            "requested",
+            "ok",
+            "degraded",
+            "failed",
+            "duration_sec",
+            "problems",
+        }
+        assert finance["enabled"] is False
+        assert payload["options"]["warmup_finance"] is False

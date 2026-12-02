@@ -43,17 +43,27 @@
    任一策略指标差异 > ``--tolerance-pp`` 即 **exit 1**（单用 ``--reproduce`` 只警告）。
    报告 ``reproduce.ok`` 收紧为"结构成功且（非严格模式或全部在容差内）"，
    同时保留 ``structural_ok`` / ``within_tolerance`` 两个子语义供消费方区分。
-9. **正式刷新预设**（``--official``）：等价于 ``--warmup --reproduce
+9. **正式刷新预设**（``--official``）：等价于 ``--warmup --warmup-finance --reproduce
    --strict-reproduce --verify-last-bar 5``；其余参数仍可覆盖。与显式
-   ``--no-warmup`` / ``--no-reproduce`` / ``--no-strict-reproduce`` 冲突时 argparse
-   明确报错（不静默覆盖）；``--force`` 仅允许与 ``--official --dry-run`` 同用
-   （预览不实际跑），正式刷新必须过收盘后门禁。
+   ``--no-warmup`` / ``--no-warmup-finance`` / ``--no-reproduce`` / ``--no-strict-reproduce``
+   冲突时 argparse 明确报错（不静默覆盖）；``--force`` 仅允许与 ``--official --dry-run``
+   同用（预览不实际跑），正式刷新必须过收盘后门禁。
 10. **数据快照指纹**（``--snapshot-sample N``，默认 10，0 关闭）：成功跑完后每池
     用 ``sample_codes`` 等距抽样 N 只代码（跨池按代码去重），取末根
     ``(code, last_day, close, source, adjust)`` 排序后 SHA1 前 16 位作为
     ``snapshot_fingerprint``；与 ``--report-dir`` 中上一份报告的指纹对比，不同则
     写 warning（"数据快照与上次刷新不同，跨运行数值差异需同时段复跑确认"）。
     抽样代码来源/顺序完全确定（不依赖随机种子），同一份数据得到同一指纹。
+11. **财务数据预热**（``--warmup-finance``，默认关闭；``--official`` 视为开启）：
+    在 K 线预热**之后**、正式跑池**之前**，对所选池全部代码（跨池按代码去重）调用
+    **与回测引擎完全同参**的 ``data.get_finance(normalize_finance_code(code))``
+    （periods 默认 4、不传 use_cache → 命中 ``backtest/engine.py::_fetch_finance``
+    的同一缓存键）。为什么必须做：2026-12-02 两次真实 ``--official`` 中，default 池
+    balanced 首跑 -5.32% / 复跑 -12.99%（差 7.67pp），而 ma_volume 两次一致——
+    根因是财务数据冷/热缓存不对称（首次取数失败/降级 → 估值/质量因子中性化，
+    第二次命中缓存 → 真实值，排序变化）。**仅预热 K 线不够**。统计
+    requested/ok/degraded/failed/耗时/problems，失败只 warning 不阻断，报告写入
+    ``warmup.finance`` 子字段；``--warmup`` 语义不变（仍只预热 K 线），两开关独立。
 
 退出码：0 成功（含 warning）｜1 池失败/写后校验违规/复跑结构失败/
 --strict-reproduce 超差/--strict 末根不符｜2 前置门禁拒绝或 CLI 参数冲突
@@ -65,7 +75,7 @@
     python3 scripts/dev/oos_refresh.py --official         # 正式刷新（收盘后 16:00+）
     python3 scripts/dev/oos_refresh.py --official --dry-run -j   # 预览 official 计划
     python3 scripts/dev/oos_refresh.py -j --verify-last-bar 5
-    python3 scripts/dev/oos_refresh.py --warmup --reproduce --strict-reproduce
+    python3 scripts/dev/oos_refresh.py --warmup --warmup-finance --reproduce --strict-reproduce
     python3 scripts/dev/oos_refresh.py --force            # 非收盘后应急（报告标注风险）
 """
 
@@ -119,6 +129,13 @@ WARMUP_DATALEN_EXTRA = 10
 DEFAULT_WARMUP_TIMEOUT_SEC = 600.0
 DEFAULT_SNAPSHOT_SAMPLE = 10
 SNAPSHOT_FINGERPRINT_LEN = 16
+
+# 财务预热（第十轮新增）：必须与 ``backtest/engine.py::_fetch_finance`` **完全同参**，
+# 否则预热写的缓存键与引擎读的缓存键不同，预热无效：
+#   engine: get_finance(normalize_finance_code(code))   ← periods 默认 4、use_cache 默认 True
+# 这里只记录期数常量用于报告/文档，实际调用**不显式传参**（显式传 periods=4 虽然
+# 缓存键相同，但一旦引擎默认值变化就会静默漂移；不传参才是真正的"同参"）。
+FINANCE_DEFAULT_PERIODS = 4
 
 # 预热/快照问题明细在报告里的上限（避免 227 只全失败时报告体积失控）。
 MAX_PROBLEM_DETAILS = 20
@@ -938,6 +955,209 @@ def warmup_warnings(report: Optional[WarmupReport]) -> list[str]:
 
 
 # ═══════════════════════════════════════════════════════════════
+# 财务数据预热（--warmup-finance / --official）
+# ═══════════════════════════════════════════════════════════════
+
+
+@dataclass
+class FinanceWarmupProblem:
+    """财务预热单只代码的非 ok 结果（含所属池，便于定位）。"""
+
+    code: str
+    pools: list[str] = field(default_factory=list)
+    status: str = "failed"  # degraded | failed
+    error: str = ""
+
+
+@dataclass
+class FinanceWarmupFetch:
+    """单票财务预热取数结果（不抛异常，便于统计降级/失败分类）。"""
+
+    code: str
+    status: str  # ok | degraded | failed
+    periods: int = 0
+    source: str = ""
+    is_degraded: bool = False
+    error: str = ""
+
+
+@dataclass
+class FinanceWarmupReport:
+    """财务预热计划/执行结果；executed=False 表示仅 dry-run 计划。
+
+    分类是**互斥三分**（requested = ok + degraded + failed）：
+    - ``ok``：拿到非空 records 且 meta 未标记降级；
+    - ``degraded``：``FinanceMeta.is_degraded=True``（字段缺失/期数截断），或
+      records 为空但取数无异常（引擎会按"财务缺失"处理 → 估值/质量因子中性化）；
+    - ``failed``：取数抛异常（engine 侧同样吞掉异常继续回测，故只 warning）。
+    """
+
+    enabled: bool
+    executed: bool = False
+    requested: int = 0
+    ok: int = 0
+    degraded: int = 0
+    failed: int = 0
+    duration_sec: float = 0.0
+    per_pool_requested: dict[str, int] = field(default_factory=dict)
+    codes_source: dict[str, str] = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    problems: list[FinanceWarmupProblem] = field(default_factory=list)
+
+
+def _get_finance(code: str) -> tuple[list[Any], Any]:
+    """财务取数薄封装（测试 monkeypatch 点，避免真实联网/长回测）。
+
+    **必须与 engine._fetch_finance 同参，否则预热无效**：
+    ``backtest/engine.py::_fetch_finance`` 的调用是
+    ``get_finance(normalize_finance_code(code))``——periods 用默认 4、use_cache 用
+    默认 True。这里同样只传归一化后的代码、**不传任何关键字参数**：
+    get_finance 的缓存键含 periods（``cache_key_for_stock("finance", code, periods=4)``），
+    一旦预热路径与引擎路径的参数不同就会落在两个缓存桶，预热等于没做。
+    """
+    from common import normalize_finance_code
+    from data import get_finance
+
+    return get_finance(normalize_finance_code(code))
+
+
+def _finance_universe(
+    pool_types: tuple[str, ...],
+) -> tuple[FinanceWarmupReport, dict[str, list[str]]]:
+    """构造财务预热计划，返回 (report, {code: [pool...]})；跨池按代码去重。
+
+    代码集合与 K 线预热一致（同一个 ``_collect_pool_codes``），只是取数入口不同。
+    """
+    report = FinanceWarmupReport(enabled=True)
+    per_pool, sources, skipped = _collect_pool_codes(pool_types)
+    report.codes_source = sources
+    report.skipped = skipped
+    code_pools: dict[str, list[str]] = {}
+    for pool_type, codes in per_pool.items():
+        report.per_pool_requested[pool_type] = len(codes)
+        for code in codes:
+            code_pools.setdefault(code, []).append(pool_type)
+    report.requested = len(code_pools)
+    return report, code_pools
+
+
+def plan_finance_warmup(pool_types: tuple[str, ...]) -> FinanceWarmupReport:
+    """dry-run 用的财务预热计划：只统计代码数，不调用 get_finance、不联网。"""
+    report, _ = _finance_universe(pool_types)
+    return report
+
+
+def _finance_warmup_one(code: str) -> FinanceWarmupFetch:
+    """单票财务预热：按 ok/degraded/failed 三分返回，失败不阻断整批。
+
+    分类优先级（互斥）：异常 → failed；``is_degraded`` 或空 records → degraded；
+    其余非空 records → ok。
+    """
+    try:
+        records, meta = _get_finance(code)
+    except Exception as exc:  # noqa: BLE001 - 单票失败不阻断整批预热，必须留痕
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("dev.oos_refresh.finance_warmup_one", exc)
+        return FinanceWarmupFetch(code=code, status="failed", error=f"{type(exc).__name__}: {exc}")
+
+    is_degraded = bool(getattr(meta, "is_degraded", False))
+    source = str(getattr(meta, "source", "") or "")
+    actual_periods = getattr(meta, "actual_periods", 0)
+    periods = int(actual_periods) if isinstance(actual_periods, int) else len(records or [])
+    if is_degraded or not records:
+        if is_degraded:
+            fields = getattr(meta, "degraded_fields", None) or []
+            detail = f"FinanceMeta.is_degraded=True（缺失字段：{','.join(str(f) for f in fields) or '未标注'}）"
+        else:
+            detail = "财务 records 为空（无异常，判定为降级：引擎将按财务缺失中性化）"
+        return FinanceWarmupFetch(
+            code=code,
+            status="degraded",
+            periods=periods,
+            source=source,
+            is_degraded=is_degraded,
+            error=detail,
+        )
+    return FinanceWarmupFetch(code=code, status="ok", periods=periods, source=source)
+
+
+def run_finance_warmup(
+    codes_by_pool: dict[str, list[str]],
+    timeout_sec: float = DEFAULT_WARMUP_TIMEOUT_SEC,
+    *,
+    codes_source: Optional[dict[str, str]] = None,
+    skipped: Optional[list[str]] = None,
+) -> FinanceWarmupReport:
+    """在 K 线预热之后、正式跑池之前预热财务数据（失败不阻断）。
+
+    Args:
+        codes_by_pool: {pool_type: codes}，由调用方用与 K 线预热相同的
+            ``_collect_pool_codes`` 得到；内部跨池按代码去重。
+        timeout_sec: 整批并行取数总超时（超时未返回的代码计入 failed），
+            复用 ``--warmup-timeout-sec``。
+        codes_source: 池代码来源说明（报告用）。
+        skipped: 取不到代码的池说明（报告用）。
+
+    Returns:
+        FinanceWarmupReport（requested/ok/degraded/failed/耗时/problems）。
+    """
+    report = FinanceWarmupReport(enabled=True)
+    report.codes_source = dict(codes_source or {})
+    report.skipped = list(skipped or [])
+    code_pools: dict[str, list[str]] = {}
+    for pool_type, codes in codes_by_pool.items():
+        report.per_pool_requested[pool_type] = len(codes)
+        for code in codes:
+            code_pools.setdefault(code, []).append(pool_type)
+    report.requested = len(code_pools)
+    if not code_pools:
+        report.executed = True
+        return report
+
+    codes = list(code_pools)
+    started = time.monotonic()
+    results = _parallel_fetch_dict(codes, _finance_warmup_one, label="oos_refresh:finance_warmup", timeout=timeout_sec)
+    report.executed = True
+    report.duration_sec = round(time.monotonic() - started, 2)
+
+    for code in codes:
+        result = results.get(code)
+        if result is None:
+            result = FinanceWarmupFetch(
+                code=code,
+                status="failed",
+                error="并行财务预热未返回结果（超时或取数异常）",
+            )
+        if result.status == "ok":
+            report.ok += 1
+        elif result.status == "degraded":
+            report.degraded += 1
+            report.problems.append(
+                FinanceWarmupProblem(code=code, pools=code_pools[code], status="degraded", error=result.error)
+            )
+        else:
+            report.failed += 1
+            report.problems.append(
+                FinanceWarmupProblem(code=code, pools=code_pools[code], status="failed", error=result.error)
+            )
+    return report
+
+
+def finance_warmup_warnings(report: Optional[FinanceWarmupReport]) -> list[str]:
+    """把财务预热降级/失败翻译成 warning（不阻断主流程、不改变退出码）。"""
+    if report is None or not report.enabled or not report.executed:
+        return []
+    if not report.requested or not (report.degraded or report.failed):
+        return []
+    return [
+        f"⚠️ 财务预热未完全成功：requested {report.requested} / ok {report.ok} / "
+        f"降级 {report.degraded} / 失败 {report.failed}；"
+        "缺失财务数据的策略（如 balanced）可能跨运行漂移"
+    ]
+
+
+# ═══════════════════════════════════════════════════════════════
 # 数据快照指纹（--snapshot-sample / --official）
 # ═══════════════════════════════════════════════════════════════
 
@@ -1504,10 +1724,51 @@ def _display_command(cmd: list[str]) -> str:
     return " ".join(parts)
 
 
-def _warmup_payload(report: Optional[WarmupReport]) -> dict[str, Any]:
-    """预热报告字段（固定 schema：未启用时 enabled=False，消费方无需判空）。"""
+def _finance_warmup_payload(report: Optional[FinanceWarmupReport]) -> dict[str, Any]:
+    """财务预热报告字段（固定 schema：未启用时 enabled=False；phase 记录执行顺序）。"""
+    base: dict[str, Any] = {
+        "enabled": False,
+        "executed": False,
+        "requested": 0,
+        "ok": 0,
+        "degraded": 0,
+        "failed": 0,
+        "duration_sec": 0.0,
+        "phase": "after_kline_before_pools",
+        "per_pool_requested": {},
+        "codes_source": {},
+        "skipped": [],
+        "problems": [],
+    }
     if report is None:
-        return {
+        return base
+    return {
+        **base,
+        "enabled": report.enabled,
+        "executed": report.executed,
+        "requested": report.requested,
+        "ok": report.ok,
+        "degraded": report.degraded,
+        "failed": report.failed,
+        "duration_sec": report.duration_sec,
+        "per_pool_requested": dict(report.per_pool_requested),
+        "codes_source": dict(report.codes_source),
+        "skipped": list(report.skipped),
+        "problems": [asdict(problem) for problem in report.problems[:MAX_PROBLEM_DETAILS]],
+    }
+
+
+def _warmup_payload(
+    report: Optional[WarmupReport],
+    finance: Optional[FinanceWarmupReport] = None,
+) -> dict[str, Any]:
+    """预热报告字段（固定 schema：未启用时 enabled=False，消费方无需判空）。
+
+    ``finance`` 子字段是第十轮新增的**财务数据预热**（与 K 线预热并列、互不影响）；
+    旧消费方只读原有 K 线字段即可，忽略 ``finance`` 不破坏兼容。
+    """
+    if report is None:
+        payload: dict[str, Any] = {
             "enabled": False,
             "executed": False,
             "scale": WARMUP_SCALE,
@@ -1524,23 +1785,26 @@ def _warmup_payload(report: Optional[WarmupReport]) -> dict[str, Any]:
             "skipped": [],
             "problems": [],
         }
-    return {
-        "enabled": report.enabled,
-        "executed": report.executed,
-        "scale": report.scale,
-        "datalen": report.datalen,
-        "require_date": report.require_date,
-        "requested": report.requested,
-        "ok": report.ok,
-        "not_ready": report.not_ready,
-        "failed": report.failed,
-        "duration_sec": report.duration_sec,
-        "last_day_distribution": dict(report.last_day_distribution),
-        "per_pool_requested": dict(report.per_pool_requested),
-        "codes_source": dict(report.codes_source),
-        "skipped": list(report.skipped),
-        "problems": [asdict(problem) for problem in report.problems[:MAX_PROBLEM_DETAILS]],
-    }
+    else:
+        payload = {
+            "enabled": report.enabled,
+            "executed": report.executed,
+            "scale": report.scale,
+            "datalen": report.datalen,
+            "require_date": report.require_date,
+            "requested": report.requested,
+            "ok": report.ok,
+            "not_ready": report.not_ready,
+            "failed": report.failed,
+            "duration_sec": report.duration_sec,
+            "last_day_distribution": dict(report.last_day_distribution),
+            "per_pool_requested": dict(report.per_pool_requested),
+            "codes_source": dict(report.codes_source),
+            "skipped": list(report.skipped),
+            "problems": [asdict(problem) for problem in report.problems[:MAX_PROBLEM_DETAILS]],
+        }
+    payload["finance"] = _finance_warmup_payload(finance)
+    return payload
 
 
 def _snapshot_payload(report: Optional[SnapshotReport]) -> dict[str, Any]:
@@ -1605,6 +1869,7 @@ def build_summary(
     rollback: Optional[RollbackResult] = None,
     official: bool = False,
     warmup: Optional[WarmupReport] = None,
+    finance_warmup: Optional[FinanceWarmupReport] = None,
     snapshot: Optional[SnapshotReport] = None,
     strict_reproduce: bool = False,
     snapshot_sample: int = 0,
@@ -1624,13 +1889,14 @@ def build_summary(
             "reproduce_pool": reproduce.pool_type if reproduce else reproduce_pool,
             "strict_reproduce": strict_reproduce,
             "warmup": bool(warmup and warmup.enabled),
+            "warmup_finance": bool(finance_warmup and finance_warmup.enabled),
             "snapshot_sample": snapshot_sample,
             "planned_reproduce_command": (
                 _display_command(planned_reproduce_command) if planned_reproduce_command else None
             ),
         },
         "window": window,
-        "warmup": _warmup_payload(warmup),
+        "warmup": _warmup_payload(warmup, finance_warmup),
         "snapshot_fingerprint": snapshot.fingerprint if snapshot and snapshot.fingerprint else None,
         "snapshot": _snapshot_payload(snapshot),
         "runs": [
@@ -1716,7 +1982,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
         + ("（--force 绕过）" if gate.get("forced") else "")
     )
     if summary.get("official"):
-        lines.append("- 模式：--official（预热 + 复跑 + 严格复跑 + 末根抽样 5 的预设）")
+        lines.append("- 模式：--official（K 线/财务预热 + 复跑 + 严格复跑 + 末根抽样 5 的预设）")
     warmup = summary.get("warmup") or {}
     if warmup.get("enabled"):
         if not warmup.get("executed"):
@@ -1739,6 +2005,29 @@ def render_markdown(summary: dict[str, Any]) -> str:
                 lines.append(
                     f"  - ⚠️ {problem.get('code')}（{','.join(problem.get('pools') or [])}）："
                     f"{problem.get('error')}"
+                )
+    finance_warmup = warmup.get("finance") or {}
+    if finance_warmup.get("enabled"):
+        if not finance_warmup.get("executed"):
+            lines.append(
+                f"- 财务预热（计划）：{finance_warmup.get('requested', 0)} 只代码"
+                f"（与 engine._fetch_finance 同参：get_finance(normalize_finance_code(code))，"
+                f"periods 默认 {FINANCE_DEFAULT_PERIODS}）"
+            )
+            for pool_type, count in (finance_warmup.get("per_pool_requested") or {}).items():
+                lines.append(
+                    f"  - {pool_type}: {count} 只（{finance_warmup.get('codes_source', {}).get(pool_type, '?')}）"
+                )
+        else:
+            lines.append(
+                f"- 财务预热：requested {finance_warmup.get('requested', 0)} / "
+                f"ok {finance_warmup.get('ok', 0)} / 降级 {finance_warmup.get('degraded', 0)} / "
+                f"失败 {finance_warmup.get('failed', 0)}（耗时 {finance_warmup.get('duration_sec')}s）"
+            )
+            for problem in (finance_warmup.get("problems") or [])[:10]:
+                lines.append(
+                    f"  - ⚠️ {problem.get('code')}（{','.join(problem.get('pools') or [])}，"
+                    f"{problem.get('status')}）：{problem.get('error')}"
                 )
     if summary.get("window"):
         window = summary["window"]
@@ -1933,15 +2222,16 @@ def build_parser() -> argparse.ArgumentParser:
             "  python3 scripts/dev/oos_refresh.py --official --dry-run -j   # 预览 official 计划\n"
             "  python3 scripts/dev/oos_refresh.py --official                # 收盘后正式刷新\n"
             "  python3 scripts/dev/oos_refresh.py -j --verify-last-bar 5\n"
-            "  python3 scripts/dev/oos_refresh.py --warmup --reproduce --strict-reproduce\n"
+            "  python3 scripts/dev/oos_refresh.py --warmup --warmup-finance --reproduce --strict-reproduce\n"
         ),
     )
     parser.add_argument(
         "--official",
         action="store_true",
         help=(
-            "正式刷新预设：等价 --warmup --reproduce --strict-reproduce --verify-last-bar 5"
-            "（其余参数仍可覆盖；与 --no-warmup/--no-reproduce/--no-strict-reproduce 冲突时报错）"
+            "正式刷新预设：等价 --warmup --warmup-finance --reproduce --strict-reproduce --verify-last-bar 5"
+            "（其余参数仍可覆盖；与 --no-warmup/--no-warmup-finance/--no-reproduce/"
+            "--no-strict-reproduce 冲突时报错）"
         ),
     )
     parser.add_argument(
@@ -1950,7 +2240,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "正式跑池前对所选池全部代码做同参数 K 线预热（datalen=回测口径，收盘后传 require_date）；"
-            "默认关闭，--no-warmup 显式关闭（--official 预设开启）"
+            "默认关闭，--no-warmup 显式关闭（--official 预设开启）。语义不变：只预热 K 线，不含财务"
+        ),
+    )
+    parser.add_argument(
+        "--warmup-finance",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "正式跑池前对所选池全部代码预热财务数据（与 engine._fetch_finance 同参："
+            "get_finance(normalize_finance_code(code))，periods 默认 4）；默认关闭，"
+            "--no-warmup-finance 显式关闭（--official 预设开启；可脱离 --warmup 单独使用）"
         ),
     )
     parser.add_argument(
@@ -2011,7 +2311,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_WARMUP_TIMEOUT_SEC,
         metavar="SEC",
-        help=f"整批 K 线预热/快照的并行取数总超时（默认 {DEFAULT_WARMUP_TIMEOUT_SEC:.0f}s）",
+        help=f"整批 K 线预热/财务预热/快照的并行取数总超时（默认 {DEFAULT_WARMUP_TIMEOUT_SEC:.0f}s）",
     )
     parser.add_argument(
         "--report-dir",
@@ -2041,10 +2341,11 @@ def _parse_cli_args(
     """解析并校验 CLI 参数（非法值/冲突走 argparse.error → exit 2）。
 
     ``--official`` 的预设解析规则（显式参数优先，但显式关闭与预设冲突即报错）：
-    - 三态 flag（warmup/reproduce/strict-reproduce）默认 None；None 时由 official
-      决定，显式 True/False 以 CLI 为准；
-    - ``--official`` + ``--no-warmup`` / ``--no-reproduce`` /
-      ``--no-strict-reproduce`` → 明确报错（不静默覆盖预设）；
+    - 三态 flag（warmup/warmup-finance/reproduce/strict-reproduce）默认 None；None 时由
+      official 决定，显式 True/False 以 CLI 为准；
+    - ``--official`` + ``--no-warmup`` / ``--no-warmup-finance`` / ``--no-reproduce`` /
+      ``--no-strict-reproduce`` → 明确报错（不静默覆盖预设）；选择"报错"而非"覆盖"
+      是因为 official 是"正式刷新必须完整"的预设，静默降级会让人误以为预热做了；
     - ``--official`` + ``--force`` 只在 ``--dry-run`` 预览时允许，正式运行报错
       （正式刷新必须过收盘后门禁）。
     """
@@ -2058,16 +2359,19 @@ def _parse_cli_args(
     if official:
         if args.warmup is False:
             conflicts.append("--no-warmup")
+        if args.warmup_finance is False:
+            conflicts.append("--no-warmup-finance")
         if args.reproduce is False:
             conflicts.append("--no-reproduce")
         if args.strict_reproduce is False:
             conflicts.append("--no-strict-reproduce")
     if conflicts:
         parser.error(
-            "--official 已预设开启 --warmup/--reproduce/--strict-reproduce；"
+            "--official 已预设开启 --warmup/--warmup-finance/--reproduce/--strict-reproduce；"
             f"与之冲突的参数：{', '.join(conflicts)}（去掉这些显式关闭参数即可）"
         )
     args.warmup = official if args.warmup is None else bool(args.warmup)
+    args.warmup_finance = official if args.warmup_finance is None else bool(args.warmup_finance)
     args.reproduce = official if args.reproduce is None else bool(args.reproduce)
     args.strict_reproduce = official if args.strict_reproduce is None else bool(args.strict_reproduce)
     if args.strict_reproduce and not args.reproduce:
@@ -2132,6 +2436,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             for pool_type, count in warmup_plan.per_pool_requested.items():
                 _progress(f"      {pool_type}: {count} 只（{warmup_plan.codes_source.get(pool_type, '?')}）")
+        finance_warmup_plan: Optional[FinanceWarmupReport] = None
+        if args.warmup_finance:
+            # dry-run 只给计划：plan_finance_warmup 不调用 get_finance（不联网）。
+            finance_warmup_plan = plan_finance_warmup(pool_types)
+            _progress(
+                f"   财务预热（计划）: requested {finance_warmup_plan.requested} 只，"
+                "与 engine._fetch_finance 同参（get_finance(normalize_finance_code(code))，"
+                f"periods 默认 {FINANCE_DEFAULT_PERIODS}），在 K 线预热之后、正式跑池之前"
+            )
+            for pool_type, count in finance_warmup_plan.per_pool_requested.items():
+                _progress(f"      {pool_type}: {count} 只（{finance_warmup_plan.codes_source.get(pool_type, '?')}）")
         snapshot_plan: Optional[SnapshotReport] = None
         if args.snapshot_sample > 0:
             snapshot_plan = plan_snapshot(pool_types, int(args.snapshot_sample), require_date=gate.require_date)
@@ -2161,6 +2476,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             planned_reproduce_command=reproduce_cmd,
             official=bool(args.official),
             warmup=warmup_plan,
+            finance_warmup=finance_warmup_plan,
             snapshot=snapshot_plan,
             strict_reproduce=bool(args.strict_reproduce),
             snapshot_sample=int(args.snapshot_sample),
@@ -2195,6 +2511,38 @@ def main(argv: Optional[list[str]] = None) -> int:
             _progress(f"   {warning}")
     else:
         warmup = WarmupReport(enabled=False)
+
+    # 第十轮：财务数据预热（顺序固定为 K 线预热之后、正式跑池之前）。
+    # 2026-12-02 两次真实 --official 证明仅预热 K 线不够：balanced 的跨运行漂移
+    # 根因是 get_finance 冷/热缓存不对称（首次降级 → 估值/质量因子中性化）。
+    finance_warmup: FinanceWarmupReport
+    if args.warmup_finance:
+        per_pool_codes, codes_source, skipped_codes = _collect_pool_codes(pool_types)
+        _progress(
+            "💰 财务预热：所选池全部代码，与 engine._fetch_finance 同参"
+            f"（get_finance(normalize_finance_code(code))，periods 默认 {FINANCE_DEFAULT_PERIODS}）"
+        )
+        finance_warmup = run_finance_warmup(
+            per_pool_codes,
+            float(args.warmup_timeout_sec),
+            codes_source=codes_source,
+            skipped=skipped_codes,
+        )
+        _progress(
+            f"   财务预热完成：requested {finance_warmup.requested} / ok {finance_warmup.ok} / "
+            f"降级 {finance_warmup.degraded} / 失败 {finance_warmup.failed}"
+            f"（耗时 {finance_warmup.duration_sec}s）"
+        )
+        for finance_problem in finance_warmup.problems[:10]:
+            _progress(
+                f"   ⚠️ {finance_problem.code}（{','.join(finance_problem.pools)}，"
+                f"{finance_problem.status}）：{finance_problem.error}"
+            )
+        for warning in finance_warmup_warnings(finance_warmup):
+            warnings.append(warning)
+            _progress(f"   {warning}")
+    else:
+        finance_warmup = FinanceWarmupReport(enabled=False)
 
     # 2026-12-01 第八轮真实首跑暴露：写侧 --update-validation 在子进程内先打印
     # JSON、后写 tracked OOS JSON；池失败时仍可能写入半套/无效池记录。运行前
@@ -2398,6 +2746,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         rollback=rollback,
         official=bool(args.official),
         warmup=warmup,
+        finance_warmup=finance_warmup,
         snapshot=snapshot,
         strict_reproduce=bool(args.strict_reproduce),
         snapshot_sample=int(args.snapshot_sample),

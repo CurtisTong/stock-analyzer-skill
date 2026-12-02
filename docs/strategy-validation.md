@@ -33,12 +33,12 @@ total_return_pct > 0      # 累计收益为正
 > 在 210 只 sector 池上全部为负（-31.7%~-44.5%）。选一个"对自己有利的池"
 > 即可刷出 oos_verified，单池验证无统计意义。
 >
-> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01 18:06 收盘后**按当前回测口径、经 `scripts/dev/oos_refresh.py` 校验后重跑，两池末根统一为 2026-12-01 收盘 bar；`require_date` 披露见引擎 `survivorship_bias_disclosure.after_close_require_date`）：
+> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-02 16:39 收盘后**经 `scripts/dev/oos_refresh.py --official` 完整校验（K 线预热 + 财务预热 + 串行两池 + 写后校验 + 末根抽样 + 严格复跑）重跑，两池末根统一为 2026-12-02 收盘 bar，复跑指标 delta 全 0，快照指纹 `3e01e55a1196765e`；`require_date` 披露见引擎 `survivorship_bias_disclosure.after_close_require_date`）：
 >
 > | 策略 | large 池 | default 池 | 状态 |
 > | --- | --- | --- | --- |
-> | balanced | -7.87% / 胜率 42.9% / 52 只 | -14.58% / 胜率 28.6% / 224 只 | in_sample |
-> | ma_volume_momentum | -18.07% / 胜率 42.9% / 54 只 | -24.87% / 胜率 21.4% / 224 只 | in_sample |
+> | balanced | -11.68% / 胜率 42.9% / 54 只 | -11.83% / 胜率 42.9% / 224 只 | in_sample |
+> | ma_volume_momentum | -14.37% / 胜率 28.6% / 54 只 | -22.59% / 胜率 35.7% / 224 只 | in_sample |
 >
 > 其余 4 个策略（quality_value / growth_momentum / defensive / turning_point）在 JSON 中
 > 无 OOS 记录，回落到 registry 默认 `in_sample`。
@@ -65,8 +65,8 @@ JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验
     "validation_status": "in_sample",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "pools": {
-        "default": {"win_rate_pct": 28.6, "n_stocks": 224, "total_return_pct": -14.58, "universe_fingerprint": "83e73ccb"},
-        "large":   {"win_rate_pct": 42.9, "n_stocks": 52,  "total_return_pct": -7.87, "universe_fingerprint": "600558a3"}
+        "default": {"win_rate_pct": 42.9, "n_stocks": 224, "total_return_pct": -11.83, "universe_fingerprint": "83e73ccb"},
+        "large":   {"win_rate_pct": 42.9, "n_stocks": 54,  "total_return_pct": -11.68, "universe_fingerprint": "600558a3"}
     }
 }}
 ```
@@ -172,7 +172,7 @@ from strategies import get_validation
 print(get_validation("balanced"))
 # {'validation_status': 'in_sample',
 #  'validation_note': '双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample',
-#  'win_rate_pct': 42.9, 'n_stocks': 52, 'validated_at': '2026-12-01T18:06:48', ...}
+#  'win_rate_pct': 42.9, 'n_stocks': 54, 'validated_at': '2026-12-02T16:39:17', ...}
 ```
 
 ### 回滚：清除 OOS 覆盖
@@ -197,7 +197,7 @@ python3 scripts/dev/oos_refresh.py --reproduce --strict-reproduce  # 复跑超�
 python3 scripts/dev/oos_refresh.py --force                   # 应急绕过门禁（摘要标注风险）
 ```
 
-**`--official` 预设与其覆盖规则（第九轮）**：`--official` 等价于 `--warmup --reproduce --strict-reproduce --verify-last-bar 5`，其余参数仍可覆盖（如 `--snapshot-sample 20`、`--reproduce-pool large`）。与显式关闭参数 `--no-warmup` / `--no-reproduce` / `--no-strict-reproduce` 冲突时 argparse 明确报错（不静默覆盖）；`--force` 仅允许与 `--official --dry-run` 同用——正式刷新必须过收盘后门禁。
+**`--official` 预设与其覆盖规则（第九轮，第十轮补财务预热）**：`--official` 等价于 `--warmup --warmup-finance --reproduce --strict-reproduce --verify-last-bar 5`，其余参数仍可覆盖（如 `--snapshot-sample 20`、`--reproduce-pool large`）。与显式关闭参数 `--no-warmup` / `--no-warmup-finance` / `--no-reproduce` / `--no-strict-reproduce` 冲突时 argparse 明确报错（不静默覆盖）；`--force` 仅允许与 `--official --dry-run` 同用——正式刷新必须过收盘后门禁。
 
 **门禁与校验语义**：
 
@@ -214,6 +214,7 @@ python3 scripts/dev/oos_refresh.py --force                   # 应急绕过门�
 | 能力 | 参数（默认） | 作用 | 报告字段 |
 | --- | --- | --- | --- |
 | K 线预热 | `--warmup`（关闭；`--official` 开启） | 正式跑池前对所选池**全部代码**（跨池按代码去重）做与回测同参数日 K 取数（`get_kline(code, 240, datalen)`，`datalen = MIN_HISTORY(60) + total_days(60) + 10 = 130`；收盘后门禁通过时传 `require_date=当日` 强制收线），复用项目 `parallel_fetch_dict` 受限并发。目的：让同一批代码在正式回测前处于同一取数时刻/同一收线状态，降低"缓存混有不同取数时刻 bar"导致的跨运行方差。 | `warmup`：`requested/ok/not_ready/failed`、`duration_sec`、`last_day_distribution`、`problems` |
+| 财务预热 | `--warmup-finance`（关闭；`--official` 开启） | 与 K 线预热并列、在其后执行：对同一批池代码调用**与引擎完全同参**的 `get_finance(normalize_finance_code(code))`（periods 默认 4，与 `backtest/engine.py::_fetch_finance` 一致，缓存键含 periods），统计 `ok/degraded/failed`。根因（2026-12-02 实测）：`balanced` 因子含估值/质量，财务数据**冷缓存**时部分取数失败→中性化、热缓存时真实值，导致同一池两次回测排序不同（首跑 -5.32%/50.0% vs 复跑 -12.99%/42.9%）；只预热 K 线不足以消除。 | `warmup.finance`：`requested/ok/degraded/failed`、`duration_sec`、`problems`、`phase=after_kline_before_pools` |
 | 严格复跑 | `--strict-reproduce`（关闭；`--official` 开启） | 复跑指标差异 > `--tolerance-pp` 即 exit 1；接受条件 = 结构成功（无 error / JSON 未被改写）**且**全部指标在容差内。 | `reproduce.strict/ok/structural_ok/within_tolerance/diffs` |
 | 数据快照指纹 | `--snapshot-sample N`（默认 10；0 关闭） | 成功跑完后每池用 `sample_codes` 等距抽样 N 只（跨池按代码去重，顺序确定、无随机种子），取末根 `(code, last_day, close, source, adjust)` 排序后 SHA1 前 16 位。用于跨运行判断"两次回测看到的数据快照是否同一份"。 | 顶层 `snapshot_fingerprint` + `snapshot`（逐样本明细、`complete`、`previous` 对比） |
 
@@ -233,6 +234,8 @@ python3 scripts/dev/oos_refresh.py --force                   # 应急绕过门�
 | 复跑超容差 | 上游 bar 修订 / 缓存口径不一致 | 看报告 `diffs`；差异大说明数据未稳定，隔日重跑 |
 | 预热有 `not_ready/failed` | 数据源未刷新到收盘 / 单票停牌 | 预热失败不阻断但会 warning；看 `warmup.problems`，隔时段重跑 |
 | 快照指纹与上次不同 | 跨运行数据快照不同（新收盘/上游修订/取数时刻不同） | 看 `snapshot.previous`；同一时段复跑确认，别把跨时段差异当策略漂移 |
+| 池失败 + `stdout 不是纯 JSON（首行 login success!）` | baostock 包在 login/logout 时 print 到 stdout（某次取数回落到 baostock 触发） | 已在 `fetchers/kline/baostock_kline.py` 把 login/logout 打印重定向到 stderr 并加回归测试；重跑即可 |
+| 财务预热 `degraded/failed` 较多 | 财务源限流/降级（eastmoney/akshare），不代表数据正确或新鲜 | 看 `warmup.finance.problems`；预热只降低跨运行漂移概率，不替代复跑断言 |
 
 
 ### walk-forward 历史截止（`--eval-end-date` / `--oos-end-date`）
@@ -268,6 +271,8 @@ JSON 观测：`config.eval_end_date`、`date_axis.eval_end_date`、`date_axis.ma
 ## 历史
 
 - 2026-12-02（09:33，盘中）：**本轮不执行真实 OOS 刷新**。第九轮只落地代码/测试/文档与 `--dry-run` 验证：新增 `--warmup`（同参数 K 线预热）、`--strict-reproduce`（超差 exit 1）、`--official`（正式刷新预设）与 `snapshot_fingerprint`（数据快照指纹）。**待办**：收盘后（16:00+、串行、无并行重网络任务）按 `python3 scripts/dev/oos_refresh.py --official` 执行，并将报告的 `warmup` 统计、`reproduce.within_tolerance`、`snapshot_fingerprint` 与上一份报告对比结果作为"本次刷新可复现"的证据；盘中 09:33 的 dry-run 只用于确认计划（`--force` 仅预览，不产生 OOS 数字）
+- 2026-12-02（16:39）：财务预热落地后再次 `--official` 全流程验收通过（exit 0）：K 线预热 241/245（4 只为长期停牌/无效票）、财务预热 245/245（0 降级 0 失败，热缓存 0.04s）、两池 131.8s/99.1s、写后校验通过、末根抽样 10/10、严格复跑 delta 全 0、快照指纹 `3e01e55a1196765e` 与此前一致（同数据快照）；四组指标与 16:18 完全一致，`validated_at` 刷新为 16:39:17。另修复期间暴露的 baostock login/logout 打印污染 stdout（导致一次池执行 JSON 解析失败，已重定向到 stderr + 回归测试）
+- 2026-12-02（16:18）：`oos_refresh.py --official` 首次真实刷新即触发严格复跑门禁——第一次（16:02，仅 K 线预热）default 池 balanced 首跑 -5.32%/50.0% vs 复跑 -12.99%/42.9%（差 7.67pp）→ exit 1 并回滚；第二次（16:15，同一缓存已热）K 线预热 75.5s、全部策略复跑 delta 0.0pp、末根抽样 10/10、快照指纹 `3e01e55a1196765e`，验收通过。据此确认 `balanced` 不稳定来自财务数据（`get_finance`）冷/热缓存不对称，第十轮已把财务预热纳入官方模式。两池四组：balanced -11.83%/-11.68%（42.9%/42.9%，n=224/54）、ma_volume -22.59%/-14.37%（35.7%/28.6%，n=224/54），仍全部 `in_sample`
 - 2026-12-01（18:06）：用 `scripts/dev/oos_refresh.py` 正式重跑双池（串行/写后校验/失败回滚均通过，exit 0，总耗时 213s），两池末根统一为 2026-12-01 收盘 bar，更新 OOS 数字、池级 `validated_at` 与指纹。备注：同日 16:01 手工重跑与 18:06 脚本重跑的数值差异可达数个 pp（如 balanced/default -9.35%→-14.58%），17:30 一次重跑还因数据源瞬时状态导致 balanced 回测失败（脚本已回滚 JSON，未落脏数据）——说明 OOS 指标对数据源/缓存状态敏感，正式刷新应走脚本并在 16:00 后、无并行重网络任务时段执行；跨时段比较需以同一时段重跑为准
 - 2026-12-01：首轮收盘后（16:01）手工重跑，两池末根统一为 2026-12-01 收盘 bar（`after_close_require_date.enabled=true`）；更早首跑（15:52）受收盘后盘中缓存复用缺陷影响（`require_date` 调用方在防抖窗口内拿到半根 bar，该缺陷已由并行工作流修复并加回归测试）
 - 2026-11-22：按仓库实测校正 OOS 数字（balanced / ma_volume_momentum 双池全负，均保持 `in_sample`），补齐宇宙指纹校验、`git rm` 回滚路径与"16 份人设 ≠ 16 人圆桌"口径
