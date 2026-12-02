@@ -4,7 +4,9 @@
 """
 
 import atexit
+import contextlib
 import logging
+import sys
 import threading
 import time
 
@@ -59,7 +61,13 @@ def _ensure_logged_in():
         if _bs_logged_in:  # 双检锁：防止并发重复 login
             return
         try:
-            lg = bs.login()
+            # JSON 纯度契约（2026-12-02 第十轮实测）：baostock 包在 login/logout
+            # 时直接 print("login success!") / print("logout failed!") 到 **stdout**。
+            # 一旦某次 K 线取数回落到 baostock，`multi_stock_backtest -j` 等
+            # "stdout 只能是 JSON" 的 CLI 会解析失败（实测首行 `login success!`）。
+            # 这里把包内打印重定向到 stderr：日志仍可见，但不污染机器可读输出。
+            with contextlib.redirect_stdout(sys.stderr):
+                lg = bs.login()
             if lg.error_code != "0":
                 raise RuntimeError(f"baostock login 失败: {lg.error_msg}")
             _bs_logged_in = True
@@ -74,7 +82,9 @@ def _logout():
     global _bs_logged_in
     if _bs_logged_in:
         try:
-            bs.logout()
+            # 同上：baostock 的 logout 也会 print 到 stdout（JSON 纯度契约）。
+            with contextlib.redirect_stdout(sys.stderr):
+                bs.logout()
         except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
             raise  # 网络/限速/解析异常向上抛，触发熔断和退避
         except Exception as e:
