@@ -126,6 +126,19 @@ VERSION_TARGETS: list[tuple[str, str, list[tuple[str, str]]]] = [
             )
         ],
     ),
+    # DSH 链接契约里锁定的 skill frontmatter 版本（v1.34.0 发版时发现漏同步：
+    # 该测试硬编码 1.33.1，版本 bump 后发版前门禁会红；纳入声明式目标清单，
+    # 与 test_skill_metadata_sync 的 DEFAULT_VERSION 同源，避免再漏）。
+    (
+        "tests/contracts/test_dsh_skill_support.py",
+        "tests/contracts/test_dsh_skill_support.py",
+        [
+            (
+                r'(?P<prefix>self\.assertEqual\(data\.get\("version"\), ")' + _VER + r'(?P<suffix>")',
+                r"\g<prefix>{version}\g<suffix>",
+            )
+        ],
+    ),
 ]
 
 

@@ -157,7 +157,7 @@ class TestDshSkillLinks(unittest.TestCase):
         """DSH 链接指向同一文件；Claude/Codex 的 frontmatter 不应被 DSH 适配破坏。"""
         for name in SKILLS:
             data = _parse_frontmatter(ROOT / "skills" / name / "SKILL.md")
-            self.assertEqual(data.get("version"), "1.33.1", f"{name}: 版本须经 sync_version 同步")
+            self.assertEqual(data.get("version"), "1.34.0", f"{name}: 版本须经 sync_version 同步")
 
 
 class TestDshPackaging(unittest.TestCase):

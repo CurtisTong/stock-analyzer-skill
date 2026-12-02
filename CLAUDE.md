@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> 版本：v1.33.1 | 更新日期：2026-11-21
+> 版本：v1.34.0 | 更新日期：2026-12-02
 
 ## 项目概述
 
