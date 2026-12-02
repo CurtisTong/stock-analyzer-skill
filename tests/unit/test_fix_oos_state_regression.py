@@ -158,3 +158,43 @@ class TestP16FingerprintValidation:
         data = json.loads(oos_validation.OOS_FILE.read_text(encoding="utf-8"))
         assert len(data["balanced"]["pools"]) == 2
         capsys.readouterr()
+
+
+# ═══════════════════════════════════════════════════════════════
+# 2026-12-01 第八轮真实首跑暴露：回测失败结果不得落盘
+# ═══════════════════════════════════════════════════════════════
+
+
+class TestInvalidResultNotPersisted:
+    """策略回测失败（result.error / total_return_pct=None）时写侧不得按 0 落盘。
+
+    真实首跑实测：balanced 回测失败后，原实现 float(None or 0)=0 仍把
+    default 池写成"胜率 0 / 收益 0 / n=227"，把无效结果伪装成真实统计量。
+    """
+
+    def test_failed_strategy_result_is_skipped(self, capsys):
+        results = [
+            {"strategy": "balanced", "result": {"total_return_pct": None, "error": "回测无有效结果（K 线不足）"}},
+            {"strategy": "ma_volume_momentum", "result": _result()},
+        ]
+        msb._update_validation(results, n_codes=227, pool_type="default", universe_fingerprint="fp123456")
+
+        overrides = load_oos_overrides()
+        assert "balanced" not in overrides, "失败策略不得写入 OOS JSON"
+        assert "ma_volume_momentum" in overrides, "成功策略应正常写入"
+        out = capsys.readouterr().out
+        assert "回测无有效结果" in out
+        assert "跳过落盘" in out
+
+    def test_missing_total_return_is_skipped(self, capsys):
+        results = [{"strategy": "balanced", "result": {"win_rate_pct": 0.0, "total_return_pct": None}}]
+        msb._update_validation(results, n_codes=100, pool_type="default")
+        assert "balanced" not in load_oos_overrides()
+        assert "跳过落盘" in capsys.readouterr().out
+
+    def test_valid_result_still_persisted(self):
+        results = [{"strategy": "balanced", "result": _result()}]
+        msb._update_validation(results, n_codes=100, pool_type="default", universe_fingerprint="fp123456")
+        pool = load_oos_overrides()["balanced"]["pools"]["default"]
+        assert pool["total_return_pct"] == 5.0
+        assert pool["win_rate_pct"] == 60.0

@@ -602,6 +602,15 @@ def _update_validation(
         if not sname or "error" in r:
             continue
         result = r["result"]
+        # 2026-12-01 第八轮真实首跑暴露：策略回测失败时 result 里带 error /
+        # total_return_pct 为 None，原实现 float(None or 0)=0 仍会按 0 收益、
+        # 请求股票数落盘，把无效池写成"真实统计量"（balanced 失败后 default 池
+        # 被写成 0.0 胜率/n=227）。无效结果必须跳过，不得覆盖既有有效记录。
+        if not isinstance(result, dict) or result.get("error") or result.get("total_return_pct") is None:
+            _log(
+                f"   ⏭️ {sname}: 回测无有效结果（{result.get('error') if isinstance(result, dict) else 'bad result'}），跳过落盘"
+            )
+            continue
         win_rate = float(result.get("win_rate_pct", 0) or 0)
         total_ret = float(result.get("total_return_pct", 0) or 0)
         sharpe = float(result.get("sharpe_ratio", 0) or 0)
