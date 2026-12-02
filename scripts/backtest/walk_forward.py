@@ -284,12 +284,17 @@ def _build_pool_date_axis(
     的 gate"扩展为**日期轴截止日**——取到的序列先截断到 ``day <= eval_end_date``
     再参与主末根投票与轴构建，因此轴主末根 ≤ 截止日（历史截止场景不会把截止日
     之后的数据带进窗口）；None = 不截断（第五轮行为不变）。
+
+    §18.5-4（2026-12-01 审查第八轮）：日期轴的未就绪候选按 ``stale``（数据源
+    未刷新）与 ``invalid``（无效/长期停牌/退市）分开披露，复用 screening 侧单源
+    分类 ``classify_not_ready``（120 个交易日阈值），与引擎口径一致。
     """
     from common import parallel_fetch_dict, normalize_quote_code
 
     require_date = _axis_require_date(eval_end_date)
     requested = list(codes)
     not_ready: dict[str, str] = {}
+    not_ready_kinds: dict[str, str] = {}
 
     def _fetch(code):
         ncode = normalize_quote_code(code)
@@ -298,7 +303,18 @@ def _build_pool_date_axis(
         except DataNotReadyError as exc:
             # 日期轴是辅助数据：单次取数，未就绪直接剔除候选（不重试/不退避）。
             not_ready[ncode] = str(exc)
-            logger.warning("walk-forward 日期轴 K 线未刷新到收盘数据，剔除候选: %s", exc)
+            # §18.5-4：与引擎/筛选同源分类（stale=未刷新 / invalid=长期停牌等）。
+            try:
+                from business.screening_service import not_ready_kind_from_error
+
+                kind, _actual = not_ready_kind_from_error(exc)
+            except Exception as classify_exc:  # noqa: BLE001 - 分类失败只影响披露粒度
+                from common.exceptions.silent_fallback import log_silent_fallback
+
+                log_silent_fallback("walk_forward.not_ready_classify", classify_exc)
+                kind = "stale"
+            not_ready_kinds[ncode] = kind
+            logger.warning("walk-forward 日期轴 K 线未刷新到收盘数据，剔除候选(%s): %s", kind, exc)
             return []
 
     disclosure: dict[str, Any] = {
@@ -326,20 +342,25 @@ def _build_pool_date_axis(
         fetched = {}
 
     # 未就绪剔除明细（fetch 阶段由工作线程回填，此处统一落披露）
+    stale_codes = sorted(code for code, kind in not_ready_kinds.items() if kind == "stale")
+    invalid_codes = sorted(code for code, kind in not_ready_kinds.items() if kind != "stale")
+    # 兼容：旧字段保留；新增 stale/invalid 拆分（两类之和 == not_ready_count）。
     disclosure["after_close_require_date"].update(
         {
             "not_ready_count": len(not_ready),
             "not_ready_codes": sorted(not_ready),
+            "not_ready_stale_count": len(stale_codes),
+            "not_ready_stale_codes": stale_codes,
+            "not_ready_invalid_count": len(invalid_codes),
+            "not_ready_invalid_codes": invalid_codes,
         }
     )
     if not_ready:
-        preview = ", ".join(sorted(not_ready)[:5])
-        suffix = " 等" if len(not_ready) > 5 else ""
+        from business.screening_service import format_not_ready_warning
+
         expected = f"（要求末根 {require_date}）" if require_date else ""
-        msg = (
-            f"日期轴：日K取数未就绪{expected}——"
-            f"{len(not_ready)}/{len(requested)} 只被剔除出日期轴候选：{preview}{suffix}"
-        )
+        detail = format_not_ready_warning(require_date or "", len(requested), stale_codes, invalid_codes)
+        msg = f"日期轴：日K取数未就绪{expected}——{detail or f'{len(not_ready)} 只被剔除出日期轴候选'}"
         if errors is not None:
             errors.append(msg)
 
