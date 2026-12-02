@@ -67,27 +67,20 @@
 - **当前记录**：`docs/design/rsi-decision.json`——Baostock 双池 799 根 OOS，`scoring.enabled=false` 记为 `keep_disabled`（core pass / extended fail）；趋势回调 `display_only`（两池均未达 +10pp）；底背离 `display_only`；adaptive 保持关闭。快照 `tests/fixtures/rsi/baostock_core.json.gz`（`e63a9eb8…`）与 `baostock_extended.json.gz`（`2687cdec…`）已入 git，clean clone 可 `--strict` 复核。
 
 ### Added（2026-12-02 静默降级跑批统计 + 跨进程 wire 汇总 + MIT License 一致性门禁）
-
 > 全量 `pytest tests/`（含本次改动）→ **4478 passed / 17 skipped**；12 项门禁 + black/ruff 全绿。
-
 - **静默降级跑批统计（v1.34.0）**：`common/exceptions/silent_fallback.py` 新增线程安全计数（`warnings_emitted` / `suppressed` / `optional_dep_kinds` / `real_failure_sites`）与 `silent_fallback_stats()` / `merge_fallback_stats()` / `format_silent_fallback_summary()` / `reset_dedupe()` 扩展；`screener` 收尾打印一行降级汇总（JSON 模式走 stderr，不污染 stdout），watchdog `os._exit(2)` 超时路径也会结算一次汇总（此前"跑满 deadline"时 N 条告警散落无人汇总）。
 - **跨进程 wire 汇总（v1.35.0）**：新增 `FALLBACK_WIRE_ENV`（`STOCK_FALLBACK_STATS_WIRE`）协议——`screener --analyze` 的子进程退出时向 stderr 打一行机器可读统计，父进程解析合并后统一汇总；不改既有日志格式，旧日志消费方不受影响。
 - **MIT License 与一致性门禁（v1.34.0）**：新增根目录 `LICENSE`（MIT，2026 curtis）；`docs/data-source-license.md` 与 `docs/free-data-tools-research.md` 把"本项目 Apache 2.0"更正为 MIT，并澄清**第三方数据源协议与本项目协议相互独立**；README 许可段改为链接 LICENSE + 数据源合规说明。新增 `tests/contracts/test_license_consistency.py`：以 `LICENSE` 为单一真源，锁死 `package.json` / `.claude-plugin/plugin.json` / README badge+链接 / `docs/data-source-license.md` 五处表述，防止协议漂移再次发生（历史漂移：package.json 6 月已声明 MIT，文档 8 月仍写 Apache 2.0，并存近 4 个月）。
 - 新增测试：`tests/unit/test_silent_fallback_summary.py`、`tests/unit/test_silent_fallback_wire.py`、`tests/unit/test_screener_watchdog_summary.py`、`tests/contracts/test_license_consistency.py`（38 项）。
 
 ### Fixed（2026-12-02 第十轮：OOS official 刷新落地 / 财务预热 / baostock stdout 契约）
-
 > 依据：`docs/code-review-2026-11-30.md` §21.5 待办（第十轮）。全量 `pytest tests/`（干净 HEAD worktree）→ **4440 passed / 17 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **OOS official 刷新真实落地（1 项）**
-
 - **收盘后 `oos_refresh.py --official` 端到端验收**：16:02 首次运行被 `--strict-reproduce` 正确拦截——default 池 balanced 首跑 `-5.32%/50.0%` vs 复跑 `-12.99%/42.9%`（差 7.67pp），exit 1 并回滚；定位根因 = `balanced` 因子含估值/质量，**财务数据冷/热缓存不对称**（冷缓存部分 `get_finance` 失败→因子中性化），仅预热 K 线不足。
 - **新增 `--warmup-finance`**（`--official` 默认开启）：与 `engine._fetch_finance` 完全同参 `get_finance(normalize_finance_code(code))`（periods 默认 4），在 K 线预热之后、跑池之前执行；报告 `warmup.finance`（`ok/degraded/failed/duration_sec/phase`），失败只 warning。+20 项离线测试。
 - **16:39 全流程验收通过**：K 线预热 241/245（4 只为长期停牌/无效）、财务预热 245/245（0 降级 0 失败）、两池 131.8s/99.1s、写后校验通过、末根抽样 10/10、严格复跑 delta 全 0、快照指纹 `3e01e55a1196765e` 与上一轮一致（同数据快照）。最终 OOS：balanced `-11.83%/-11.68%`（胜率 42.9%/42.9%，n=224/54）、ma_volume_momentum `-22.59%/-14.37%`（35.7%/28.6%，n=224/54），四池全部 `in_sample`，`validated_at` 2026-12-02T16:39:17；同步 positioning / strategy-validation / methodology 与历史记录。
 - 期间暴露并修复 **baostock login/logout 打印污染 stdout**（某次 K 线取数回落 baostock 时子进程首行 `login success!` 破坏 `-j` JSON 契约）：`fetchers/kline/baostock_kline.py` 用 `redirect_stdout(stderr)` 包裹 login/logout，+2 项回归测试。
-
 **npm 全局安装 + 真实 claude CLI 分支实测（1 项，§19.6-5 关闭）**
-
 - 隔离环境端到端验证：`npm pack` → `npm install -g <tarball> --prefix <tmp>`（前文 **rc=0**，postinstall 正常）→ postinstall 调用**真实 claude CLI 2.1.332**：`claude plugins marketplace add` ✔、`claude plugins install stock-analyzer` ✔（scope=user，v1.33.1），隔离 HOME 下 `installed_plugins.json` / `known_marketplaces.json` / `settings.json` 均正确写入；包内 `.dsh/skills` 生成 **12 个** skill 链接；缺 `scripts/init_pool.py` 时仅降级告警、exit 0（不阻断 npm install）。
 - 结论：npm 分发路径（tarball 清单 + postinstall 生成 DSH 入口 + 真实 Claude Code 插件安装）全链路可用；无需再依赖人工安装验证。
 
@@ -285,6 +278,7 @@
 - **scripts**: 新增 OOS 双池刷新脚本（收盘后门禁/串行/写后校验/复跑）
 - **scripts**: OOS 官方刷新模式（warmup/strict-reproduce/快照指纹）
 - **technical**: 新增 RSI 双池 OOS 闭环与证据门禁
+- **scripts**: 静默降级跑批统计与跨进程 wire 汇总
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
@@ -336,6 +330,9 @@
 - 记录第八轮整改（OOS 首跑与回滚/CI-only 门禁/halted 契约）
 - 记录第九轮整改（OOS 稳定性/契约测试容错/契约决策备忘）
 - 新增待确认的机器契约决策备忘（screener 形状/空结果/screen 信封）
+- 记录静默降级统计与 MIT License 变更
+- 切换 MIT License 并新增许可证一致性门禁
+- 记录第十轮（OOS official 刷新落地/财务预热/baostock 契约/npm 实测）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
