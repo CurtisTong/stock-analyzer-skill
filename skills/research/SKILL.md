@@ -1,7 +1,7 @@
 ---
 name: research
 description: 深度研究。触发词：深度研究一下XX、财务分析XX、排雷XX、DCF估值、写一份研究报告、XX的投资价值分析、对比XX和XX、XX能不能长期持有、XX的盈利质量怎么样。财务建模（DCF/杜邦/排雷）和全维度投资研究报告。
-version: 1.33.1
+version: 1.34.0
 model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
@@ -204,6 +204,7 @@ python3 scripts/stock.py <代码> -j                   # 9. ★ 综合评分（�
 
 - DCF 模型必须列出所有关键假设，不给出"黑箱"估值。
 - 不要把脚本未返回的数据包装成事实；缺失项标注为"未覆盖"。
+- 标的有效但确无数据（如无公告/研报/资金面记录）时脚本 exit 0 + `empty_reason`/`data_quality.status=degraded`，按"确无数据"如实说明，不得当成取数失败。
 - 非经常性损益占比 > 30% 时必须有排雷标注。
 - 财务分析不给出交易买点，只出具财务健康判断。
 - 每个模块证据必须标注数据来源和时间戳。

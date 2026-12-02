@@ -409,6 +409,8 @@ class TestAnnouncementsMainContract:
 
         announcements._LAST_DEGRADED["reason"] = None
         monkeypatch.setattr(announcements, "fetch_announcements", lambda code, **kw: [])
+        # A2/方案 B：空结果语义按标的有效性分流；本用例锁定「标的无效」分支（原契约）。
+        monkeypatch.setattr(announcements, "probe_code_exists", lambda code: False)
         monkeypatch.setattr(sys, "argv", ["announcements.py", "-j", "sh999999"])
         code = 0
         try:
@@ -428,6 +430,8 @@ class TestChipMainContract:
         monkeypatch.setattr(chip, "get_margin", lambda code, **kw: [])
         monkeypatch.setattr(chip, "get_holders", lambda code, **kw: [])
         monkeypatch.setattr(chip, "get_top_holders", lambda code, **kw: [])
+        # A2/方案 B：锁定「标的无效」分支（原契约），避免真实行情探测。
+        monkeypatch.setattr(chip, "probe_code_exists", lambda code: False)
         monkeypatch.setattr(sys, "argv", ["chip.py", "-j", "sh999999"])
         code = 0
         try:
@@ -449,6 +453,8 @@ class TestChipDistMainContract:
             "analyze_one",
             lambda code, window, bins: {"meta": {"code": code, "error": "无 K 线数据"}, "chip": None},
         )
+        # A2/方案 B：锁定「标的无效」分支（原契约），避免真实行情探测。
+        monkeypatch.setattr(chip_dist, "probe_code_exists", lambda code: False)
         monkeypatch.setattr(sys, "argv", ["chip_dist.py", "-j", "sh999999"])
         code = 0
         try:

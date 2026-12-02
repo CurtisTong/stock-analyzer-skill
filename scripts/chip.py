@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data.chip import get_margin, get_holders, get_top_holders
-from common.cli_base import create_parser, emit_error, handle_errors
+from common.cli_base import create_parser, emit_empty_result, emit_error, handle_errors, probe_code_exists
 from common import normalize_quote_code
 from typing import Any
 
@@ -164,14 +164,40 @@ def main():
     if args.top_holders or show_all:
         result["top_holders"] = get_top_holders(args.code)
 
-    # P1-21（2026-11-30 审查）：请求的数据域全部为空 → 无效代码/取数失败，
-    # 必须非 0 退出，不得输出空结构 + rc0 假绿。部分域为空仍按原样输出。
+    # 请求的数据域全部为空时的 A2/方案 B 分流：
+    # - 标的无效（探测 False）→ no_data + exit 1（原行为）
+    # - 探测失败/超时（None）→ 保守回退 no_data + exit 1（不能伪装成合法空）
+    # - 标的有效但确实没有资金面数据 → 空结构 + data_quality 降级标记 + exit 0
+    # 部分域为空仍按原样输出（可选域语义）。
     requested = [key for key in ("margin", "holders", "top_holders") if key in result]
     if requested and not any(result.get(key) for key in requested):
-        emit_error(
-            f"未获取到 {args.code} 的资金面数据（代码无效或数据源取数失败）",
+        exists = probe_code_exists(args.code)
+        if exists is not True:
+            detail = "代码无效" if exists is False else "标的有效性探测失败，无法确认是否确实无数据"
+            emit_error(
+                f"未获取到 {args.code} 的资金面数据（{detail}）",
+                args.json_output,
+                code="no_data",
+            )
+        # 保留原有 JSON 顶层键（margin/holders/top_holders），只把值置空并追加降级标记，
+        # 消费方无需改解析逻辑。
+        empty_body: dict[str, Any] = {}
+        if "margin" in result:
+            empty_body["margin"] = []
+            empty_body["margin_summary"] = {}
+        if "holders" in result:
+            empty_body["holders"] = []
+            empty_body["holders_summary"] = {}
+        if "top_holders" in result:
+            empty_body["top_holders"] = []
+        emit_empty_result(
+            "资金面",
             args.json_output,
-            code="no_data",
+            reason="no_chip_data",
+            topic="chip",
+            code=args.code,
+            data=empty_body,
+            heading=f"\n{'═' * 60}\n  资金面分析: {args.code}\n{'═' * 60}\n",
         )
 
     # JSON 输出

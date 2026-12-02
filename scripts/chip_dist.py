@@ -32,7 +32,7 @@ import unicodedata  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 from common import err  # noqa: E402
-from common.cli_base import create_parser, emit_error, handle_errors  # noqa: E402
+from common.cli_base import create_parser, emit_empty_result, emit_error, handle_errors, probe_code_exists  # noqa: E402
 from data.chip_dist import DEFAULT_BINS, DEFAULT_WINDOW, get_chip_distribution  # noqa: E402
 
 _SORT_KEYS = {
@@ -246,11 +246,25 @@ def main():
 
     if len(codes) == 1:
         one = analyze_one(codes[0], args.window, args.bins)
-        # P1-21（2026-11-30 审查）：单股取数失败（无效代码/无 K 线）必须非 0 退出，
-        # 不得输出 chip:null + rc0 假绿。meta.error 携带失败原因。
+        # A2/方案 B 分流：只有「无 K 线数据」才是标的有效但确无筹码数据的合法空；
+        # 计算失败（数据不足/流通股本不可用）与异常仍按原错误出口。
         if one.get("chip") is None:
+            meta = one.get("meta") or {}
+            detail = meta.get("error") or "数据不足"
+            if detail == "无 K 线数据" and probe_code_exists(meta.get("code") or codes[0]) is True:
+                empty_body = {"meta": {**meta, "error": None}, "chip": None}
+                emit_empty_result(
+                    "筹码分布",
+                    args.json_output,
+                    reason="no_chip_data",
+                    topic="chip_distribution",
+                    code=meta.get("code") or codes[0],
+                    data=empty_body,
+                    heading=f"成本分布（筹码） {meta.get('code') or codes[0]}  {meta.get('as_of', '')}".rstrip(),
+                )
+            # 标的无效 / 探测失败（None）/ 计算失败 → 原错误出口（exit 1）
             emit_error(
-                f"成本分布计算失败：{(one.get('meta') or {}).get('error') or '数据不足'}",
+                f"成本分布计算失败：{detail}",
                 args.json_output,
                 code="no_data",
             )
