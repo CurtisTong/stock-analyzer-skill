@@ -460,3 +460,48 @@ class PortfolioManager:
 ```
 
 剩余 CRUD/查询/导入导出方法（约 28 个）仍留 `manager.py`；截至 v1.33.1 仍为**部分拆分**，`analytics.py` / `rebalance.py` 是 manager 的子模块入口，后续完整拆分尚无排期（原 v1.17.0 计划已过期）。
+
+---
+
+## 七、待确认的机器契约决策（2026-12-02）
+
+> 来源：`docs/code-review-2026-11-30.md` §20.5 遗留。下列 3 项属**破坏性/产品口径**决策，代码侧已具备非破坏性基础，需产品负责人确认后再改默认行为；未确认前保持现状（现有契约测试锁定）。
+
+### D1. `screener -j` 默认输出形状：裸数组 vs 信封
+
+| 选项 | 描述 | 影响 |
+| :-- | :-- | :-- |
+| A. 保持现状（默认） | 默认裸数组（`jq '.[]'` 兼容）；`--json-envelope` opt-in 得到 `{rows, data_quality, disclaimer}` | 无破坏；但默认输出无 `data_quality`，消费方需显式开关 |
+| B. 默认翻转为信封 | 默认 `{rows, data_quality, disclaimer}`，新增 `--json-raw` 回退裸数组 | 破坏 `jq '.[]'`/现有调度脚本；需主版本号升级 |
+| C. 契约版本参数（**建议**） | 新增 `--json-contract append\|envelope`（默认 `append`=现状），v2 版本再翻转默认 | 无破坏、可灰度；代价是多一个参数与文档分支 |
+
+- 代码触点：`scripts/screener.py::_emit_json_with_validation`、`_json_payload_for_rows`；测试 `tests/unit/test_cli_contract_aggregators.py`（成功路径 JSON 形状）。
+- 若选 C：需补默认值/参数测试与 SKILL.md 说明；若选 B：需在 `docs/positioning.md` 与 CHANGELOG 标注 breaking change。
+
+### D2. `announcements` / `chip` / `chip_dist` 的"空结果"语义
+
+第八轮后现状：**空结果 = 错误**（`{"error","error_code":"no_data"}` + exit 1）。但"标的有效、接口正常、确实没有公告/筹码数据"是合法业务结论，与"取数失败"混同会让调度误报。
+
+| 选项 | 描述 | 影响 |
+| :-- | :-- | :-- |
+| A. 保持现状 | 空结果一律 no_data + exit 1 | 保守、不误判"无事件"为成功；但合法空结果被当失败 |
+| B. 用 `data_quality` 区分（**建议**） | 先探测标的有效性（复用 `events` 的 `probe_invalid_code` 模式）：标的无效/取数失败 → error+exit1；标的有效但确实为空 → `rows:[]`/空结构 + `data_quality.status=degraded` + exit 0，并给 `empty_reason="no_events"` 等标记 | 语义准确；需补探测调用（额外一次行情请求）与下游消费说明 |
+| C. 增加 `--allow-empty` | 默认保守，显式开关放宽 | 兼容最好；但两套语义增加 LLM 编排复杂度 |
+
+- 代码触点：`scripts/announcements.py`、`scripts/chip.py`、`scripts/chip_dist.py`、`scripts/data/event.py` 的探测逻辑；测试 `tests/unit/test_cli_contract_aggregators.py` 相关用例。
+- 若选 B：需同步 `skills/research/SKILL.md` 的"无事件"表述与 `docs/developer-guide.md` 契约说明。
+
+### D3. `ScreeningService.screen()` 默认返回形状
+
+第六轮已加 `envelope: bool = False`（默认裸 list，`True` 返回 `{rows, data_quality, data_warnings}`）。该 API 目前**无生产调用方**（CLI 走 `screening_pipeline`），故：
+
+- **建议保持默认裸 list**，等出现服务层消费者（Web/API）时再定；若定信封，需同步 `tests/integration/test_screening_service.py` 与内部调用方。
+- 代码触点：`scripts/business/screening_service.py::screen` + `_screen_envelope`。
+
+### 决策流程与验收
+
+1. 产品负责人在本文件对应项下标注选择（A/B/C）与理由；
+2. 实施时按"代码触点 + 测试 + SKILL/文档"三件套提交，并在 CHANGELOG 记录是否 breaking；
+3. 若涉及默认形状变化，必须同步 `docs/positioning.md`（对外口径）与 `skills/*/SKILL.md`（LLM 消费契约），并跑 `scripts/dev/check_doc_numbers.py --check`。
+
+> 当前状态：**全部保持现状（A/A/现状）**，等待产品确认；三项均未在未确认情况下改默认行为。
