@@ -32,16 +32,40 @@
 6. **输出**：``-j/--json`` 时 stdout 只有机器可读 JSON（进度一律 stderr），
    默认输出 Markdown 摘要；``--report-dir``（默认 ``reports/``，gitignored）
    落盘 ``oos_refresh_<timestamp>.json`` 供复盘审计。
+7. **K 线预热**（``--warmup``，默认关闭）：正式跑池前对所选池**全部代码**（跨池按代码去重）做与回测
+   同参数的日 K 取数（datalen = 引擎口径 ``MIN_HISTORY + total_days + 10``，默认
+   130 根；收盘后门禁通过时传 ``require_date=当日`` 强制收线），复用项目
+   ``parallel_fetch_dict`` 做受限并发。目的：让同一批代码在正式回测前处于同一取数
+   时刻/同一收线状态，降低"缓存混有不同取数时刻 bar"导致的跨运行方差。预热失败
+   **不阻断**，统计 requested/ok/not_ready/failed、耗时与末根日期分布写入 warnings/
+   报告 ``warmup`` 字段。
+8. **严格复跑**（``--strict-reproduce``，默认关闭）：在 ``--reproduce`` 基础上，
+   任一策略指标差异 > ``--tolerance-pp`` 即 **exit 1**（单用 ``--reproduce`` 只警告）。
+   报告 ``reproduce.ok`` 收紧为"结构成功且（非严格模式或全部在容差内）"，
+   同时保留 ``structural_ok`` / ``within_tolerance`` 两个子语义供消费方区分。
+9. **正式刷新预设**（``--official``）：等价于 ``--warmup --reproduce
+   --strict-reproduce --verify-last-bar 5``；其余参数仍可覆盖。与显式
+   ``--no-warmup`` / ``--no-reproduce`` / ``--no-strict-reproduce`` 冲突时 argparse
+   明确报错（不静默覆盖）；``--force`` 仅允许与 ``--official --dry-run`` 同用
+   （预览不实际跑），正式刷新必须过收盘后门禁。
+10. **数据快照指纹**（``--snapshot-sample N``，默认 10，0 关闭）：成功跑完后每池
+    用 ``sample_codes`` 等距抽样 N 只代码（跨池按代码去重），取末根
+    ``(code, last_day, close, source, adjust)`` 排序后 SHA1 前 16 位作为
+    ``snapshot_fingerprint``；与 ``--report-dir`` 中上一份报告的指纹对比，不同则
+    写 warning（"数据快照与上次刷新不同，跨运行数值差异需同时段复跑确认"）。
+    抽样代码来源/顺序完全确定（不依赖随机种子），同一份数据得到同一指纹。
 
-退出码：0 成功（含 warning）｜1 池失败/写后校验违规/复跑结构失败/--strict 末根不符
-｜2 前置门禁拒绝（可用 --force 绕过）。
+退出码：0 成功（含 warning）｜1 池失败/写后校验违规/复跑结构失败/
+--strict-reproduce 超差/--strict 末根不符｜2 前置门禁拒绝或 CLI 参数冲突
+（门禁可用 --force 绕过；--official 仅允许在 --dry-run 下与 --force 同用）。
 
 用法::
 
     python3 scripts/dev/oos_refresh.py --dry-run          # 只看门禁与将执行的命令
-    python3 scripts/dev/oos_refresh.py                    # 16:00 后正式串行两池
+    python3 scripts/dev/oos_refresh.py --official         # 正式刷新（收盘后 16:00+）
+    python3 scripts/dev/oos_refresh.py --official --dry-run -j   # 预览 official 计划
     python3 scripts/dev/oos_refresh.py -j --verify-last-bar 5
-    python3 scripts/dev/oos_refresh.py --reproduce        # 额外复跑 default 池对账
+    python3 scripts/dev/oos_refresh.py --warmup --reproduce --strict-reproduce
     python3 scripts/dev/oos_refresh.py --force            # 非收盘后应急（报告标注风险）
 """
 
@@ -64,6 +88,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from business.screening_service import after_close_require_date  # noqa: E402
+from common.exceptions import DataNotReadyError  # noqa: E402
 from data.config import is_trading_day  # noqa: E402
 from dev.clock import market_now, now  # noqa: E402
 from strategies import oos_validation as _oos  # noqa: E402
@@ -82,6 +107,21 @@ DEFAULT_VERIFY_LAST_BAR = 5
 DEFAULT_TOLERANCE_PP = 0.5
 DEFAULT_TIMEOUT_SEC = 1800.0
 DEFAULT_WINDOW_EPSILON_SEC = 300.0
+
+# K 线预热 / 快照指纹（第九轮新增）。预热取数深度必须与回测引擎一致：
+# ``scripts/backtest/engine.py`` 固定 ``datalen = MIN_HISTORY + total_days + 10``
+# （MIN_HISTORY=60；multi_stock_backtest 默认 total_days=60 → 130 根）。
+# get_kline 的缓存键含 datalen，口径不一致会让预热与回测落在两个缓存桶，
+# 达不到"同一批代码处于同一取数时刻"的目的，故由 backtest_kline_datalen() 单源计算。
+WARMUP_SCALE = 240
+WARMUP_DEFAULT_TOTAL_DAYS = 60
+WARMUP_DATALEN_EXTRA = 10
+DEFAULT_WARMUP_TIMEOUT_SEC = 600.0
+DEFAULT_SNAPSHOT_SAMPLE = 10
+SNAPSHOT_FINGERPRINT_LEN = 16
+
+# 预热/快照问题明细在报告里的上限（避免 227 只全失败时报告体积失控）。
+MAX_PROBLEM_DETAILS = 20
 
 # 市场收盘时间（15:00）；与 business.screening_service 的口径保持一致，
 # 这里只用于把 after_close_require_date 的 None 翻译成可读拒绝原因。
@@ -155,6 +195,56 @@ def check_gate(force: bool = False) -> GateResult:
             ),
         )
     return GateResult(ok=False, forced=False, reason=reason, expected_date=today)
+
+
+# ═══════════════════════════════════════════════════════════════
+# K 线取数口径 / 预热 / 快照公共 helper
+# ═══════════════════════════════════════════════════════════════
+
+
+def backtest_kline_datalen(total_days: int = WARMUP_DEFAULT_TOTAL_DAYS) -> int:
+    """回测引擎的日 K 取数深度（预热/快照必须与回测同口径）。
+
+    ``scripts/backtest/engine.py:simulate_strategy`` 内部为
+    ``datalen = MIN_HISTORY + total_days + 10``（MIN_HISTORY=60，
+    ``multi_stock_backtest.py`` 默认 total_days=60 → 130）。这里直接引用引擎常量，
+    避免 oos_refresh 与回测引擎之间的口径漂移；缓存键含 datalen，一旦不同，
+    预热写的缓存桶与回测读的缓存桶不同，预热就失去意义。
+
+    Args:
+        total_days: 回测窗口天数（与 ``--total-days`` 一致；本脚本不覆盖该参数）。
+
+    Returns:
+        datalen 根数（默认 130）。
+    """
+    from backtest.engine import MIN_HISTORY
+
+    return MIN_HISTORY + total_days + WARMUP_DATALEN_EXTRA
+
+
+def _parallel_fetch_dict(items: list[str], fetch_fn: Any, *, label: str = "", timeout: float = 60.0) -> dict[str, Any]:
+    """``common.parallel_fetch_dict`` 薄封装（测试 monkeypatch 点，避免真实并发/联网）。"""
+    from common import parallel_fetch_dict
+
+    # helper 的 timeout 是 int 秒；clamp 到 >=1 防 0.x 被截成 0 后立即超时。
+    return parallel_fetch_dict(items, fetch_fn, timeout=max(1, int(timeout)), label=label)
+
+
+def _collect_pool_codes(
+    pool_types: tuple[str, ...],
+) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
+    """加载所选池代码：({pool: codes}, {pool: 来源说明}, 跳过原因)。"""
+    per_pool: dict[str, list[str]] = {}
+    sources: dict[str, str] = {}
+    skipped: list[str] = []
+    for pool_type in pool_types:
+        codes, source = load_pool_codes(pool_type)
+        sources[pool_type] = source
+        if not codes:
+            skipped.append(f"{pool_type}: {source}")
+            continue
+        per_pool[pool_type] = codes
+    return per_pool, sources, skipped
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -663,13 +753,512 @@ def verify_last_bars(
 
 
 # ═══════════════════════════════════════════════════════════════
+# K 线预热（--warmup / --official）
+# ═══════════════════════════════════════════════════════════════
+
+
+@dataclass
+class WarmupProblem:
+    """预热未成功的单只代码（含所属池，便于定位）。"""
+
+    code: str
+    pools: list[str] = field(default_factory=list)
+    status: str = "failed"  # not_ready | failed
+    error: str = ""
+
+
+@dataclass
+class WarmupFetch:
+    """单票预热取数结果（不抛异常，便于统计失败分类）。"""
+
+    code: str
+    status: str  # ok | not_ready | failed
+    last_day: str = ""
+    close: float = 0.0
+    source: str = ""
+    adjust: str = ""
+    error: str = ""
+
+
+@dataclass
+class WarmupReport:
+    """预热计划/执行结果；executed=False 表示仅 dry-run 计划。"""
+
+    enabled: bool
+    executed: bool = False
+    scale: int = WARMUP_SCALE
+    datalen: int = 0
+    require_date: Optional[str] = None
+    requested: int = 0
+    ok: int = 0
+    not_ready: int = 0
+    failed: int = 0
+    duration_sec: float = 0.0
+    last_day_distribution: dict[str, int] = field(default_factory=dict)
+    per_pool_requested: dict[str, int] = field(default_factory=dict)
+    codes_source: dict[str, str] = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    problems: list[WarmupProblem] = field(default_factory=list)
+
+
+def _warmup_universe(
+    pool_types: tuple[str, ...],
+    *,
+    require_date: Optional[str],
+    datalen: int,
+) -> tuple[WarmupReport, dict[str, list[str]]]:
+    """构造预热计划，返回 (report, {code: [pool...]})；跨池按代码去重。"""
+    report = WarmupReport(enabled=True, scale=WARMUP_SCALE, datalen=datalen, require_date=require_date)
+    per_pool, sources, skipped = _collect_pool_codes(pool_types)
+    report.codes_source = sources
+    report.skipped = skipped
+    code_pools: dict[str, list[str]] = {}
+    for pool_type, codes in per_pool.items():
+        report.per_pool_requested[pool_type] = len(codes)
+        for code in codes:
+            code_pools.setdefault(code, []).append(pool_type)
+    report.requested = len(code_pools)
+    return report, code_pools
+
+
+def plan_warmup(
+    pool_types: tuple[str, ...],
+    *,
+    require_date: Optional[str],
+    datalen: Optional[int] = None,
+) -> WarmupReport:
+    """dry-run 用的预热计划：只统计代码数，不取 K 线、不联网。"""
+    report, _ = _warmup_universe(
+        pool_types,
+        require_date=require_date,
+        datalen=backtest_kline_datalen() if datalen is None else datalen,
+    )
+    return report
+
+
+def _warmup_one(code: str, *, scale: int, datalen: int, require_date: Optional[str]) -> WarmupFetch:
+    """单票预热取数：成功返回末根元信息，失败分类返回（不阻断整批）。"""
+    try:
+        bars = _get_kline(code, scale, datalen, require_date)
+    except DataNotReadyError as exc:
+        # 数据源尚未刷新到 require_date：可重试类失败，单独计数。
+        return WarmupFetch(code=code, status="not_ready", error=f"{type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - 单票失败不阻断整批预热，必须留痕
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("dev.oos_refresh.warmup_one", exc)
+        return WarmupFetch(code=code, status="failed", error=f"{type(exc).__name__}: {exc}")
+    if not bars:
+        return WarmupFetch(code=code, status="failed", error="K 线为空（停牌/退市/代码无效）")
+    last = bars[-1]
+    return WarmupFetch(
+        code=code,
+        status="ok",
+        last_day=str(getattr(last, "day", "") or ""),
+        close=float(getattr(last, "close", 0.0) or 0.0),
+        source=str(getattr(last, "source", "") or ""),
+        adjust=str(getattr(last, "adjust", "") or ""),
+    )
+
+
+def run_warmup(
+    pool_types: tuple[str, ...],
+    *,
+    require_date: Optional[str],
+    datalen: Optional[int] = None,
+    timeout_sec: float = DEFAULT_WARMUP_TIMEOUT_SEC,
+) -> WarmupReport:
+    """正式跑池前预热所选池全部代码（共享参数，并行受限，失败不阻断）。
+
+    Args:
+        pool_types: 本次要跑的池类型。
+        require_date: 收盘后门禁通过时为当日日期（强制末根收线）；--force 时为 None。
+        datalen: 取数深度；None 时按回测引擎口径 ``MIN_HISTORY + total_days + 10``。
+        timeout_sec: 整批预热的并行取数总超时（超时未返回的代码计入 failed）。
+
+    Returns:
+        WarmupReport（统计 requested/ok/not_ready/failed、耗时、末根日期分布）。
+    """
+    depth = backtest_kline_datalen() if datalen is None else datalen
+    report, code_pools = _warmup_universe(pool_types, require_date=require_date, datalen=depth)
+    if not code_pools:
+        report.executed = True
+        return report
+
+    codes = list(code_pools)
+
+    def _fetch(code: str) -> WarmupFetch:
+        return _warmup_one(code, scale=report.scale, datalen=depth, require_date=require_date)
+
+    started = time.monotonic()
+    results = _parallel_fetch_dict(codes, _fetch, label="oos_refresh:warmup", timeout=timeout_sec)
+    report.executed = True
+    report.duration_sec = round(time.monotonic() - started, 2)
+
+    distribution: dict[str, int] = {}
+    for code in codes:
+        result = results.get(code)
+        if result is None:
+            result = WarmupFetch(code=code, status="failed", error="并行预热未返回结果（超时或取数异常）")
+        if result.status == "ok":
+            report.ok += 1
+            day = result.last_day or "?"
+            distribution[day] = distribution.get(day, 0) + 1
+        elif result.status == "not_ready":
+            report.not_ready += 1
+            report.problems.append(
+                WarmupProblem(code=code, pools=code_pools[code], status="not_ready", error=result.error)
+            )
+        else:
+            report.failed += 1
+            report.problems.append(
+                WarmupProblem(code=code, pools=code_pools[code], status="failed", error=result.error)
+            )
+    report.last_day_distribution = dict(sorted(distribution.items()))
+    return report
+
+
+def warmup_warnings(report: Optional[WarmupReport]) -> list[str]:
+    """把预热失败/末根不一致翻译成 warnings（不阻断主流程）。"""
+    if report is None or not report.enabled or not report.executed:
+        return []
+    warnings: list[str] = []
+    if report.not_ready or report.failed:
+        warnings.append(
+            f"⚠️ K 线预热未完全成功：requested {report.requested} / ok {report.ok} / "
+            f"未就绪 {report.not_ready} / 失败 {report.failed}；预热失败不阻断，"
+            "但正式回测可能仍看到不同取数时刻的 bar"
+        )
+    if len(report.last_day_distribution) > 1:
+        detail = "，".join(f"{day}:{count}" for day, count in report.last_day_distribution.items())
+        warnings.append(
+            f"⚠️ 预热后末根日期分布不一致（{detail}），池内仍有不同收线状态；" "跨运行数值差异需同时段复跑确认"
+        )
+    return warnings
+
+
+# ═══════════════════════════════════════════════════════════════
+# 数据快照指纹（--snapshot-sample / --official）
+# ═══════════════════════════════════════════════════════════════
+
+
+@dataclass
+class SnapshotSample:
+    """快照单样本：回测同口径取数的末根元信息。"""
+
+    pool_type: str
+    code: str
+    last_day: str = ""
+    close: Optional[float] = None
+    source: str = ""
+    adjust: str = ""
+    ok: bool = False
+    error: str = ""
+
+
+@dataclass
+class SnapshotReport:
+    """数据快照指纹报告；fingerprint 由 ok 样本的排序元组 SHA1 前 16 位得到。"""
+
+    enabled: bool
+    executed: bool = False
+    sample_per_pool: int = 0
+    scale: int = WARMUP_SCALE
+    datalen: int = 0
+    require_date: Optional[str] = None
+    requested: int = 0
+    ok: int = 0
+    failed: int = 0
+    duration_sec: float = 0.0
+    samples: list[SnapshotSample] = field(default_factory=list)
+    codes_source: dict[str, str] = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    fingerprint: str = ""
+    previous: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def complete(self) -> bool:
+        return self.requested > 0 and self.ok == self.requested
+
+
+def sample_snapshot_codes(
+    pool_types: tuple[str, ...],
+    n: int,
+) -> tuple[list[tuple[str, str]], dict[str, str], list[str]]:
+    """确定性抽样：每池按 ``sample_codes`` 等距抽样，跨池按代码去重（先到先得）。
+
+    Returns:
+        ([(pool_type, code)...], {pool: 来源}, 跳过原因)。
+    """
+    picked: list[tuple[str, str]] = []
+    sources: dict[str, str] = {}
+    skipped: list[str] = []
+    if n <= 0:
+        return picked, sources, skipped
+    seen: set[str] = set()
+    for pool_type in pool_types:
+        codes, source = load_pool_codes(pool_type)
+        sources[pool_type] = source
+        if not codes:
+            skipped.append(f"{pool_type}: {source}")
+            continue
+        for code in sample_codes(codes, n):
+            if code in seen:
+                continue
+            seen.add(code)
+            picked.append((pool_type, code))
+    return picked, sources, skipped
+
+
+def _snapshot_plan_details(
+    pool_types: tuple[str, ...],
+    sample_per_pool: int,
+    *,
+    require_date: Optional[str],
+    datalen: int,
+) -> tuple[SnapshotReport, list[tuple[str, str]]]:
+    report = SnapshotReport(
+        enabled=sample_per_pool > 0,
+        sample_per_pool=sample_per_pool,
+        scale=WARMUP_SCALE,
+        datalen=datalen,
+        require_date=require_date,
+    )
+    if sample_per_pool <= 0:
+        return report, []
+    picked, sources, skipped = sample_snapshot_codes(pool_types, sample_per_pool)
+    report.codes_source = sources
+    report.skipped = skipped
+    report.requested = len(picked)
+    return report, picked
+
+
+def plan_snapshot(
+    pool_types: tuple[str, ...],
+    sample_per_pool: int,
+    *,
+    require_date: Optional[str],
+    datalen: Optional[int] = None,
+) -> SnapshotReport:
+    """dry-run 用的快照计划：只统计抽样代码数，不取 K 线。"""
+    report, _ = _snapshot_plan_details(
+        pool_types,
+        sample_per_pool,
+        require_date=require_date,
+        datalen=backtest_kline_datalen() if datalen is None else datalen,
+    )
+    return report
+
+
+def _snapshot_one(
+    pool_type: str,
+    code: str,
+    *,
+    scale: int,
+    datalen: int,
+    require_date: Optional[str],
+) -> SnapshotSample:
+    """单票快照取数（失败留痕，不阻断整批）。"""
+    sample = SnapshotSample(pool_type=pool_type, code=code)
+    try:
+        bars = _get_kline(code, scale, datalen, require_date)
+    except DataNotReadyError as exc:
+        sample.error = f"{type(exc).__name__}: {exc}"
+        return sample
+    except Exception as exc:  # noqa: BLE001 - 抽样是诊断项，失败不阻断主流程
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("dev.oos_refresh.snapshot_one", exc)
+        sample.error = f"{type(exc).__name__}: {exc}"
+        return sample
+    if not bars:
+        sample.error = "K 线为空（停牌/退市/代码无效）"
+        return sample
+    last = bars[-1]
+    sample.last_day = str(getattr(last, "day", "") or "")
+    sample.close = float(getattr(last, "close", 0.0) or 0.0)
+    sample.source = str(getattr(last, "source", "") or "")
+    sample.adjust = str(getattr(last, "adjust", "") or "")
+    sample.ok = bool(sample.last_day)
+    if not sample.ok:
+        sample.error = "末根缺少 day 字段"
+    return sample
+
+
+def compute_snapshot_fingerprint(
+    samples: list[SnapshotSample],
+    *,
+    length: int = SNAPSHOT_FINGERPRINT_LEN,
+) -> str:
+    """由 ok 样本的 (code, last_day, close, source, adjust) 排序后 SHA1 前 length 位。
+
+    排序 + 定长序列化保证指纹只由数据内容决定，与输入顺序/池顺序无关；
+    close 统一保留 4 位小数，避免浮点尾差（如 12.340000000001）造成同值不同指纹。
+    """
+    rows = [
+        [sample.code, sample.last_day, round(float(sample.close or 0.0), 4), sample.source, sample.adjust]
+        for sample in samples
+        if sample.ok
+    ]
+    if not rows:
+        return ""
+    rows.sort()
+    payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:length]
+
+
+def run_snapshot(
+    pool_types: tuple[str, ...],
+    *,
+    sample_per_pool: int,
+    require_date: Optional[str],
+    datalen: Optional[int] = None,
+    timeout_sec: float = DEFAULT_WARMUP_TIMEOUT_SEC,
+) -> SnapshotReport:
+    """成功跑完后按确定性抽样计算数据快照指纹（失败只留痕，不影响退出码）。"""
+    depth = backtest_kline_datalen() if datalen is None else datalen
+    report, picked = _snapshot_plan_details(
+        pool_types,
+        sample_per_pool,
+        require_date=require_date,
+        datalen=depth,
+    )
+    if not report.enabled or not picked:
+        report.executed = True
+        return report
+
+    codes = [code for _, code in picked]
+    pool_by_code = {code: pool_type for pool_type, code in picked}
+
+    def _fetch(code: str) -> SnapshotSample:
+        return _snapshot_one(
+            pool_by_code[code],
+            code,
+            scale=report.scale,
+            datalen=depth,
+            require_date=require_date,
+        )
+
+    started = time.monotonic()
+    results = _parallel_fetch_dict(codes, _fetch, label="oos_refresh:snapshot", timeout=timeout_sec)
+    report.executed = True
+    report.duration_sec = round(time.monotonic() - started, 2)
+    for pool_type, code in picked:
+        sample = results.get(code)
+        if sample is None:
+            sample = SnapshotSample(
+                pool_type=pool_type,
+                code=code,
+                error="并行快照未返回结果（超时或取数异常）",
+            )
+        report.samples.append(sample)
+        if sample.ok:
+            report.ok += 1
+        else:
+            report.failed += 1
+    report.fingerprint = compute_snapshot_fingerprint(report.samples)
+    return report
+
+
+def _previous_report_path(report_dir: Path, current_report_path: Optional[Path]) -> Optional[Path]:
+    """report-dir 中上一份 oos_refresh 报告（按文件名时间戳排序取最新，排除本次）。"""
+    try:
+        candidates = sorted(report_dir.glob("oos_refresh_*.json"))
+    except OSError:
+        return None
+    current = current_report_path.resolve() if current_report_path else None
+    existing: list[Path] = []
+    for path in candidates:
+        try:
+            if current is not None and path.resolve() == current:
+                continue
+        except OSError:
+            continue
+        existing.append(path)
+    return existing[-1] if existing else None
+
+
+def compare_snapshot_with_previous(
+    report_dir: Path,
+    *,
+    current_report_path: Optional[Path],
+    fingerprint: str,
+) -> dict[str, Any]:
+    """与 report-dir 中上一份报告的 snapshot_fingerprint 对比。
+
+    Returns:
+        {checked, changed, previous_report, previous_fingerprint,
+         current_fingerprint, reason}。
+    """
+    comparison: dict[str, Any] = {
+        "checked": False,
+        "changed": False,
+        "previous_report": "",
+        "previous_fingerprint": "",
+        "current_fingerprint": fingerprint,
+        "reason": "",
+    }
+    previous = _previous_report_path(report_dir, current_report_path)
+    if previous is None:
+        comparison["reason"] = "报告目录中没有上一份 oos_refresh 报告，跳过指纹对比"
+        return comparison
+    comparison["previous_report"] = _relative(previous)
+    try:
+        data = json.loads(previous.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        comparison["reason"] = f"上一份报告不可读：{type(exc).__name__}"
+        return comparison
+    previous_fingerprint = data.get("snapshot_fingerprint") if isinstance(data, dict) else None
+    if not isinstance(previous_fingerprint, str) or not previous_fingerprint:
+        snapshot = data.get("snapshot") if isinstance(data, dict) else None
+        alt = snapshot.get("fingerprint") if isinstance(snapshot, dict) else None
+        previous_fingerprint = alt if isinstance(alt, str) else ""
+    if not previous_fingerprint:
+        comparison["reason"] = "上一份报告没有 snapshot_fingerprint（旧版报告或当时未采样）"
+        return comparison
+    comparison["checked"] = True
+    comparison["previous_fingerprint"] = previous_fingerprint
+    comparison["changed"] = previous_fingerprint != fingerprint
+    return comparison
+
+
+def snapshot_warnings(report: Optional[SnapshotReport]) -> list[str]:
+    """快照抽样失败/指纹缺失/与上次不同 → warnings（不改变退出码）。"""
+    if report is None or not report.enabled or not report.executed:
+        return []
+    warnings: list[str] = []
+    if report.failed:
+        warnings.append(
+            f"⚠️ 数据快照抽样 {report.failed}/{report.requested} 只失败（complete={report.complete}），"
+            "指纹不完整，跨运行对比置信度下降"
+        )
+    if not report.fingerprint:
+        warnings.append("⚠️ 数据快照指纹未能生成（无成功样本），无法做跨运行数据稳定性对比")
+    previous = report.previous or {}
+    if previous.get("checked") and previous.get("changed"):
+        warnings.append(
+            "⚠️ 数据快照与上次刷新不同"
+            f"（上次 {previous.get('previous_fingerprint')} → 本次 {previous.get('current_fingerprint')}），"
+            "跨运行数值差异需同时段复跑确认"
+        )
+    return warnings
+
+
+# ═══════════════════════════════════════════════════════════════
 # 复跑一致性（第二轮不写 JSON）
 # ═══════════════════════════════════════════════════════════════
 
 
 @dataclass
 class ReproduceResult:
-    """第二轮复跑结果：与第一轮同池指标对比 + JSON 是否被意外改写。"""
+    """第二轮复跑结果：与第一轮同池指标对比 + JSON 是否被意外改写。
+
+    ``ok`` 是**终态判定**：结构成功（无 error / JSON 未改写）且
+    （非严格模式 or 全部指标在容差内）。``strict=False``（默认）时超容差只警告，
+    ``ok`` 仍为 True；``strict=True``（--strict-reproduce）时超容差即 ok=False。
+    需要区分"结构是否成功"与"数值是否在容差内"的消费方读
+    ``structural_ok`` / ``within_tolerance``。
+    """
 
     pool_type: str
     command: list[str]
@@ -679,10 +1268,21 @@ class ReproduceResult:
     warnings: list[str] = field(default_factory=list)
     error: str = ""
     json_changed: bool = False
+    strict: bool = False
+
+    @property
+    def structural_ok(self) -> bool:
+        return self.error == "" and not self.json_changed
+
+    @property
+    def within_tolerance(self) -> bool:
+        return bool(self.diffs) and all(bool(diff.get("within_tolerance")) for diff in self.diffs)
 
     @property
     def ok(self) -> bool:
-        return self.error == "" and not self.json_changed
+        if not self.structural_ok:
+            return False
+        return self.within_tolerance if self.strict else True
 
 
 _COMPARE_METRICS = ("total_return_pct", "win_rate_pct")
@@ -826,12 +1426,19 @@ def run_reproduce(
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     tolerance_pp: float = DEFAULT_TOLERANCE_PP,
     oos_path: Optional[Path] = None,
+    strict: bool = False,
 ) -> ReproduceResult:
-    """对指定池复跑一次（不带 --update-validation），对比指标且证明 JSON 未被改写。"""
+    """对指定池复跑一次（不带 --update-validation），对比指标且证明 JSON 未被改写。
+
+    Args:
+        strict: True（--strict-reproduce）时，任一指标差异超容差即 ``ok=False``；
+            False（默认，--reproduce 单用）只把超差写入 warnings，``ok`` 仍为 True。
+    """
     path = OOS_FILE if oos_path is None else oos_path
     result = ReproduceResult(
         pool_type=pool_type,
         command=build_pool_command(pool_type, strategies, update_validation=False),
+        strict=strict,
     )
     before = _file_sha256(path)
     started = time.monotonic()
@@ -897,6 +1504,86 @@ def _display_command(cmd: list[str]) -> str:
     return " ".join(parts)
 
 
+def _warmup_payload(report: Optional[WarmupReport]) -> dict[str, Any]:
+    """预热报告字段（固定 schema：未启用时 enabled=False，消费方无需判空）。"""
+    if report is None:
+        return {
+            "enabled": False,
+            "executed": False,
+            "scale": WARMUP_SCALE,
+            "datalen": 0,
+            "require_date": None,
+            "requested": 0,
+            "ok": 0,
+            "not_ready": 0,
+            "failed": 0,
+            "duration_sec": 0.0,
+            "last_day_distribution": {},
+            "per_pool_requested": {},
+            "codes_source": {},
+            "skipped": [],
+            "problems": [],
+        }
+    return {
+        "enabled": report.enabled,
+        "executed": report.executed,
+        "scale": report.scale,
+        "datalen": report.datalen,
+        "require_date": report.require_date,
+        "requested": report.requested,
+        "ok": report.ok,
+        "not_ready": report.not_ready,
+        "failed": report.failed,
+        "duration_sec": report.duration_sec,
+        "last_day_distribution": dict(report.last_day_distribution),
+        "per_pool_requested": dict(report.per_pool_requested),
+        "codes_source": dict(report.codes_source),
+        "skipped": list(report.skipped),
+        "problems": [asdict(problem) for problem in report.problems[:MAX_PROBLEM_DETAILS]],
+    }
+
+
+def _snapshot_payload(report: Optional[SnapshotReport]) -> dict[str, Any]:
+    """快照指纹报告字段（固定 schema；fingerprint 空串表示未生成）。"""
+    if report is None:
+        return {
+            "enabled": False,
+            "executed": False,
+            "sample_per_pool": 0,
+            "scale": WARMUP_SCALE,
+            "datalen": 0,
+            "require_date": None,
+            "requested": 0,
+            "ok": 0,
+            "failed": 0,
+            "duration_sec": 0.0,
+            "complete": False,
+            "fingerprint": "",
+            "codes_source": {},
+            "skipped": [],
+            "samples": [],
+            "previous": {},
+        }
+    return {
+        "enabled": report.enabled,
+        "executed": report.executed,
+        "sample_per_pool": report.sample_per_pool,
+        "scale": report.scale,
+        "datalen": report.datalen,
+        "require_date": report.require_date,
+        "requested": report.requested,
+        "ok": report.ok,
+        "failed": report.failed,
+        "duration_sec": report.duration_sec,
+        "complete": report.complete,
+        "fingerprint": report.fingerprint,
+        "codes_source": dict(report.codes_source),
+        "skipped": list(report.skipped),
+        "samples": [asdict(sample) for sample in report.samples],
+        "previous": dict(report.previous),
+    }
+
+
 def build_summary(
     *,
     gate: GateResult,
@@ -916,12 +1603,18 @@ def build_summary(
     window: Optional[dict[str, Any]] = None,
     report_path: Optional[Path] = None,
     rollback: Optional[RollbackResult] = None,
+    official: bool = False,
+    warmup: Optional[WarmupReport] = None,
+    snapshot: Optional[SnapshotReport] = None,
+    strict_reproduce: bool = False,
+    snapshot_sample: int = 0,
 ) -> dict[str, Any]:
     """构造机器可读摘要（-j stdout / 报告文件共用同一结构）。"""
     return {
         "tool": "scripts/dev/oos_refresh.py",
         "generated_at": _now_naive().isoformat(timespec="seconds"),
         "dry_run": dry_run,
+        "official": official,
         "gate": asdict(gate),
         "options": {
             "pool_types": list(pool_types),
@@ -929,11 +1622,17 @@ def build_summary(
             "verify_last_bar": verify_last_bar,
             "reproduce": reproduce is not None or planned_reproduce_command is not None,
             "reproduce_pool": reproduce.pool_type if reproduce else reproduce_pool,
+            "strict_reproduce": strict_reproduce,
+            "warmup": bool(warmup and warmup.enabled),
+            "snapshot_sample": snapshot_sample,
             "planned_reproduce_command": (
                 _display_command(planned_reproduce_command) if planned_reproduce_command else None
             ),
         },
         "window": window,
+        "warmup": _warmup_payload(warmup),
+        "snapshot_fingerprint": snapshot.fingerprint if snapshot and snapshot.fingerprint else None,
+        "snapshot": _snapshot_payload(snapshot),
         "runs": [
             {
                 "pool_type": run.pool_type,
@@ -977,7 +1676,10 @@ def build_summary(
                 "argv": list(reproduce.command),
                 "returncode": reproduce.returncode,
                 "duration_sec": reproduce.duration_sec,
+                "strict": reproduce.strict,
                 "ok": reproduce.ok,
+                "structural_ok": reproduce.structural_ok,
+                "within_tolerance": reproduce.within_tolerance,
                 "error": reproduce.error,
                 "json_changed": reproduce.json_changed,
                 "diffs": reproduce.diffs,
@@ -1013,12 +1715,64 @@ def render_markdown(summary: dict[str, Any]) -> str:
         f"- 门禁：{'✅' if gate.get('ok') else '❌'} {gate.get('reason', '')}"
         + ("（--force 绕过）" if gate.get("forced") else "")
     )
+    if summary.get("official"):
+        lines.append("- 模式：--official（预热 + 复跑 + 严格复跑 + 末根抽样 5 的预设）")
+    warmup = summary.get("warmup") or {}
+    if warmup.get("enabled"):
+        if not warmup.get("executed"):
+            lines.append(
+                f"- K 线预热（计划）：{warmup.get('requested', 0)} 只代码，scale={warmup.get('scale')} "
+                f"datalen={warmup.get('datalen')} require_date={warmup.get('require_date') or '无（--force）'}"
+            )
+        else:
+            lines.append(
+                f"- K 线预热：requested {warmup.get('requested', 0)} / ok {warmup.get('ok', 0)} / "
+                f"未就绪 {warmup.get('not_ready', 0)} / 失败 {warmup.get('failed', 0)}"
+                f"（耗时 {warmup.get('duration_sec')}s，datalen={warmup.get('datalen')}，"
+                f"require_date={warmup.get('require_date') or '无'}）"
+            )
+            distribution = warmup.get("last_day_distribution") or {}
+            if distribution:
+                detail = "，".join(f"{day}:{count}" for day, count in distribution.items())
+                lines.append(f"  - 末根日期分布：{detail}")
+            for problem in (warmup.get("problems") or [])[:10]:
+                lines.append(
+                    f"  - ⚠️ {problem.get('code')}（{','.join(problem.get('pools') or [])}）："
+                    f"{problem.get('error')}"
+                )
     if summary.get("window"):
         window = summary["window"]
         lines.append(f"- 运行窗口：{window.get('start')} ~ {window.get('end')}（±{window.get('epsilon_sec')}s 容差）")
     planned_reproduce = (summary.get("options") or {}).get("planned_reproduce_command")
     if planned_reproduce:
         lines.append(f"- 复跑（不写 JSON）：`{planned_reproduce}`")
+    snapshot = summary.get("snapshot") or {}
+    if snapshot.get("enabled"):
+        if not snapshot.get("executed"):
+            lines.append(
+                f"- 数据快照指纹（计划）：每池抽样 {snapshot.get('sample_per_pool')} 只，"
+                f"requested {snapshot.get('requested', 0)} 只（datalen={snapshot.get('datalen')}）"
+            )
+        else:
+            fingerprint = snapshot.get("fingerprint") or "未生成"
+            lines.append(
+                f"- 数据快照指纹：`{fingerprint}`（样本 {snapshot.get('ok', 0)}/{snapshot.get('requested', 0)}，"
+                f"complete={snapshot.get('complete')}）"
+            )
+            previous = snapshot.get("previous") or {}
+            if previous.get("checked"):
+                state = "不同 ⚠️" if previous.get("changed") else "一致 ✅"
+                lines.append(
+                    f"  - 与上一份报告（{previous.get('previous_report')}）对比：{state}"
+                    f"（{previous.get('previous_fingerprint')} → {previous.get('current_fingerprint')}）"
+                )
+            elif previous.get("reason"):
+                lines.append(f"  - 与上一份报告对比：跳过（{previous.get('reason')}）")
+            for sample in snapshot.get("samples") or []:
+                if not sample.get("ok"):
+                    lines.append(
+                        f"  - ⚠️ {sample.get('pool_type')}/{sample.get('code')}：{sample.get('error') or '采样失败'}"
+                    )
 
     runs = summary.get("runs") or []
     if runs:
@@ -1079,10 +1833,16 @@ def render_markdown(summary: dict[str, Any]) -> str:
     reproduce = summary.get("reproduce")
     if reproduce:
         mark = "✅" if reproduce.get("ok") else "❌"
+        mode = "严格：超差即失败" if reproduce.get("strict") else "仅警告：超差不阻断"
         lines.append(
-            f"- 复跑一致性（{reproduce['pool_type']} 池，不写 JSON）：{mark} "
+            f"- 复跑一致性（{reproduce['pool_type']} 池，不写 JSON；{mode}）：{mark} "
             f"耗时 {reproduce.get('duration_sec')}s" + (f"；{reproduce['error']}" if reproduce.get("error") else "")
         )
+        if reproduce.get("strict"):
+            lines.append(
+                f"  - 容差判定：within_tolerance={reproduce.get('within_tolerance')}，"
+                f"structural_ok={reproduce.get('structural_ok')}"
+            )
         for warning in reproduce.get("warnings") or []:
             lines.append(f"  - {warning}")
         for diff in reproduce.get("diffs") or []:
@@ -1165,14 +1925,32 @@ def _split_csv(raw: str) -> tuple[str, ...]:
 def build_parser() -> argparse.ArgumentParser:
     """构造 argparse（dev 工具，不进 commands.json；参数见模块 docstring）。"""
     parser = argparse.ArgumentParser(
-        description="OOS 双池刷新一键入口：门禁 → 串行两池 → 写后校验 → 末根抽样 → 复跑一致性",
+        description="OOS 双池刷新一键入口：门禁 → 预热 → 串行两池 → 写后校验 → 末根抽样 → 复跑一致性 → 快照指纹",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例：\n"
             "  python3 scripts/dev/oos_refresh.py --dry-run\n"
-            "  python3 scripts/dev/oos_refresh.py\n"
+            "  python3 scripts/dev/oos_refresh.py --official --dry-run -j   # 预览 official 计划\n"
+            "  python3 scripts/dev/oos_refresh.py --official                # 收盘后正式刷新\n"
             "  python3 scripts/dev/oos_refresh.py -j --verify-last-bar 5\n"
-            "  python3 scripts/dev/oos_refresh.py --reproduce --tolerance-pp 0.5\n"
+            "  python3 scripts/dev/oos_refresh.py --warmup --reproduce --strict-reproduce\n"
+        ),
+    )
+    parser.add_argument(
+        "--official",
+        action="store_true",
+        help=(
+            "正式刷新预设：等价 --warmup --reproduce --strict-reproduce --verify-last-bar 5"
+            "（其余参数仍可覆盖；与 --no-warmup/--no-reproduce/--no-strict-reproduce 冲突时报错）"
+        ),
+    )
+    parser.add_argument(
+        "--warmup",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "正式跑池前对所选池全部代码做同参数 K 线预热（datalen=回测口径，收盘后传 require_date）；"
+            "默认关闭，--no-warmup 显式关闭（--official 预设开启）"
         ),
     )
     parser.add_argument(
@@ -1199,7 +1977,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--strict", action="store_true", help="末根抽样不匹配时 exit 1（默认只报告不阻断）")
     parser.add_argument(
-        "--reproduce", action="store_true", help="第一轮后对 --reproduce-pool 再跑一次（不写 JSON）并对比指标"
+        "--reproduce",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="第一轮后对 --reproduce-pool 再跑一次（不写 JSON）并对比指标（默认关闭；--no-reproduce 显式关闭）",
+    )
+    parser.add_argument(
+        "--strict-reproduce",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "复跑指标差异超 --tolerance-pp 即 exit 1（需同时启用 --reproduce；"
+            "默认关闭，--no-strict-reproduce 显式关闭）"
+        ),
     )
     parser.add_argument("--reproduce-pool", default="default", help="复跑对比的池类型（默认 default）")
     parser.add_argument(
@@ -1208,6 +1998,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TOLERANCE_PP,
         metavar="PP",
         help=f"复跑指标容差（百分点，默认 {DEFAULT_TOLERANCE_PP}）",
+    )
+    parser.add_argument(
+        "--snapshot-sample",
+        type=int,
+        default=DEFAULT_SNAPSHOT_SAMPLE,
+        metavar="N",
+        help=f"成功跑完后每池抽样 N 只代码生成数据快照指纹（默认 {DEFAULT_SNAPSHOT_SAMPLE}；0=关闭）",
+    )
+    parser.add_argument(
+        "--warmup-timeout-sec",
+        type=float,
+        default=DEFAULT_WARMUP_TIMEOUT_SEC,
+        metavar="SEC",
+        help=f"整批 K 线预热/快照的并行取数总超时（默认 {DEFAULT_WARMUP_TIMEOUT_SEC:.0f}s）",
     )
     parser.add_argument(
         "--report-dir",
@@ -1234,9 +2038,40 @@ def build_parser() -> argparse.ArgumentParser:
 def _parse_cli_args(
     argv: Optional[list[str]],
 ) -> tuple[argparse.Namespace, tuple[str, ...], tuple[str, ...]]:
-    """解析并校验 CLI 参数（非法值走 argparse.error → exit 2）。"""
+    """解析并校验 CLI 参数（非法值/冲突走 argparse.error → exit 2）。
+
+    ``--official`` 的预设解析规则（显式参数优先，但显式关闭与预设冲突即报错）：
+    - 三态 flag（warmup/reproduce/strict-reproduce）默认 None；None 时由 official
+      决定，显式 True/False 以 CLI 为准；
+    - ``--official`` + ``--no-warmup`` / ``--no-reproduce`` /
+      ``--no-strict-reproduce`` → 明确报错（不静默覆盖预设）；
+    - ``--official`` + ``--force`` 只在 ``--dry-run`` 预览时允许，正式运行报错
+      （正式刷新必须过收盘后门禁）。
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    official = bool(args.official)
+    if official and args.force and not args.dry_run:
+        parser.error("--official 不能与 --force 同用：正式刷新必须通过收盘后门禁（仅 --dry-run 预览允许）")
+    conflicts: list[str] = []
+    if official:
+        if args.warmup is False:
+            conflicts.append("--no-warmup")
+        if args.reproduce is False:
+            conflicts.append("--no-reproduce")
+        if args.strict_reproduce is False:
+            conflicts.append("--no-strict-reproduce")
+    if conflicts:
+        parser.error(
+            "--official 已预设开启 --warmup/--reproduce/--strict-reproduce；"
+            f"与之冲突的参数：{', '.join(conflicts)}（去掉这些显式关闭参数即可）"
+        )
+    args.warmup = official if args.warmup is None else bool(args.warmup)
+    args.reproduce = official if args.reproduce is None else bool(args.reproduce)
+    args.strict_reproduce = official if args.strict_reproduce is None else bool(args.strict_reproduce)
+    if args.strict_reproduce and not args.reproduce:
+        parser.error("--strict-reproduce 需同时启用 --reproduce（或直接使用 --official）")
 
     pool_types = _split_csv(args.pool_types)
     invalid = [pool for pool in pool_types if pool not in ALLOWED_POOL_TYPES]
@@ -1247,10 +2082,14 @@ def _parse_cli_args(
         parser.error("--strategies 不能为空")
     if args.verify_last_bar < 0:
         parser.error("--verify-last-bar 必须 >= 0")
+    if args.snapshot_sample < 0:
+        parser.error("--snapshot-sample 必须 >= 0")
     if args.tolerance_pp < 0:
         parser.error("--tolerance-pp 必须 >= 0")
     if args.timeout_sec <= 0:
         parser.error("--timeout-sec 必须 > 0")
+    if args.warmup_timeout_sec <= 0:
+        parser.error("--warmup-timeout-sec 必须 > 0")
     if args.window_epsilon_sec < 0:
         parser.error("--window-epsilon-sec 必须 >= 0")
     if args.reproduce and args.reproduce_pool not in pool_types:
@@ -1284,10 +2123,27 @@ def main(argv: Optional[list[str]] = None) -> int:
         _progress("🧪 dry-run：不执行子进程、不写报告")
         for run in runs:
             _progress(f"   {run.pool_type}: {_display_command(run.command)}")
+        warmup_plan: Optional[WarmupReport] = None
+        if args.warmup:
+            warmup_plan = plan_warmup(pool_types, require_date=gate.require_date)
+            _progress(
+                f"   预热（计划）: requested {warmup_plan.requested} 只，scale={warmup_plan.scale} "
+                f"datalen={warmup_plan.datalen} require_date={warmup_plan.require_date or '无（--force）'}"
+            )
+            for pool_type, count in warmup_plan.per_pool_requested.items():
+                _progress(f"      {pool_type}: {count} 只（{warmup_plan.codes_source.get(pool_type, '?')}）")
+        snapshot_plan: Optional[SnapshotReport] = None
+        if args.snapshot_sample > 0:
+            snapshot_plan = plan_snapshot(pool_types, int(args.snapshot_sample), require_date=gate.require_date)
+            _progress(
+                f"   数据快照（计划）: 每池抽样 {snapshot_plan.sample_per_pool} 只，"
+                f"requested {snapshot_plan.requested} 只，datalen={snapshot_plan.datalen}"
+            )
         reproduce_cmd: Optional[list[str]] = None
         if args.reproduce:
             reproduce_cmd = build_pool_command(args.reproduce_pool, strategies, update_validation=False)
-            _progress(f"   复跑（不写 JSON）: {_display_command(reproduce_cmd)}")
+            mode = "严格：超差即失败" if args.strict_reproduce else "仅警告"
+            _progress(f"   复跑（不写 JSON，{mode}）: {_display_command(reproduce_cmd)}")
         summary = build_summary(
             gate=gate,
             pool_types=pool_types,
@@ -1303,6 +2159,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             verify_last_bar=int(args.verify_last_bar),
             reproduce_pool=args.reproduce_pool if args.reproduce else None,
             planned_reproduce_command=reproduce_cmd,
+            official=bool(args.official),
+            warmup=warmup_plan,
+            snapshot=snapshot_plan,
+            strict_reproduce=bool(args.strict_reproduce),
+            snapshot_sample=int(args.snapshot_sample),
         )
         _print_summary(summary, json_output)
         return EXIT_OK
@@ -1311,6 +2172,30 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not report_dir.is_absolute():
         report_dir = PKG_ROOT / report_dir
     report_path = _report_path(report_dir)
+
+    warmup: WarmupReport
+    if args.warmup:
+        _progress(
+            f"🔥 K 线预热：所选池全部代码，scale={WARMUP_SCALE} "
+            f"datalen={backtest_kline_datalen()} require_date={gate.require_date or '无（--force）'}"
+        )
+        warmup = run_warmup(
+            pool_types,
+            require_date=gate.require_date,
+            timeout_sec=float(args.warmup_timeout_sec),
+        )
+        _progress(
+            f"   预热完成：requested {warmup.requested} / ok {warmup.ok} / "
+            f"未就绪 {warmup.not_ready} / 失败 {warmup.failed}（耗时 {warmup.duration_sec}s）"
+        )
+        for warmup_problem in warmup.problems[:10]:
+            _progress(f"   ⚠️ {warmup_problem.code}（{','.join(warmup_problem.pools)}）：{warmup_problem.error}")
+        for warning in warmup_warnings(warmup):
+            warnings.append(warning)
+            _progress(f"   {warning}")
+    else:
+        warmup = WarmupReport(enabled=False)
+
     # 2026-12-01 第八轮真实首跑暴露：写侧 --update-validation 在子进程内先打印
     # JSON、后写 tracked OOS JSON；池失败时仍可能写入半套/无效池记录。运行前
     # 留内存快照，失败路径回滚，避免把脏数据留给下一轮读取。
@@ -1351,8 +2236,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             _progress(f"✅ 写后校验通过（{len(validation.rows)} 行策略×池）")
         else:
             _progress(f"❌ 写后校验 {len(validation.violations)} 项违规：")
-            for problem in validation.violations:
-                _progress(f"   - {problem}")
+            for violation in validation.violations:
+                _progress(f"   - {violation}")
 
         if validation.ok:
             if args.verify_last_bar > 0:
@@ -1386,7 +2271,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     else:
                         _progress(
                             f"🔁 复跑 {args.reproduce_pool} 池做一致性对比（不写 JSON，"
-                            f"容差 ±{args.tolerance_pp}pp）"
+                            f"容差 ±{args.tolerance_pp}pp，"
+                            f"{'超差即失败' if args.strict_reproduce else '超差仅警告'}）"
                         )
                         reproduce = run_reproduce(
                             args.reproduce_pool,
@@ -1395,11 +2281,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                             timeout_sec=float(args.timeout_sec),
                             tolerance_pp=float(args.tolerance_pp),
                             oos_path=OOS_FILE,
+                            strict=bool(args.strict_reproduce),
                         )
                         for warning in reproduce.warnings:
                             _progress(f"   {warning}")
                         if reproduce.error:
                             _progress(f"   ❌ {reproduce.error}")
+                        elif args.strict_reproduce and not reproduce.within_tolerance:
+                            _progress("   ❌ --strict-reproduce：复跑差异超出容差")
                         else:
                             _progress(f"   {'✅' if reproduce.ok else '⚠️'} 复跑一致性检查完成")
         else:
@@ -1416,12 +2305,61 @@ def main(argv: Optional[list[str]] = None) -> int:
         failure_reasons.append("写后校验违规")
     if reproduce is not None and (not reproduce.ok):
         exit_code = EXIT_FAILED
-        failure_reasons.append("复跑一致性失败")
+        if reproduce.error or reproduce.json_changed:
+            failure_reasons.append("复跑一致性失败（结构错误/JSON 被改写）")
+        else:
+            failure_reasons.append(f"--strict-reproduce：复跑指标差异超出容差 ±{args.tolerance_pp}pp")
     if last_bar is not None and args.strict and last_bar.mismatches:
         exit_code = EXIT_FAILED
         failure_reasons.append(f"--strict：末根抽样 {len(last_bar.mismatches)} 只不符")
     if exit_code == EXIT_FAILED:
         notes.append("未通过原因：" + "；".join(failure_reasons))
+
+    # 数据快照指纹：只在本次运行成功（exit 0）后采集，避免在半套/失败结果上
+    # 生成"稳定"证据；与 report-dir 上一份报告对比，不同则 warning（不改变退出码）。
+    snapshot: SnapshotReport
+    if exit_code == EXIT_OK and int(args.snapshot_sample) > 0:
+        _progress(f"🧾 数据快照指纹：每池抽样 {args.snapshot_sample} 只代码")
+        snapshot = run_snapshot(
+            pool_types,
+            sample_per_pool=int(args.snapshot_sample),
+            require_date=gate.require_date,
+            timeout_sec=float(args.warmup_timeout_sec),
+        )
+        if snapshot.fingerprint:
+            snapshot.previous = compare_snapshot_with_previous(
+                report_dir,
+                current_report_path=report_path,
+                fingerprint=snapshot.fingerprint,
+            )
+        else:
+            snapshot.previous = {
+                "checked": False,
+                "changed": False,
+                "reason": "快照指纹未生成，跳过与上一份报告对比",
+            }
+        _progress(f"   快照：样本 {snapshot.ok}/{snapshot.requested}，指纹 {snapshot.fingerprint or '未生成'}")
+        previous = snapshot.previous or {}
+        if previous.get("checked"):
+            _progress(
+                f"   与上一份报告（{previous.get('previous_report')}）对比："
+                f"{'不同 ⚠️' if previous.get('changed') else '一致 ✅'}"
+            )
+        elif previous.get("reason"):
+            _progress(f"   与上一份报告对比：跳过（{previous.get('reason')}）")
+        warnings.extend(snapshot_warnings(snapshot))
+        for warning in snapshot_warnings(snapshot):
+            _progress(f"   {warning}")
+    elif int(args.snapshot_sample) > 0:
+        snapshot = SnapshotReport(
+            enabled=True,
+            sample_per_pool=int(args.snapshot_sample),
+            datalen=backtest_kline_datalen(),
+            require_date=gate.require_date,
+        )
+        notes.append("本次运行未通过（exit != 0），跳过数据快照指纹采集")
+    else:
+        snapshot = SnapshotReport(enabled=False)
 
     # 失败路径回滚 OOS JSON（快照在运行前采集；成功路径不回滚）
     rollback: Optional[RollbackResult] = None
@@ -1458,6 +2396,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         window=window,
         report_path=report_path,
         rollback=rollback,
+        official=bool(args.official),
+        warmup=warmup,
+        snapshot=snapshot,
+        strict_reproduce=bool(args.strict_reproduce),
+        snapshot_sample=int(args.snapshot_sample),
     )
     try:
         write_report(report_path, summary)
