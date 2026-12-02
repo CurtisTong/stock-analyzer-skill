@@ -52,6 +52,212 @@
 | 1.12.0 | 2026-06-17 | V2 量化策略平台 + V2.1 维护（合并历史 tag） |
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
+## [Unreleased] - 2026-12-02
+
+### Added
+- **scripts**: screener JSON 契约版本参数（A1 方案 C）
+- **scripts**: 静默降级跑批统计与跨进程 wire 汇总
+- **technical**: 新增 RSI 双池 OOS 闭环与证据门禁
+- **scripts**: OOS 官方刷新模式（warmup/strict-reproduce/快照指纹）
+- **scripts**: 新增 OOS 双池刷新脚本（收盘后门禁/串行/写后校验/复跑）
+- **technical**: RSI 评分门槛分项消融与 IC 决策
+- **technical**: 新增 RSI 事件提醒 CLI 与命令目录
+- **technical**: RSI 评分门槛经 T+1 回测默认开启
+- **technical**: RSI P2 验证与背离合计封顶
+- **technical**: RSI P0-P3 口径收敛与事件闭环
+- **data**: 数据获取风控分级与数据源五维评分
+- **data**: 新增铝价氧化铝价差数据并接入周期分析
+- **scripts**: E₀ 敞口闸计算固化为带口径函数
+- **scripts**: 事件研究统计工具落地仓库权威实现
+- **scripts**: 添加 DeepSeek Harness 技能支持
+- **sched**: 注册 08:45 取数探针并补槽位归属表
+- **data**: get_kline 支持 require_date，区分「数据没到」与「没有数据」
+- **quote**: 美股指数接到腾讯源，us:^gspc 不再依赖 yfinance/雪球
+- **sched**: 新增调度基础设施 is_trading_day 与心跳 runner（P0）
+- **research**: announcements/events 接入数据完整性信封
+- **scripts**: 数据完整性降级改行级计数
+- **scripts**: 记录胜出数据源，首行显示真实 provider
+- **backtest**: 回测结果接入数据完整性信封
+- **ci**: 静默吞错 lint 全仓清零，CI 改为一律阻断
+- **sector**: sector/technical 接入数据完整性信封
+- **ci**: 静默吞错 lint 支持分批目录阻断并清零第一批
+- **market**: quote/kline 接入数据完整性信封
+- **data**: 新增板块语义扫描工具并修正 12 处归类错配
+- **scripts**: 加数据完整性信封，降级时禁止仓位建议
+- **data**: tag sector confidence and PE percentile caliber
+- **experts**: attach an evidence chain to every debate vote
+- **portfolio**: make health default output a one-screen summary
+
+### Fixed
+- **scripts**: 空结果按标的有效性分流（A2 方案 B）
+- **fetchers**: baostock login/logout 打印重定向到 stderr
+- **data**: 收盘后 official 刷新 OOS 并纳入财务预热
+- **data**: 用 oos_refresh 脚本正式重跑两池 OOS 并同步文档
+- **ci**: CI-only 门禁白名单与登记完整性校验
+- **scripts**: 宏观 RED 暂停选股的 JSON 契约（halted_by_risk + exit 2）
+- **backtest**: walk-forward 日期轴 not_ready 区分 stale/invalid
+- **scripts**: oos_refresh 增加失败路径快照回滚（防半套 OOS JSON 落盘）
+- **scripts**: 回测失败结果不得落盘 OOS JSON
+- **ci**: eval_end_date 别名 + 覆盖率趋势基线门禁
+- **scripts**: not_ready 区分 stale（未刷新）与 invalid（长期停牌/无效）
+- **data**: 收盘后两池 OOS 重跑，末根统一 2026-12-01 收盘 bar
+- **scripts**: ScreeningService 可选信封 + walk-forward eval_end_date 入口
+- **data**: require_date 强制穿透收盘后防抖，杜绝盘中半根当收盘 bar
+- **data**: 两池 OOS 按新口径重算并同步定位/验证证据
+- **backtest**: walk-forward 日期轴接 require_date + 引擎告警真实重试次数
+- **scripts**: Quote 缺失字段剩余消费端 + 市值缺失文案 + 重试预算
+- **ci**: 数字 --fix 自动维护日期 + npm 安装链路离线契约
+- **scripts**: 收盘后跑批接线 require_date，半根 bar 不再静默当收盘
+- **data**: 因子缺失语义收口（amihud_missing/Quote.missing_fields）
+- **ci**: 覆盖率 XML 基线制品 + 数字单源 --fix + 死配置清理
+- **backtest**: 尾根对齐改多数末根 + 数据不足窗口披露 + JSON 免责
+- **data**: amount/估值字段缺失语义 + 收盘后旧盘中日K穿透
+- **backtest**: walk-forward 日期轴保留 engine.get_kline 取数入口
+- **ci**: 三入口门禁对齐 + 文档链接/数字单源校验
+- **ci**: npm 分发补 .dsh/skills 与 debate 依赖，契约测试防假绿
+- **portfolio**: web token 脱敏与安全响应头
+- **backtest**: PE 未知中性化/OOS 写侧 TTL/walk-forward 日期轴/尾根对齐
+- **scripts**: CLI 失败契约第二半收口并统一 JSON 免责
+- **data**: 指数身份/多标的血缘/北京时区/收盘后陈旧价四项收口
+- **scripts**: demo.sh 修复不可重放步骤并加 Python 版本守卫
+- **scripts**: 聚合型 CLI 失败契约 + events 假绿 + monitor 真实探活
+- **portfolio**: 破位语义/假回撤/集中度/自选/停牌五项收口
+- **technical**: K 线质量按事实判级并在文本/JSON 透出
+- **data**: 复权口径契约显式化 + 腾讯 K 线 host 兜底
+- **experts**: debate 子进程改 sys.executable 且空数据全弃权
+- **stock**: 入口注入项目根，修复 /stock 评分静默失真
+- **technical**: 缠论笔改标准链式构建，修复同向/不连续
+- **technical**: RSI 标记停牌缺口并警示复牌跳空
+- **technical**: RSI 提醒过滤预热期并对齐证据基线
+- **technical**: 修复 RSI 失真抑制与背离证据链
+- **scripts**: 兼容 akshare 接口改名避免数据源失效
+- **technical**: 修复 RSI 证据链与失真判定并回滚评分门槛
+- **scripts**: 修复 rebase 后暴露的 mypy 类型错误
+- **scripts**: 补 verify_sector_names 吞错日志与 import 顺序
+- **ci**: 恢复 CI 门禁与发版链路的真实拦截力
+- **business**: 收口 OOS 验证、宏观门限与降级可见性
+- **scripts**: 统一 CLI 机器可读契约（失败出 JSON + 非 0 退出）
+- **portfolio**: 修正回撤熔断权益口径与回测净收益口径
+- **data**: 修正腾讯市值字段取反与数据时间链语义
+- **scripts**: 清理 dev 脚本裸 except 使 strict lint 归零
+- **scripts**: 修复个股分析 K 线域误判缺失清空评分
+- **ci**: 执行口径测试改 fixture 注入消除账本漂移
+- **sleeve**: E₀ 回归基准三腿 0.7621 → 两腿 0.4379
+- **ci**: 修复外部 monitor 测试缺依赖导致的 CI 失败
+- **scripts**: β 输出强制带算法与数据源标识
+- **market**: 宽度降级时涨跌停字段改 null 不填 0
+- **macro**: CBOE VIX 脏报文整字段丢弃并标 dirty
+- **macro**: VIX 改用真实报价时间并加数据新鲜度断言
+- **scripts**: 修复CLI契约与技术分析误报
+- **portfolio**: 修复风控接线与输入校验
+- **backtest**: 修正回测口径与样本外验证
+- **data**: 修复复权口径与数据层静默错误
+- **ci**: 修复覆盖率与发布门禁假绿
+- **data**: DataNotReadyError 补 details.attempts 字段对齐规格
+- **portfolio**: 单只缺报价也标注"当日可能无法成交"
+- **portfolio**: 自选股按目标区间判定状态，未持仓不再报"已破止损"
+- **sched**: 节假日表整年缺失告警，--no-cache 真正生效
+- **scripts**: 静默降级日志按同因去重，可选依赖缺失降为 debug
+- **market**: 美债10Y 与 VIX 接入东财/CBOE 官方源
+- **market**: 美元指数与 VIX 补可用兜底源
+- **market**: 宏观指标加新浪外盘兜底，覆盖黄金/原油/离岸人民币
+- **scripts**: 显式降级域与整域缺失冲突时只算 missing
+- **scripts**: 信封支持显式降级域，screener 按报价缺失判级
+- **data**: 未知板块名报错退出，删除四条无池子的死规则
+- **data**: 按研判抽查结论修正 7 处语义错配并补 7 条近似归属
+- **data**: is_st 补退市判定并剔除池内 ST/退市标的
+- **data**: 语义工具补双口径计数、豁免理由字段与审计复现入口
+- **data**: 重建板块池电力/光伏/新能源三块并补齐映射表
+- **data**: 修复全市场池主板股被静默丢弃
+- **portfolio**: 单只缺报价也标注"当日可能无法成交"
+- **data**: lhb 直接运行时 scripts/data 遮蔽 stdlib types
+- **portfolio**: 自选股按目标区间判定状态，未持仓不再报"已破止损"
+- **portfolio**: 回撤熔断改用权益口径消除假熔断
+- **market**: treat zero-zero breadth as a total failure
+- **experts**: guard breadth None in build_stock_data
+
+### Changed
+- **scripts**: 删除死代码 long_term/valuation_ext 并补 .gitignore
+- **data**: 全市场行情改腾讯批量预取，5382 只 10.2s
+
+### Documentation
+- 记录契约决策 A1/A2/A3 执行结果与文档入口
+- 记录静默降级统计与 MIT License 变更
+- 切换 MIT License 并新增许可证一致性门禁
+- 记录第十轮（OOS official 刷新落地/财务预热/baostock 契约/npm 实测）
+- 记录第九轮整改（OOS 稳定性/契约测试容错/契约决策备忘）
+- 新增待确认的机器契约决策备忘（screener 形状/空结果/screen 信封）
+- 记录第八轮整改（OOS 首跑与回滚/CI-only 门禁/halted 契约）
+- 记录第七轮整改（OOS 脚本化/not_ready 语义/覆盖率趋势基线）
+- 记录第六轮整改（require_date 收盘穿透/信封与 eval_end_date/收盘后 OOS）
+- 记录第五轮整改（Quote 缺失消费端/require_date 收口/OOS 重算）
+- 记录第四轮整改（因子缺失语义/收盘后 require_date/数字日期/npm 链路）
+- 记录第三轮整改（缺失语义/收盘穿透/尾根对齐/覆盖率制品）
+- 记录第二轮审查整改与最终验证口径
+- 同步 2026-11-30 审查修复记录与定位数字
+- 新增 2026-11-30 深度审查与多角色功能审查报告
+- **technical**: 补北交所与停牌样本实测结论
+- 新增分模块深度审查报告与修复记录
+- 新增免费数据工具调研与落地方案
+- 深度优化投资用户产品三专家视角项目文档
+- 记录整体代码审查与修复
+- **skills**: 写清 data_quality 与 degraded_fields 的关系
+- **readme**: lead with the daily portfolio and market entries
+- **stock**: add a dedicated quick-mode report template
+- **positioning**: establish single source of truth and drop unverified claims
+
+### Testing
+- **ci**: 网络型 CLI 契约用例增加可审计的环境容错重试
+- **ci**: 加固筹码网络测试与冒烟脚本环境探测
+- **monitor**: back_to_80字段用null不用0，对齐权威账本
+- **monitor**: 账本重建流程封装回归测试
+- **monitor**: 持仓闸门账户级恒等校验回归测试
+- **monitor**: 盘前价格基准日假红回归测试
+- **portfolio**: 健康报告用例隔离 scripts/data，删除空断言分支
+- **data**: 全市场池主板归属用例改为纯打桩并锁定主板合计
+- **portfolio**: 健康报告用例隔离 scripts/data，删除空断言分支
+- block outbound network in unit tests
+- **screener**: stub the event factor so unit tests stay offline
+- use relative dates and deterministic portfolio fixtures
+
+### CI/CD
+- 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
+- **install**: provision deps before the install smoke gate
+- **install**: add offline install smoke gate
+
+### Maintenance
+- **release**: 发布 v1.34.0
+- **scripts**: rebase 后重新生成 commands.json（合入远端 RSI 脚本）
+- **ci**: 修复并行提交遗留的 black/ruff 违约
+- black 格式化合并后的新增文件
+- 全仓 black 格式化 + 忽略知识图谱产物
+- **ci**: 忽略分析 skill 生成的 reports 报告产物
+- **test**: 修正歧义变量名l以满足ruff E741
+- **data**: 因子 IC 移出 tracked 并加不可用守卫
+
+### Other
+- merge: fixture 化执行口径测试 + E0 两腿基准
+- merge: 同步主干 CHANGELOG 自动更新
+- merge: 合入 β 算法数据源标识守卫
+- merge: 合并远程 CHANGELOG 自动更新
+- merge: 合并 origin/feat/sched-runner
+- merge: 合并 origin/feat/kline-require-date
+- merge: 合并 origin/feat/us-index-tencent
+- merge: 合并 origin/fix/health-tests（内容已随 release 集成）
+- Merge remote-tracking branch 'gh/fix/log-dedupe' into rel2
+- Merge remote-tracking branch 'gh/chore/factor-ic-untracked' into rel2
+- Merge remote-tracking branch 'gh/fix/sector-semantics' into rel2
+- Merge remote-tracking branch 'gh/fix/macro-extra-sources' into rel2
+- Merge remote-tracking branch 'gh/fix/macro-sina-fallback' into rel2
+- Merge remote-tracking branch 'gh/ci/coverage-gates' into rel2
+- Merge remote-tracking branch 'gh/feat/p0-4c-strict-batching' into rel2
+- Merge remote-tracking branch 'gh/feat/p0-4a-data-quality' into rel2
+- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
+- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
+- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
+- v1.33.0 — positioning convergence and reviewable evidence
+- Merge CI auto CHANGELOG update (d12f65b)
+
 ## [1.34.0] - 2026-12-02（RSI 证据闭环 / 静默降级统计 / MIT License / JSON 契约 A1+A2 / OOS 官方刷新）
 ### Changed（2026-12-02 机器契约决策 A1/A2 落地，非破坏）
 
