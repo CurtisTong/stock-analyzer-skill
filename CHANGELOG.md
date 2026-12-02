@@ -416,6 +416,8 @@
 - **backtest**: walk-forward 日期轴 not_ready 区分 stale/invalid
 - **scripts**: oos_refresh 增加失败路径快照回滚（防半套 OOS JSON 落盘）
 - **scripts**: 回测失败结果不得落盘 OOS JSON
+- **fetchers**: baostock login/logout 打印重定向到 stderr
+- **data**: 收盘后 official 刷新 OOS 并纳入财务预热
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
