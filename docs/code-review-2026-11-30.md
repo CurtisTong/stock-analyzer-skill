@@ -702,3 +702,40 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 4. **OOS 脚本首跑真实两池**（16:00 后串行）并归档报告；把 `--reproduce` 差异与上游修订窗口写成运维手册。
 5. GitHub Actions 真实触发验证（覆盖率制品 + 趋势门禁 step 的真实执行）；npm 全局安装 + 真实 `claude` CLI 分支。
 6. `walk-forward` 日期轴 `not_ready` 语义分离；`data/coverage_baseline.json` 随 CI Python 版本升级的刷新流程文档化。
+
+---
+
+## 20. 第八轮修复记录（2026-12-01 夜间执行，2026-12-02 收口）
+
+### 20.1 OOS 刷新脚本真实首跑（§19.6-4）
+
+- **17:30 首跑失败并暴露写侧缺陷**：`multi_stock_backtest --update-validation` 在某策略回测失败（`total_return_pct=None`）时仍按 `float(None or 0)=0` 落盘无效池记录（"胜率 0 / n=227"）。`oos_refresh.py` 检出池失败（exit 1）但子进程已写坏 JSON；当天补齐"运行前快照 + 失败回滚"（SHA256 校验、原子写、文件不存在则删除），并把 rollback 写入 JSON/Markdown 摘要。写侧修复为 `error`/`total_return_pct is None` 跳过落盘。
+- **18:06 正式重跑成功**（`oos_refresh.py --verify-last-bar 0 -j`，exit 0，串行两池 123s + 90s，写后校验无违规）：balanced default **-14.58% / 28.6% / n=224**、large **-7.87% / 42.9% / n=52**；ma_volume default **-24.87% / 21.4% / n=224**、large **-18.07% / 42.9% / n=54**；四池 in_sample、池级 `validated_at`+指纹齐全、末根 2026-12-01（`after_close_require_date.enabled=true`）。报告归档 `reports/oos_refresh_20261201_180315.json`。
+- **数值稳定性观察（重要）**：同日 16:01 手工重跑与 18:06 脚本重跑差异可达数个 pp（balanced/default -9.35%→-14.58%、large -13.3%→-7.87%），17:30 一次因数据源瞬时状态导致 balanced 回测失败。脚本写后校验能防"半套/过期"落盘，但**不保证跨运行数值一致**；正式刷新应走脚本 + 建议 16:00 后、无并行重网络任务，跨时段比较以同时段重跑为准。已在 `strategy-validation.md` 历史章节记录。
+- 同步 `positioning.md` / `strategy-validation.md` / `methodology.md`；`strategy-validation.md` 新增 `--eval-end-date/--oos-end-date`（walk-forward 历史截止）专门章节。
+
+### 20.2 CI-only 门禁登记（§19.6-1）
+
+- `sync_ci_precommit.py` 新增 `CI_ONLY_GATES`（coverage_trend：依赖同 job XML 产物）+ `check_gate_registration()`（CI checks 中带阻断参数的 dev 命令必须登记，否则红）+ 互斥校验（白名单不得同时三入口）。`release.yml` 不补覆盖率趋势 step（无 XML），由白名单豁免；pre-commit 不加 hook（本机 3.15 与 CI 3.11–3.13 line-rate 差可能超 1pp、跑全量覆盖率过慢、无产物时恒 skip）——理由写入配置注释与 developer-guide。
+- `developer-guide.md` 增"覆盖率趋势门禁与基线刷新"：两档 XML 链路、artifact、`coverage_check.py --check`、`--update` 刷新流程（必须用 CI artifact 数字，不用本机）、如何新增门禁（三入口默认，CI-only 需白名单+理由）。门禁清单 12 → 13。
+- 新增 10 项测试（合法 CI-only/缺失/误入 release/误入 pre-commit/冲突/未登记拦截等）。
+
+### 20.3 walk-forward 日期轴与 CLI 契约（§19.6-6 + 回归）
+
+- `walk_forward._build_pool_date_axis` 的 not_ready 复用 screening 单源分类：披露新增 stale/invalid 计数与代码、告警分段，旧聚合字段保留；新增 2 项测试。
+- **screener 宏观 RED 暂停的 JSON 契约**：`-j` 下 halted 输出裸 `[]` + exit 0 属 P1-21 漏网分支（回归测试在宏观 RED 时暴露）；现输出 `halted_by_risk` JSON error + exit 2；文本模式不变。更新聚合契约测试错误码集合并新增 halted 回归。
+
+### 20.4 最终验证（第八轮）
+
+- 全量 `pytest tests/` → **4318 passed / 21 skipped**（第七轮 4297 → +21；期间修复 1 项 screener halted 契约回归）。
+- 12 项门禁 exit 0（含 `sync_ci_precommit` 新校验）；三层 mypy（249+23+30）；black（597 文件）/ruff。
+- 文档数字刷新：collect 4335、passed 4318、测试文件 263、日期 2026-12-02。
+- 已 rebase 远端最新（CHANGELOG auto）后 push。
+
+### 20.5 仍未处理（建议第九轮）
+
+1. **OOS 数值稳定性**：跨运行/跨时段差异需进一步收敛（数据快照固定、缓存预热、`--reproduce` 纳入正式刷新门禁、必要时按"同时段复跑一致"作为接受条件）。
+2. `screener` 默认裸数组信封化 / `announcements/chip/chip_dist` 空结果口径（破坏性，需产品确认）。
+3. GH Actions 真实触发验证（覆盖率制品 + 趋势门禁 + release validate）；npm 全局安装 + 真实 `claude` CLI 分支。
+4. `ScreeningService.screen()` 默认信封化决策；`walk-forward` 日期轴 `eval_end_date` 在文档中的索引入口（已加章节，可补 INDEX 链接）。
+5. 网络型 CLI 契约测试的稳定性：本轮多次因数据源限流/宏观 RED 状态出现单点失败（单跑均通过），建议加环境标记或重试策略，避免全量门禁受外部数据状态影响。
