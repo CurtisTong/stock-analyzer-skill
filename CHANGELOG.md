@@ -66,6 +66,22 @@
 - **联网口径门禁**：`rsi_event_study` 联网模式默认跳过 `adjust != qfq` 的标的；`--allow-unknown-adjust` 仅作排查，不得作为证据。新增 `TestOnlineQualityGate`。
 - **当前记录**：`docs/design/rsi-decision.json`——Baostock 双池 799 根 OOS，`scoring.enabled=false` 记为 `keep_disabled`（core pass / extended fail）；趋势回调 `display_only`（两池均未达 +10pp）；底背离 `display_only`；adaptive 保持关闭。快照 `tests/fixtures/rsi/baostock_core.json.gz`（`e63a9eb8…`）与 `baostock_extended.json.gz`（`2687cdec…`）已入 git，clean clone 可 `--strict` 复核。
 
+### Fixed（2026-12-02 第十轮：OOS official 刷新落地 / 财务预热 / baostock stdout 契约）
+
+> 依据：`docs/code-review-2026-11-30.md` §21.5 待办（第十轮）。全量 `pytest tests/`（干净 HEAD worktree）→ **4440 passed / 17 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
+
+**OOS official 刷新真实落地（1 项）**
+
+- **收盘后 `oos_refresh.py --official` 端到端验收**：16:02 首次运行被 `--strict-reproduce` 正确拦截——default 池 balanced 首跑 `-5.32%/50.0%` vs 复跑 `-12.99%/42.9%`（差 7.67pp），exit 1 并回滚；定位根因 = `balanced` 因子含估值/质量，**财务数据冷/热缓存不对称**（冷缓存部分 `get_finance` 失败→因子中性化），仅预热 K 线不足。
+- **新增 `--warmup-finance`**（`--official` 默认开启）：与 `engine._fetch_finance` 完全同参 `get_finance(normalize_finance_code(code))`（periods 默认 4），在 K 线预热之后、跑池之前执行；报告 `warmup.finance`（`ok/degraded/failed/duration_sec/phase`），失败只 warning。+20 项离线测试。
+- **16:39 全流程验收通过**：K 线预热 241/245（4 只为长期停牌/无效）、财务预热 245/245（0 降级 0 失败）、两池 131.8s/99.1s、写后校验通过、末根抽样 10/10、严格复跑 delta 全 0、快照指纹 `3e01e55a1196765e` 与上一轮一致（同数据快照）。最终 OOS：balanced `-11.83%/-11.68%`（胜率 42.9%/42.9%，n=224/54）、ma_volume_momentum `-22.59%/-14.37%`（35.7%/28.6%，n=224/54），四池全部 `in_sample`，`validated_at` 2026-12-02T16:39:17；同步 positioning / strategy-validation / methodology 与历史记录。
+- 期间暴露并修复 **baostock login/logout 打印污染 stdout**（某次 K 线取数回落 baostock 时子进程首行 `login success!` 破坏 `-j` JSON 契约）：`fetchers/kline/baostock_kline.py` 用 `redirect_stdout(stderr)` 包裹 login/logout，+2 项回归测试。
+
+**npm 全局安装 + 真实 claude CLI 分支实测（1 项，§19.6-5 关闭）**
+
+- 隔离环境端到端验证：`npm pack` → `npm install -g <tarball> --prefix <tmp>`（前文 **rc=0**，postinstall 正常）→ postinstall 调用**真实 claude CLI 2.1.332**：`claude plugins marketplace add` ✔、`claude plugins install stock-analyzer` ✔（scope=user，v1.33.1），隔离 HOME 下 `installed_plugins.json` / `known_marketplaces.json` / `settings.json` 均正确写入；包内 `.dsh/skills` 生成 **12 个** skill 链接；缺 `scripts/init_pool.py` 时仅降级告警、exit 0（不阻断 npm install）。
+- 结论：npm 分发路径（tarball 清单 + postinstall 生成 DSH 入口 + 真实 Claude Code 插件安装）全链路可用；无需再依赖人工安装验证。
+
 ### Fixed（2026-12-02 第九轮审查整改：OOS 稳定性 / 契约测试环境容错 / 契约决策备忘）
 > 依据：`docs/code-review-2026-11-30.md` §20.5 遗留清单（第九轮）。全量 `pytest tests/` → **4378 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
 **OOS 数值稳定性（1 项）**
