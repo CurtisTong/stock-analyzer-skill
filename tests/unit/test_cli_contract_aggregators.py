@@ -93,7 +93,9 @@ def test_aggregator_no_data_emits_json_error_and_nonzero(script, args):
     assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；stdout={cp.stdout[:300]}"
     payload = json.loads(cp.stdout)  # 失败时 stdout 必须是合法 JSON
     assert payload.get("error"), f"{script} 缺少 error 字段: {payload}"
-    assert payload.get("error_code") in ("no_data", "compute_failed"), payload
+    # 2026-12-02：宏观 RED 暂停选股是独立语义（halted_by_risk + exit 2），
+    # 与 no_data/compute_failed 一样不得是 rc0 + 空结构。
+    assert payload.get("error_code") in ("no_data", "compute_failed", "halted_by_risk"), payload
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -417,3 +419,26 @@ class TestChipDistMainContract:
         assert code == 1
         payload = json.loads(out)
         assert payload["error_code"] == "no_data"
+
+
+def test_screener_halted_emits_json_error_and_exit_code(monkeypatch, capsys):
+    """宏观 RED 暂停选股：JSON 模式必须给出机器可读"未执行"+非 0 退出。
+
+    2026-12-02 回归：此前 halted 分支在 -j 下输出裸 [] + exit 0，消费方无法
+    区分"宏观风控未执行"与"跑完但没选到"（P1-21 契约漏网分支）。
+    """
+    import screener
+
+    parser = screener._build_parser()
+    args = parser.parse_args(["-j", "--codes", "sh600519", "--strategy", "balanced", "--no-cache"])
+    monkeypatch.setattr(
+        screener,
+        "run_screening",
+        lambda *a, **k: {"halted": True, "rows": [], "data_warnings": []},
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        screener._run_main(args)
+    assert exc_info.value.code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error_code"] == "halted_by_risk"
+    assert "系统性风险" in payload["error"]

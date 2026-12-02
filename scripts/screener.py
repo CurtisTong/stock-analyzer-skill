@@ -731,9 +731,18 @@ def _run_main(args):
         return  # unreachable but for type-checker
 
     if halted:
-        # 宏观 RED 且非 JSON 模式 → 暂停；JSON 模式仍输出空结果
+        # 宏观 RED 主动暂停：文本模式保持原行为（静默返回，进度里已提示"暂停选股"）；
+        # JSON 模式不能输出裸 `[]` + exit 0 —— 消费方（调度/LLM）无法区分
+        # "宏观风控未执行" 与 "跑完但没选到"，是 P1-21 契约的漏网分支
+        # （2026-12-02 第八轮：宏观 RED 时该子进程用例 rc0 + stdout=[] 暴露）。
         if not args.json_output:
             return
+        emit_error(
+            "宏观系统性风险（RED），本次选股未执行（可加 --no-macro 跳过宏观闸门或稍后重试）",
+            True,
+            code="halted_by_risk",
+            exit_code=2,
+        )
 
     rows = rows_partial
     # 数据未就绪告警：JSON 模式走 stderr（不污染纯 JSON），文本模式同样先提示
