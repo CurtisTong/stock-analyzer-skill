@@ -93,6 +93,70 @@ def volume_price_features(closes, volumes):
     }
 
 
+# A1 方案 C：JSON 输出契约版本参数。append = 裸数组（v1 默认，`jq '.[]'` 兼容）；
+# envelope = {data_quality, rows, disclaimer} 信封。v2 再翻转默认，先留灰度路径。
+_JSON_CONTRACTS = ("append", "envelope")
+
+_JSON_CONTRACT_CONFLICT_MSG = (
+    "--json-envelope 与 --json-contract append 冲突：--json-envelope 等价于 "
+    "--json-contract envelope，要裸数组请去掉 --json-envelope"
+)
+
+
+class _JsonContractAction(argparse.Action):
+    """记录 ``--json-contract`` 是否被显式传入。
+
+    默认值本身就是 ``append``，仅凭 args.json_contract 无法区分"用户显式写了
+    append"与"用户没写、取默认值"；而 ``--json-envelope --json-contract append``
+    必须报冲突，所以需要这个显式标记。标记只用于参数校验，不影响输出。
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "json_contract_explicit", True)
+
+
+def _cli_usage_error(parser, message: str) -> None:
+    """参数组合错误出口：有 parser 时走 argparse.error（usage + exit 2）。
+
+    ``_run_main`` 被单测/内嵌直接调用时可能没有 parser，退化为 stderr + exit 2，
+    但退出码与"参数错误"口径保持一致。
+    """
+    if parser is not None:
+        parser.error(message)  # argparse.error 内部 sys.exit(2)
+    print(f"❌ {message}", file=sys.stderr, flush=True)
+    sys.exit(2)
+
+
+def _resolve_json_contract(args, parser=None) -> str:
+    """决定 ``-j`` 输出形状的唯一判定入口（A1 方案 C）。
+
+    返回 ``"append"``（裸数组，默认，v1 兼容）或 ``"envelope"``
+    （``{data_quality, rows, disclaimer}`` 信封）。此前判定散落在
+    ``--json-envelope`` 与各调用点，新增契约参数后统一收敛到这里，避免漂移。
+
+    语义：
+      - ``append``（默认）：裸数组，逐字节保持 v1 行为（含 `_validation_status`）；
+      - ``envelope``：与旧 ``--json-envelope`` 完全一致；
+      - ``--json-envelope``：等价 ``--json-contract envelope``；
+      - 二者同时给出且矛盾（``--json-contract append`` + ``--json-envelope``）→ 参数错误；
+      - ``--json-contract`` 只在 ``-j/--json`` 下有意义，非 JSON 模式显式传入 → 参数错误
+        （与 ``--eval-end-date`` 未配 ``--walk-forward`` 的既有风格一致，不静默忽略）。
+    """
+    contract = getattr(args, "json_contract", "append") or "append"
+    explicit = bool(getattr(args, "json_contract_explicit", False))
+
+    if explicit and not getattr(args, "json_output", False):
+        _cli_usage_error(parser, "--json-contract 仅用于 -j/--json 模式")
+
+    if getattr(args, "json_envelope", False):
+        if explicit and contract == "append":
+            _cli_usage_error(parser, _JSON_CONTRACT_CONFLICT_MSG)
+        return "envelope"
+
+    return contract
+
+
 def _emit_json_with_validation(
     rows: list,
     strategy: str,
@@ -129,7 +193,8 @@ def _emit_json_with_validation(
         enriched.append(row)
 
     # P0-4a：行情域按 rows 里 price 的缺失比例判 failed / degraded；
-    # 默认仍输出裸数组（向后兼容），--json-envelope 才包 {data_quality, rows}。
+    # JSON 契约默认 append 仍输出裸数组（向后兼容），envelope 契约才包
+    # {data_quality, rows}。形状由 _resolve_json_contract 统一判定后传 envelope 布尔。
     payload = _json_payload_for_rows(enriched, strategy, data_warnings=data_warnings)
     if envelope:
         # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
@@ -548,10 +613,20 @@ def _build_parser():
         action="store_true",
         help="剔除近 5 日板块 ETF 跌幅超阈值（5%%）的退潮板块标的（否则仅加 sector_momentum_warning 标记）",
     )
+    # A1 方案 C：JSON 契约版本参数（默认 append=现状裸数组），为 v2 翻转默认留灰度路径。
+    # --json-envelope 保留为等价简写（= --json-contract envelope）；二者矛盾时报参数错误。
+    parser.set_defaults(json_contract_explicit=False)
+    parser.add_argument(
+        "--json-contract",
+        choices=_JSON_CONTRACTS,
+        default="append",
+        action=_JsonContractAction,
+        help="JSON 输出契约：append=裸数组（默认，jq '.[]' 兼容）、envelope={data_quality, rows} 信封；v2 将翻转默认",
+    )
     parser.add_argument(
         "--json-envelope",
         action="store_true",
-        help="JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）",
+        help="JSON 输出加 {data_quality, rows} 信封（等价 --json-contract envelope；默认裸数组，向后兼容）",
     )
     parser.add_argument(
         "--deadline",
@@ -721,8 +796,18 @@ def _run_deep_analysis(rows: list, args) -> tuple[dict[str, int] | None, int]:
     return child_stats, child_processes
 
 
-def _run_main(args):
-    """main() 核心逻辑（瘦身后：callback + 调用 run_screening + 输出分发）。"""
+def _run_main(args, parser=None):
+    """main() 核心逻辑（瘦身后：callback + 调用 run_screening + 输出分发）。
+
+    Args:
+        args: argparse 解析结果
+        parser: 可选，仅用于把参数组合错误渲染成 argparse 风格的 usage + exit 2；
+            内嵌/单测直接调用时可省略（此时 stderr + exit 2）。
+    """
+    # A1 方案 C：JSON 契约（append=裸数组默认 / envelope=信封）的唯一判定入口。
+    # 参数组合错误必须在触网/起 watchdog 之前收敛，避免"跑完才报参数错"。
+    json_contract = _resolve_json_contract(args, parser)
+    envelope = json_contract == "envelope"
     # 进度输出策略：--quiet 全静默；JSON 模式进度走 stderr（不污染 stdout 的 JSON）；
     # 正常模式走 stdout（保持原 CLI 输出等价）
     quiet = getattr(args, "quiet", False)
@@ -777,7 +862,7 @@ def _run_main(args):
             _emit_json_with_validation(
                 rows_partial,
                 args.strategy,
-                envelope=getattr(args, "json_envelope", False),
+                envelope=envelope,
                 data_warnings=data_warnings,
             )
         sys.exit(2)
@@ -816,7 +901,7 @@ def _run_main(args):
         _emit_json_with_validation(
             rows,
             args.strategy,
-            envelope=getattr(args, "json_envelope", False),
+            envelope=envelope,
             data_warnings=data_warnings,
         )
     else:
@@ -866,7 +951,7 @@ def main():
     cleanup_tmp_files()
     parser = _build_parser()
     args = parser.parse_args()
-    _run_main(args)
+    _run_main(args, parser)
 
 
 if __name__ == "__main__":

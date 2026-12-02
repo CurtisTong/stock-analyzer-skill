@@ -1,7 +1,7 @@
 ---
 name: screener
 description: 选股策略。触发词：推荐几只股票、帮我选股、有什么好股票、筛股票、找便宜的好公司、哪些股票值得买、初始化股票池、刷新股票池。支持6种策略（均衡/质量价值/成长动量/防守低波/拐点修复/量价动量）多因子筛选，含股票池初始化。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
-version: 1.33.1
+version: 1.34.0
 model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/init_pool.py *) Bash(python3 scripts/refresh_pool.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Read(./scripts/data/sector_stocks.json) Read(./skills/_shared/references/*.md)
 ---
@@ -200,7 +200,7 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 
 ### 数据完整性字段（P0-4a）
 
-`--json` 默认仍是**裸数组**（向后兼容，`jq '.[]'` 不变）；加 `--json-envelope` 才输出 `{"data_quality": {...}, "rows": [...]}`。行情域按 rows 里 `price` 为 `None`/`≤0` 的比例判定：全部缺失 = `failed`，部分缺失 = `degraded`，都置 `conclusions_allowed=false`。每行仍带 `_validation_status` / `_validation_note`。
+`--json` 默认仍是**裸数组**（向后兼容，`jq '.[]'` 不变）；契约版本用 `--json-contract append|envelope` 显式选择（默认 `append`=裸数组，`envelope` 等价 `--json-envelope`，输出 `{"data_quality": {...}, "rows": [...]}`；v2 将翻转默认值）。行情域按 rows 里 `price` 为 `None`/`≤0` 的比例判定：全部缺失 = `failed`，部分缺失 = `degraded`，都置 `conclusions_allowed=false`。每行仍带 `_validation_status` / `_validation_note`。
 
 - `status != ok` 时 `conclusions_allowed=false`：禁止据此给仓位建议或"可以买/加仓"类结论，只保留事实与待确认项。
 - 文本模式首行固定输出数据完整性行（在任何标题之前）。

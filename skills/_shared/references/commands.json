@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-02T08:10:20Z",
+    "generated_at": "2026-12-02T10:04:08Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 50,
     "version": "2",
@@ -3136,6 +3136,7 @@
         "--board-strict",
         "--no-board-strict",
         "--exclude-sector-momentum",
+        "--json-contract",
         "--json-envelope",
         "--deadline",
         "--analyze",
@@ -3361,11 +3362,19 @@
         },
         {
           "flags": [
+            "--json-contract"
+          ],
+          "required": false,
+          "default": "append",
+          "help": "JSON 输出契约：append=裸数组（默认，jq '.[]' 兼容）、envelope={data_quality, rows} 信封；v2 将翻转默认"
+        },
+        {
+          "flags": [
             "--json-envelope"
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）"
+          "help": "JSON 输出加 {data_quality, rows} 信封（等价 --json-contract envelope；默认裸数组，向后兼容）"
         },
         {
           "flags": [
