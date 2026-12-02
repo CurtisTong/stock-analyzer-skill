@@ -396,7 +396,22 @@ __all__ = [
     "USER_FRIENDLY_MESSAGES",
     # v1.16.0 Batch 3 新增
     "log_silent_fallback",
+    # v1.34.0 跑批统计 / v1.35.0 跨进程汇总
+    "FALLBACK_WIRE_ENV",
+    "emit_fallback_stats_wire",
+    "format_silent_fallback_summary",
+    "merge_fallback_stats",
+    "parse_fallback_stats_wire",
+    "silent_fallback_stats",
 ]
 
-# Re-export 静默降级工具（v1.16.0 Batch 3 治理）
-from common.exceptions.silent_fallback import log_silent_fallback
+# Re-export 静默降级工具（v1.16.0 Batch 3 治理；v1.34.0 增补跑批统计）
+from common.exceptions.silent_fallback import (  # noqa: E402
+    FALLBACK_WIRE_ENV,
+    emit_fallback_stats_wire,
+    format_silent_fallback_summary,
+    log_silent_fallback,
+    merge_fallback_stats,
+    parse_fallback_stats_wire,
+    silent_fallback_stats,
+)

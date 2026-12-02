@@ -24,11 +24,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
 import time
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DEADLINE_SEC = 1800  # 30 分钟（v1.21.0: 600->1800，全市场 3323 只 K 线拉取 10 分钟不够）
 
@@ -81,6 +84,17 @@ class WatchdogContext:
             file=sys.stderr,
             flush=True,
         )
+        # v1.34.0: 超时也要把降级汇总结算一次。os._exit 会绕过 _run_main 的收尾路径，
+        # 而"跑满 deadline"恰恰是全市场筛选最常见的结局——实测 1500s 全市场筛选被
+        # watchdog 终止时，29 条告警散在 4 个 site 上，没有汇总只能人工 grep。
+        try:
+            from common.exceptions.silent_fallback import format_silent_fallback_summary
+
+            _summary = format_silent_fallback_summary()
+            if _summary:
+                print(_summary, file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - 退出路径上不允许再抛异常
+            logger.exception("降级汇总渲染失败（不影响退出码）")
         import os as _os
 
         _os._exit(2)

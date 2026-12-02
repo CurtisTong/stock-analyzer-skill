@@ -10,13 +10,13 @@ A 股多因子选股器。
   screener.py --full-market --sector 创业板 --top 5   # 全市场创业板
 """
 
+import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import argparse
-import json
 
 from common import normalize_quote_code
 from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
@@ -157,6 +157,36 @@ def _print_data_warnings(data_warnings: list[str] | None) -> None:
     """把数据未就绪告警打到 stderr（JSON 模式不污染 stdout 的纯 JSON）。"""
     for message in data_warnings or []:
         print(f"⚠️ {message}", file=sys.stderr, flush=True)
+
+
+def _print_silent_fallback_summary(
+    json_output: bool,
+    *,
+    child_stats: dict[str, int] | None = None,
+    child_processes: int = 0,
+) -> None:
+    """v1.34.0: 跑批降级汇总——把逐条 warning 收敛成一行收尾摘要。
+
+    逐条 ``log_silent_fallback`` 已在模块内按"可选依赖永久一次 / 真实故障 60s
+    窗口"去重限速，但一次全市场筛选仍会散落多条，跑完没人知道一共降级几次。
+    这里补一行总量（告警条数 / 故障处数 / 可选依赖种类 / 被抑制的重复次数）。
+
+    v1.35.0: ``--analyze`` 的子进程通过 wire 协议上报各自统计，这里合并后统一打印，
+    避免"父进程汇总看不见子进程降级"。
+
+    JSON 模式走 stderr，不污染 stdout 的 JSON 信封。
+    """
+    from common.exceptions.silent_fallback import (
+        format_silent_fallback_summary,
+        merge_fallback_stats,
+        silent_fallback_stats,
+    )
+
+    stats = merge_fallback_stats(silent_fallback_stats(), child_stats)
+    message = format_silent_fallback_summary(stats, child_processes=child_processes)
+    if not message:
+        return
+    print(message, file=sys.stderr if json_output else sys.stdout, flush=True)
 
 
 def _fmt_factor(row: dict, key: str) -> str:
@@ -633,21 +663,36 @@ def _default_progress_callback(event, payload, *, file=None):
         _p(f"📸 快照已保存: {payload['path']}", flush=True)
 
 
-def _run_deep_analysis(rows: list, args) -> None:
+def _run_deep_analysis(rows: list, args) -> tuple[dict[str, int] | None, int]:
     """对筛选结果 Top N 逐一执行五层深度分析（调 scripts/stock.py）。
 
     JSON 模式的分析输出走 stderr（不污染 stdout 的 JSON）；每只失败不中断整体。
+
+    v1.35.0: 子进程会通过 ``FALLBACK_WIRE_ENV`` 上报自身的降级统计，这里解析后
+    汇总返回，由父进程统一打印——此前子进程的降级对父进程汇总完全不可见。
+
+    Returns:
+        (子进程降级统计合计, 实际跑完的子进程数)；没有可分析标的时返回 (None, 0)。
     """
     import subprocess
+
+    from common.exceptions.silent_fallback import (
+        FALLBACK_WIRE_ENV,
+        merge_fallback_stats,
+        parse_fallback_stats_wire,
+    )
 
     top_n = getattr(args, "analyze_top", 3)
     codes = [r.get("code", "") for r in rows[:top_n] if r.get("code")]
     if not codes:
-        return
+        return None, 0
     target = sys.stderr if args.json_output else sys.stdout
     print(f"\n🔍 一键深度分析 Top {len(codes)}（--analyze）", file=target, flush=True)
     repo_root = Path(__file__).resolve().parent.parent
     stock_script = repo_root / "scripts" / "stock.py"
+    child_env = {**os.environ, FALLBACK_WIRE_ENV: "1"}
+    child_stats: dict[str, int] | None = None
+    child_processes = 0
     for i, code in enumerate(codes, 1):
         print(f"\n=== [{i}/{len(codes)}] {code} 五层分析 ===", file=target, flush=True)
         try:
@@ -657,17 +702,23 @@ def _run_deep_analysis(rows: list, args) -> None:
                 capture_output=True,
                 text=True,
                 timeout=300,
+                env=child_env,
             )
+            child_processes += 1
             out = proc.stdout.strip()
             if out:
                 print(out, file=target, flush=True)
-            if proc.stderr and not args.json_output:
-                print(proc.stderr.strip(), file=target, flush=True)
+            parsed, cleaned_stderr = parse_fallback_stats_wire(proc.stderr or "")
+            if parsed:
+                child_stats = merge_fallback_stats(child_stats, parsed)
+            if cleaned_stderr.strip() and not args.json_output:
+                print(cleaned_stderr.strip(), file=target, flush=True)
         except subprocess.TimeoutExpired:
             print(f"⏱ {code} 分析超时（300s），跳过", file=target, flush=True)
         except Exception as e:  # noqa: BLE001
             log_silent_fallback("screener._run_deep_analysis", e)
             print(f"⚠️ {code} 分析失败: {e}", file=target, flush=True)
+    return child_stats, child_processes
 
 
 def _run_main(args):
@@ -720,6 +771,8 @@ def _run_main(args):
             file=sys.stderr,
             flush=True,
         )
+        # v1.34.0: 软超时路径同样结算降级汇总（硬超时走 watchdog 内的同款输出）
+        _print_silent_fallback_summary(True)
         if args.json_output:
             _emit_json_with_validation(
                 rows_partial,
@@ -793,8 +846,17 @@ def _run_main(args):
             render_brief(rows, args.strategy, args.top, title=title)
 
     # v1.21.1: --analyze 一键深度分析——对 Top N 候选逐一执行五层分析
+    child_stats: dict[str, int] | None = None
+    child_processes = 0
     if getattr(args, "analyze", False) and rows:
-        _run_deep_analysis(rows, args)
+        child_stats, child_processes = _run_deep_analysis(rows, args)
+
+    # v1.35.0: 跑批降级汇总放在 --analyze 之后结算，合并子进程 wire 上报的统计
+    _print_silent_fallback_summary(
+        args.json_output,
+        child_stats=child_stats,
+        child_processes=child_processes,
+    )
 
 
 def main():
