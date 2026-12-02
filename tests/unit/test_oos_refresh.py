@@ -571,3 +571,81 @@ class TestReproduce:
         assert diffs == []
         assert warnings == []
         assert "缺行" in error
+
+
+# ═══════════════════════════════════════════════════════════════
+# 9. 失败回滚（2026-12-01 第八轮真实首跑暴露）
+# ═══════════════════════════════════════════════════════════════
+
+
+class TestRollback:
+    def test_snapshot_restore_roundtrip(self, tmp_path):
+        path = tmp_path / "oos.json"
+        path.write_text('{"balanced": 1}', encoding="utf-8")
+        snapshot = refresh.snapshot_oos_file(path)
+        assert snapshot.existed is True
+        assert snapshot.sha256
+
+        path.write_text('{"dirty": true}', encoding="utf-8")
+        result = refresh.restore_oos_file(path, snapshot)
+        assert result.ok is True
+        assert path.read_text(encoding="utf-8") == '{"balanced": 1}'
+        assert result.post_rollback_sha256 == snapshot.sha256
+
+    def test_restore_deletes_file_absent_before_run(self, tmp_path):
+        path = tmp_path / "oos.json"
+        snapshot = refresh.snapshot_oos_file(path)
+        assert snapshot.existed is False
+
+        path.write_text('{"dirty": true}', encoding="utf-8")
+        result = refresh.restore_oos_file(path, snapshot)
+        assert result.ok is True
+        assert not path.exists()
+
+    def test_main_rolls_back_on_pool_failure(self, monkeypatch, tmp_path):
+        """池失败时：写侧即使已落脏数据，也必须回滚到运行前快照。"""
+        _freeze(TRADING_DAY)
+        oos_path = _write_oos(tmp_path / "oos.json", _oos_payload())
+        original = oos_path.read_text(encoding="utf-8")
+        monkeypatch.setattr(refresh, "OOS_FILE", oos_path)
+
+        def dirty_failing_run(cmd, *, timeout_sec):  # noqa: ANN001
+            # 模拟 multi_stock_backtest 失败前已写入半套/0 值记录
+            oos_path.write_text('{"balanced": {"pools": {"default": {"total_return_pct": 0.0}}}}', encoding="utf-8")
+            return _fake_proc("", returncode=1, stderr="boom")
+
+        monkeypatch.setattr(refresh, "_run_subprocess", dirty_failing_run)
+        rc = refresh.main(["-j", "--verify-last-bar", "0", "--report-dir", str(tmp_path)])
+
+        assert rc == refresh.EXIT_FAILED
+        assert oos_path.read_text(encoding="utf-8") == original, "失败路径必须回滚运行前快照"
+        report = json.loads(next(tmp_path.glob("oos_refresh_*.json")).read_text(encoding="utf-8"))
+        assert report["rollback"]["performed"] is True
+        assert report["rollback"]["ok"] is True
+        assert any("回滚" in note for note in report["notes"])
+
+    def test_main_rollback_deletes_file_created_by_failed_run(self, monkeypatch, tmp_path):
+        _freeze(TRADING_DAY)
+        oos_path = tmp_path / "oos.json"
+        monkeypatch.setattr(refresh, "OOS_FILE", oos_path)
+
+        def dirty_failing_run(cmd, *, timeout_sec):  # noqa: ANN001
+            oos_path.write_text('{"dirty": true}', encoding="utf-8")
+            return _fake_proc("", returncode=1, stderr="boom")
+
+        monkeypatch.setattr(refresh, "_run_subprocess", dirty_failing_run)
+        rc = refresh.main(["-j", "--verify-last-bar", "0", "--report-dir", str(tmp_path)])
+        assert rc == refresh.EXIT_FAILED
+        assert not oos_path.exists(), "运行前不存在的文件，失败回滚后应删除"
+
+    def test_success_run_has_no_rollback(self, monkeypatch, tmp_path):
+        _freeze(TRADING_DAY)
+        monkeypatch.setattr(refresh, "_run_subprocess", _fake_success)
+        oos_path = _write_oos(tmp_path / "oos.json", _oos_payload())
+        monkeypatch.setattr(refresh, "OOS_FILE", oos_path)
+
+        rc = refresh.main(["-j", "--verify-last-bar", "0", "--report-dir", str(tmp_path)])
+        assert rc == refresh.EXIT_OK
+        report = json.loads(next(tmp_path.glob("oos_refresh_*.json")).read_text(encoding="utf-8"))
+        assert report["rollback"] is None
+        assert oos_path.read_text(encoding="utf-8") == json.dumps(_oos_payload(), ensure_ascii=False, indent=2)

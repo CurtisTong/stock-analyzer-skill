@@ -744,6 +744,80 @@ def _file_sha256(path: Path) -> Optional[str]:
         return None
 
 
+# ═══════════════════════════════════════════════════════════════
+# 失败回滚（运行前 OOS JSON 快照）
+# ═══════════════════════════════════════════════════════════════
+
+
+@dataclass(frozen=True)
+class OosSnapshot:
+    """运行前 OOS JSON 快照；existed=False 表示运行前文件不存在。"""
+
+    existed: bool
+    data: bytes = b""
+    sha256: str = ""
+
+
+@dataclass
+class RollbackResult:
+    """失败路径回滚结果（是否执行 / 是否成功 / 前后 SHA256）。"""
+
+    performed: bool = False
+    reason: str = ""
+    pre_run_sha256: str = ""
+    post_rollback_sha256: str = ""
+    ok: bool = False
+    error: str = ""
+
+
+def snapshot_oos_file(path: Path) -> OosSnapshot:
+    """读取运行前 OOS JSON 快照（失败路径回滚用）。
+
+    为什么需要（2026-12-01 第八轮真实首跑暴露）：写侧
+    ``multi_stock_backtest.py --update-validation`` 在**子进程内部**先打印 JSON
+    摘要、后写 ``data/strategy_oos_validation.json``；当某策略回测失败
+    （``total_return_pct`` 全 None）时写侧仍会按 0 值 + 请求股票数落盘（实测
+    balanced 失败后 default 池被写成 0.0 胜率 / n=227，而真实入池为 224）。
+    门禁脚本发现"池失败"时子进程已经写完——没有快照就会把半套/无效池记录留在
+    git tracked 文件里，下一轮读到脏数据。运行前留一份内存快照，失败时回滚。
+    """
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return OosSnapshot(existed=False)
+    except OSError as exc:
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("dev.oos_refresh.snapshot_oos_file", exc)
+        return OosSnapshot(existed=False)
+    return OosSnapshot(existed=True, data=data, sha256=hashlib.sha256(data).hexdigest())
+
+
+def restore_oos_file(path: Path, snapshot: OosSnapshot) -> RollbackResult:
+    """把 OOS JSON 回滚到运行前内容（原子写；运行前不存在则删除本次写入）。"""
+    result = RollbackResult(performed=True, pre_run_sha256=snapshot.sha256)
+    try:
+        if snapshot.existed:
+            tmp = path.with_suffix(path.suffix + ".rollback.tmp")
+            tmp.write_bytes(snapshot.data)
+            tmp.replace(path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    current = _file_sha256(path)
+    result.post_rollback_sha256 = current or ""
+    if snapshot.existed:
+        result.ok = current == snapshot.sha256
+    else:
+        result.ok = current is None
+    if not result.ok:
+        result.error = "回滚后 SHA256 与运行前快照不一致"
+    return result
+
+
 def run_reproduce(
     pool_type: str,
     strategies: tuple[str, ...],
@@ -841,6 +915,7 @@ def build_summary(
     planned_reproduce_command: Optional[list[str]] = None,
     window: Optional[dict[str, Any]] = None,
     report_path: Optional[Path] = None,
+    rollback: Optional[RollbackResult] = None,
 ) -> dict[str, Any]:
     """构造机器可读摘要（-j stdout / 报告文件共用同一结构）。"""
     return {
@@ -909,6 +984,18 @@ def build_summary(
                 "warnings": reproduce.warnings,
             }
             if reproduce
+            else None
+        ),
+        "rollback": (
+            {
+                "performed": rollback.performed,
+                "ok": rollback.ok,
+                "reason": rollback.reason,
+                "pre_run_sha256": rollback.pre_run_sha256,
+                "post_rollback_sha256": rollback.post_rollback_sha256,
+                "error": rollback.error,
+            }
+            if rollback
             else None
         ),
         "warnings": warnings,
@@ -1003,6 +1090,14 @@ def render_markdown(summary: dict[str, Any]) -> str:
                 f"  - {diff['strategy']}.{diff['metric']}：首轮 {diff['baseline']:.3f} → "
                 f"复跑 {diff['reproduced']:.3f}（Δ {diff['delta_pp']:+.3f}pp）"
             )
+
+    rollback = summary.get("rollback")
+    if rollback and rollback.get("performed"):
+        mark = "✅" if rollback.get("ok") else "❌"
+        lines.append(
+            f"- 失败回滚：{mark} OOS JSON 已恢复运行前快照"
+            + ("" if rollback.get("ok") else f"（{rollback.get('error') or '失败'}）")
+        )
 
     warnings = summary.get("warnings") or []
     for warning in warnings:
@@ -1216,6 +1311,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not report_dir.is_absolute():
         report_dir = PKG_ROOT / report_dir
     report_path = _report_path(report_dir)
+    # 2026-12-01 第八轮真实首跑暴露：写侧 --update-validation 在子进程内先打印
+    # JSON、后写 tracked OOS JSON；池失败时仍可能写入半套/无效池记录。运行前
+    # 留内存快照，失败路径回滚，避免把脏数据留给下一轮读取。
+    oos_snapshot = snapshot_oos_file(OOS_FILE)
 
     window_start = _now_naive()
     _progress(f"⏱️  运行窗口起点：{window_start.isoformat(timespec='seconds')}")
@@ -1324,6 +1423,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     if exit_code == EXIT_FAILED:
         notes.append("未通过原因：" + "；".join(failure_reasons))
 
+    # 失败路径回滚 OOS JSON（快照在运行前采集；成功路径不回滚）
+    rollback: Optional[RollbackResult] = None
+    if exit_code != EXIT_OK:
+        rollback = restore_oos_file(OOS_FILE, oos_snapshot)
+        if rollback.ok:
+            notes.append("已回滚 data/strategy_oos_validation.json 到运行前快照（失败路径不留半套结果）")
+            _progress("🧯 已回滚 OOS JSON 到运行前快照")
+        else:
+            exit_code = EXIT_FAILED
+            failure_reasons.append(f"OOS JSON 回滚失败：{rollback.error}")
+            notes.append(f"⚠️ OOS JSON 回滚失败：{rollback.error}")
+            _progress(f"❌ OOS JSON 回滚失败：{rollback.error}")
+
     window = {
         "start": window_start.isoformat(timespec="seconds"),
         "end": window_end.isoformat(timespec="seconds"),
@@ -1345,6 +1457,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         reproduce_pool=args.reproduce_pool if args.reproduce else None,
         window=window,
         report_path=report_path,
+        rollback=rollback,
     )
     try:
         write_report(report_path, summary)
