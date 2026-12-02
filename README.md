@@ -648,7 +648,7 @@ scripts/
 | 📊 **finance 域 ** | v1.16.0 重构：财报表 `Optional[float]=None` 化、`get_finance` 返 `(records, FinanceMeta)` tuple、主板/科创板/北交所差异化披露 |
 | ⚙️ **配置外部化**         | 行业阈值 / 评分权重 / 数据端点全部 YAML   |
 | 🔍 **可观测性提升**      | v1.16.0 silent_fallback：11 处 HIGH/MEDIUM 静默吞错加显式 WARNING 日志（共 18 处调用；另有 ~105 处 advisory 低危） |
-| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 4318 passed / 21 skipped，2026-12-02；详见 CHANGELOG）|
+| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 4378 passed / 21 skipped，2026-12-02；详见 CHANGELOG）|
 
 📖 详见 [开发者指南](docs/developer-guide.md) 和 [产品架构](docs/product-architecture.md)。
 

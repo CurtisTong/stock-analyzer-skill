@@ -54,6 +54,28 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Fixed（2026-12-02 第九轮审查整改：OOS 稳定性 / 契约测试环境容错 / 契约决策备忘）
+
+> 依据：`docs/code-review-2026-11-30.md` §20.5 遗留清单（第九轮）。全量 `pytest tests/` → **4378 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
+
+**OOS 数值稳定性（1 项）**
+
+- **`oos_refresh.py` 新增官方刷新模式与稳定性证据**：
+  - `--warmup`：正式跑池前对所选池全部代码（跨池去重）做**同参数**日 K 预热（`datalen=130` 与回测引擎单源同口径；收盘后强制 `require_date=当日` 收线），统计 requested/ok/not_ready/failed、末根分布与耗时，失败只告警；
+  - `--strict-reproduce`：复跑指标差异超 `--tolerance-pp` 即 **exit 1**（报告区分 `ok / structural_ok / within_tolerance`）；
+  - `--official` 预设：`--warmup --reproduce --strict-reproduce --verify-last-bar 5`，与显式 `--no-*`/盘中无 `--force` 冲突时报错（exit 2）；
+  - `--snapshot-sample N`：成功跑完后每池确定性抽样计算 `snapshot_fingerprint`（code/last_day/close/source/adjust），写入报告并与上一份报告对比，数据快照不同时告警。
+  - 新增 33 项离线测试；`docs/strategy-validation.md` 更新推荐流程（**收盘后 16:00+、串行、无并行重网络任务**；盘中/历史窗口不适用），并记录 09:33 盘中未执行真实刷新、待收盘后按 `--official` 执行。
+
+**网络型 CLI 契约测试环境容错（1 项）**
+
+- 新增 `tests/helpers/cli_retry.py`：仅当"非成功 + stderr 命中环境关键词（429/限流/timeout/连接/no_data 等）+ stdout 不是合法 error JSON"时有限重试（默认 2 次/1s），**结构性/契约性失败与 `TimeoutExpired` 绝不重试**；结果带 `attempts`/`retry_note`/`cp.json()`。
+- 接入 12 个数据源依赖用例（backtest/factor_ic/multi_stock 失败与成功路径、quote/kline/finance/block_trade/cb 等），结构性用例（screener halted、announcements/chip/industry_beta 等）保持一次性调用；新增 27 项 helper 测试；`tests/FRAMEWORK.md` 增"网络型 CLI 契约用例环境容错策略"章节。
+
+**机器契约决策备忘（1 项）**
+
+- `docs/api-reference.md` 新增"待确认的机器契约决策（2026-12-02）"：D1 `screener -j` 默认裸数组 vs 信封（A 现状/B 翻转/C 契约版本参数，建议 C）、D2 `announcements/chip/chip_dist` "空结果=失败"语义（建议按标的有效性区分 + `data_quality`）、D3 `ScreeningService.screen()` 默认形状；含影响面、代码触点、决策流程。**当前三项均保持现状**，等待产品确认。
+
 ### Fixed（2026-12-01 第八轮审查整改：OOS 首跑与回滚 / CI-only 门禁登记 / halted 契约）
 > 依据：`docs/code-review-2026-11-30.md` §19.6 遗留清单（第八轮）。全量 `pytest tests/` → **4318 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
 **OOS 刷新脚本真实首跑与写侧修复（2 项）**

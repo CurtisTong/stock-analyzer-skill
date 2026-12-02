@@ -739,3 +739,49 @@ python3 scripts/dev/sync_version.py --check && python3 scripts/dev/gen_script_ca
 3. GH Actions 真实触发验证（覆盖率制品 + 趋势门禁 + release validate）；npm 全局安装 + 真实 `claude` CLI 分支。
 4. `ScreeningService.screen()` 默认信封化决策；`walk-forward` 日期轴 `eval_end_date` 在文档中的索引入口（已加章节，可补 INDEX 链接）。
 5. 网络型 CLI 契约测试的稳定性：本轮多次因数据源限流/宏观 RED 状态出现单点失败（单跑均通过），建议加环境标记或重试策略，避免全量门禁受外部数据状态影响。
+
+---
+
+## 21. 第九轮修复记录（2026-12-02，对应 §20.5 遗留）
+
+### 21.1 OOS 数值稳定性（最高优先）
+
+- **背景**：第八轮发现同日 16:01 手工重跑与 18:06 脚本重跑 OOS 数值差异可达数 pp、17:30 一次因数据源瞬时状态失败；根因怀疑"缓存混有不同取数时刻/不同源的 K 线"。
+- **修复**（`scripts/dev/oos_refresh.py`）：
+  - `--warmup`：正式跑池前对池内代码（跨池去重，default 227 + large 55 → 245）做同参数预热（`get_kline(240, datalen=130, require_date=当日)`；datalen 与引擎 `MIN_HISTORY+total_days+10` 同口径，有测试锁定），统计末根分布/失败分类，失败只告警。
+  - `--strict-reproduce`：复跑指标差 > 容差 → exit 1（fail-closed）；报告 `ok/structural_ok/within_tolerance` 三者语义分离。
+  - `--official`：`--warmup --reproduce --strict-reproduce --verify-last-bar 5` 预设；与 `--no-*` 冲突、盘中无 `--force` 均 exit 2（避免误用）。
+  - `--snapshot-sample N`（默认 10）：成功跑完后每池抽样计算 `snapshot_fingerprint`（确定性等距 + SHA1），报告与上一份报告对比，快照不同则告警"跨运行数值差异需同时段复跑确认"。
+  - 新增 33 项测试（warmup 传参/统计/失败告警；strict 超差；official 冲突与 dry-run；指纹确定性/数据变化/上一份对比；报告字段）。
+- **未做**：本轮为盘中（09:33–10:00），**未执行真实 `--official` 刷新**（门禁禁止 + 盘中 bar 未收线）。收盘后（16:00+、串行、无并行重网络任务）执行：`scripts/dev/oos_refresh.py --official -j`，人工核验 `warmup.failed/not_ready=0`、`reproduce.within_tolerance=true`、`snapshot_fingerprint` 与上一次对比，再决定是否更新文档数字。
+- 文档：`docs/strategy-validation.md` 更新"一键重跑"章节（official 用法、warmup/strict/指纹语义、失败排查、历史记录 2026-12-02 盘中未刷新）。
+
+### 21.2 网络型 CLI 契约测试环境容错
+
+- 新增 `tests/helpers/cli_retry.py`：保守 predicate（非成功 + stderr 环境关键词 + stdout 非合法 error JSON 才重试），默认 2 次/1s；契约性失败、`TimeoutExpired` 不重试；`CliRetryResult` 带 attempts/retry_note/json()。
+- 接入 12 个数据源依赖用例（backtest/factor_ic/multi_stock/quote/kline/finance/block_trade/cb/benchmark 等），结构性用例（screener halted、announcements/chip/industry_beta、argparse、离线断言）保持一次性。
+- 新增 27 项 helper 测试；`tests/FRAMEWORK.md` 增环境容错策略章节（分层、predicate 规则、绝不重试项、CI/本地差异、排查顺序）。
+- **遗留**：2 次/1s 短重试无法穿越分钟级限流（东财 5 分钟退避）；仍可能退化为"失败分支纯 JSON 断言 + skip"；结构性用例在限流下仍会红（应修 CLI 健壮性而非加重试）。
+
+### 21.3 机器契约决策备忘
+
+- `docs/api-reference.md` 新增"待确认的机器契约决策（2026-12-02）"：
+  - D1 `screener -j` 默认形状：A 现状裸数组 / B 默认信封 / **C 契约版本参数（建议）**；
+  - D2 `announcements/chip/chip_dist` 空结果语义：A 现状（空=错误）/ **B 按标的有效性区分 + `data_quality`（建议）** / C `--allow-empty`；
+  - D3 `ScreeningService.screen()` 默认形状：建议保持裸 list（无生产调用方）。
+- 当前**三项均保持现状**，明确"产品确认后再改默认行为"，未在未确认情况下改契约。
+
+### 21.4 最终验证（第九轮）
+
+- `pytest tests/` → **4378 passed / 21 skipped**（第八轮 4318 → +60）。
+- 12 项门禁 exit 0；三层 mypy（249+23+30）；black（600 文件）/ruff。
+- 文档数字：collect 4395、passed 4378、测试文件 264、日期 2026-12-02。
+- 已 rebase 远端最新（CHANGELOG auto）后 push。
+
+### 21.5 仍未处理（建议第十轮）
+
+1. **收盘后执行 `--official` 真实刷新**（本轮盘中未跑）：核验 warmup/复跑/快照指纹，决定是否更新 OOS 数字与文档；
+2. 依产品确认实施 D1/D2/D3 契约决策（含 breaking 标注与 SKILL/文档同步）；
+3. GH Actions 真实触发验证（覆盖率制品/趋势门禁/release validate）；npm 全局安装 + 真实 `claude` CLI 分支；
+4. 网络型用例进一步收敛（限流分钟级退避、结构性用例健壮性）；
+5. `walk-forward` 日期轴 `eval_end_date` 在 INDEX/文档中的入口索引（当前仅在 strategy-validation 章节）。
