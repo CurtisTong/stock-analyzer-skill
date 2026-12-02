@@ -55,25 +55,18 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-02 第九轮审查整改：OOS 稳定性 / 契约测试环境容错 / 契约决策备忘）
-
 > 依据：`docs/code-review-2026-11-30.md` §20.5 遗留清单（第九轮）。全量 `pytest tests/` → **4378 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **OOS 数值稳定性（1 项）**
-
 - **`oos_refresh.py` 新增官方刷新模式与稳定性证据**：
   - `--warmup`：正式跑池前对所选池全部代码（跨池去重）做**同参数**日 K 预热（`datalen=130` 与回测引擎单源同口径；收盘后强制 `require_date=当日` 收线），统计 requested/ok/not_ready/failed、末根分布与耗时，失败只告警；
   - `--strict-reproduce`：复跑指标差异超 `--tolerance-pp` 即 **exit 1**（报告区分 `ok / structural_ok / within_tolerance`）；
   - `--official` 预设：`--warmup --reproduce --strict-reproduce --verify-last-bar 5`，与显式 `--no-*`/盘中无 `--force` 冲突时报错（exit 2）；
   - `--snapshot-sample N`：成功跑完后每池确定性抽样计算 `snapshot_fingerprint`（code/last_day/close/source/adjust），写入报告并与上一份报告对比，数据快照不同时告警。
   - 新增 33 项离线测试；`docs/strategy-validation.md` 更新推荐流程（**收盘后 16:00+、串行、无并行重网络任务**；盘中/历史窗口不适用），并记录 09:33 盘中未执行真实刷新、待收盘后按 `--official` 执行。
-
 **网络型 CLI 契约测试环境容错（1 项）**
-
 - 新增 `tests/helpers/cli_retry.py`：仅当"非成功 + stderr 命中环境关键词（429/限流/timeout/连接/no_data 等）+ stdout 不是合法 error JSON"时有限重试（默认 2 次/1s），**结构性/契约性失败与 `TimeoutExpired` 绝不重试**；结果带 `attempts`/`retry_note`/`cp.json()`。
 - 接入 12 个数据源依赖用例（backtest/factor_ic/multi_stock 失败与成功路径、quote/kline/finance/block_trade/cb 等），结构性用例（screener halted、announcements/chip/industry_beta 等）保持一次性调用；新增 27 项 helper 测试；`tests/FRAMEWORK.md` 增"网络型 CLI 契约用例环境容错策略"章节。
-
 **机器契约决策备忘（1 项）**
-
 - `docs/api-reference.md` 新增"待确认的机器契约决策（2026-12-02）"：D1 `screener -j` 默认裸数组 vs 信封（A 现状/B 翻转/C 契约版本参数，建议 C）、D2 `announcements/chip/chip_dist` "空结果=失败"语义（建议按标的有效性区分 + `data_quality`）、D3 `ScreeningService.screen()` 默认形状；含影响面、代码触点、决策流程。**当前三项均保持现状**，等待产品确认。
 
 ### Fixed（2026-12-01 第八轮审查整改：OOS 首跑与回滚 / CI-only 门禁登记 / halted 契约）
@@ -253,6 +246,7 @@
 - **technical**: RSI 评分门槛经 T+1 回测默认开启
 - **technical**: RSI 评分门槛分项消融与 IC 决策
 - **scripts**: 新增 OOS 双池刷新脚本（收盘后门禁/串行/写后校验/复跑）
+- **scripts**: OOS 官方刷新模式（warmup/strict-reproduce/快照指纹）
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
@@ -302,6 +296,8 @@
 - 记录第六轮整改（require_date 收盘穿透/信封与 eval_end_date/收盘后 OOS）
 - 记录第七轮整改（OOS 脚本化/not_ready 语义/覆盖率趋势基线）
 - 记录第八轮整改（OOS 首跑与回滚/CI-only 门禁/halted 契约）
+- 记录第九轮整改（OOS 稳定性/契约测试容错/契约决策备忘）
+- 新增待确认的机器契约决策备忘（screener 形状/空结果/screen 信封）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -323,6 +319,7 @@
 - **screener**: stub the event factor so unit tests stay offline
 - use relative dates and deterministic portfolio fixtures
 - **ci**: 加固筹码网络测试与冒烟脚本环境探测
+- **ci**: 网络型 CLI 契约用例增加可审计的环境容错重试
 
 ### Fixed
 - **scripts**: 修复 rebase 后暴露的 mypy 类型错误
