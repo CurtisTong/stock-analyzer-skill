@@ -835,7 +835,9 @@ git push origin main --tags
 
 ## 📜 许可
 
-MIT License © curtis
+本项目以 [MIT License](LICENSE) 开源，© 2026 curtis。
+
+> 运行时访问的第三方数据源（腾讯证券 / 东方财富 / 新浪财经 / 同花顺 / 雪球 / AKShare / Tushare 等）各自受其自身协议约束，与本项目的 MIT 授权相互独立；商用或再分发前请逐源核对，详见 [docs/data-source-license.md](docs/data-source-license.md)。
 
 <div align="center">
 

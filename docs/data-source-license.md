@@ -8,7 +8,7 @@
 
 | 数据源 | 协议 | 商用风险 | 本项目用途 | 备注 |
 | --- | --- | --- | --- | --- |
-| **Baostock** | BSD-3 | 无 | kline（沪深历史日线，最低优先级 fallback） | 最宽松协议，允许商用、修改、分发。本项目 Apache 2.0 可安全包含 |
+| **Baostock** | BSD-3 | 无 | kline（沪深历史日线，最低优先级 fallback） | 最宽松协议，允许商用、修改、分发。本项目 MIT 可安全包含 |
 | **AKShare** | MIT + 学术限制 | 有 | finance（财务）、kline fallback、market 涨跌停 | MIT 本身宽松，但 AKShare 含非学术用途限制条款，商业应用需确认 |
 | **腾讯证券** | 个人非商用 | 高 | quote（实时行情）、kline fallback | 禁止商业使用，日线数据不能打包分发 |
 | **东方财富** | 无明确协议 | 有 | quote/kline/finance/flow/lhb/chip/event 多域主源 | 公开接口但无明确使用协议，商业使用需自行评估 |
@@ -38,7 +38,7 @@
 
 ## 本项目现状
 
-本项目采用 **Apache 2.0** 协议开源。各数据源的配置优先级见 `scripts/config/data_source.yaml`：
+本项目采用 **MIT** 协议开源（见根目录 [LICENSE](../LICENSE)）。**第三方数据源协议与本项目协议相互独立**——下表标注的是各数据源自身的授权状态，不因本项目采用 MIT 而改变。各数据源的配置优先级见 `scripts/config/data_source.yaml`：
 
 - **kline 主源**：sina(10) > eastmoney(8) > tencent(6) > pytdx(5)，baostock(1) 为最低优先级 fallback
 - **quote 主源**：tencent(10) > eastmoney(8) > xueqiu(8) > yfinance(6) > sina(5) > pytdx(4)
