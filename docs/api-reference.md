@@ -504,4 +504,6 @@ class PortfolioManager:
 2. 实施时按"代码触点 + 测试 + SKILL/文档"三件套提交，并在 CHANGELOG 记录是否 breaking；
 3. 若涉及默认形状变化，必须同步 `docs/positioning.md`（对外口径）与 `skills/*/SKILL.md`（LLM 消费契约），并跑 `scripts/dev/check_doc_numbers.py --check`。
 
-> 当前状态：**全部保持现状（A/A/现状）**，等待产品确认；三项均未在未确认情况下改默认行为。
+> **决策执行记录（2026-12-02，按建议执行）**：D1 选 **C**（已实现 `--json-contract append|envelope`，默认 `append`=裸数组；`--json-envelope` 保留为等价简写；二者矛盾或非 `-j` 下显式传 `--json-contract` 均 exit 2）；D2 选 **B**（已实现：标的无效/取数失败 → 原 `error`+exit 1；标的有效但确无数据 → 空结构 + `data_quality.status=degraded` + `empty_reason` + **exit 0**；有效性探测失败/超时 → 保守回退原错误；默认裸数组 CLI 保持裸 `[]` 兼容 + stderr 提示）；D3 选 **A**（`ScreeningService.screen()` 默认保持裸 list，等出现服务层消费者再定）。
+>
+> 实现与测试：`scripts/screener.py::_resolve_json_contract`、`scripts/common/cli_base.py::probe_code_exists/emit_empty_result/empty_result_envelope`，测试 `tests/unit/test_screener_json_contract.py`（14 项）与 `tests/unit/test_empty_result_semantics.py`（31 项）；既有契约测试的"无效代码"分支改为 mock 探测结果锁定，不依赖真实行情。

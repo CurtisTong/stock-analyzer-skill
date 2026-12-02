@@ -6,7 +6,7 @@
 > ⚫ **文档数（2026-11-30 实测）**：docs/ 共 **88 份** Markdown —— 活跃 **52 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
-> 适用文档：stock-analyzer-skill v1.33.1
+> 适用文档：stock-analyzer-skill v1.34.0
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
 > 上次核对：2026-12-02（新增 RSI 自我迭代闭环文档；计数按实测重算；本索引 **137 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
 
@@ -133,7 +133,7 @@
 | [api-reference.md](api-reference.md) | 扩展 | 月度 |
 | [positioning.md](positioning.md) | 决策（定位单一事实源） | 发版时 |
 | [product-architecture.md](product-architecture.md) | 决策 | 月度 |
-| [strategy-validation.md](strategy-validation.md) | 决策（OOS 验证口径） | 发版时 |
+| [strategy-validation.md](strategy-validation.md) | 决策（OOS 验证口径 + 一键重跑 + walk-forward 历史截止 `--eval-end-date/--oos-end-date`） | 发版时 |
 | [../methodology.md](../methodology.md) | 决策 | 季度 |
 | [scheduling.md](scheduling.md) | 维护（调度设计） | 季度 |
 | [persona.md](persona.md) | 审查 | 季度 |
