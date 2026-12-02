@@ -55,7 +55,6 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Added（2026-12-02 RSI 自我迭代闭环：可复现 + 可交付）
-
 - **证据快照工具**：新增 `scripts/rsi_evidence.py`（加载 `.json/.json.gz` / sha256 / manifest / 确定性 pack / verify）。真实行情受数据源协议限制不随仓库分发（腾讯明确禁止打包分发），通过 `pack` 产出外部 evidence pack；缺快照统一抛 `EvidenceError`，不再 traceback。
 - **一条命令的迭代驱动**：新增 `scripts/rsi_iteration.py`——重跑事件研究 + 评分门槛 → 写 `docs/design/rsi-decision.json`，`--check` 对账 record ↔ `rsi.yaml`。`--require-oos` 默认开启，单池过线只给 `hold_for_oos` / `entry_filter_candidate`，不会自动改默认。
 - **研报叙述真值化**：`rsi_event_study._key_findings(result, acceptance)` 由验收状态生成，删除写死的 `q<0.1`、`n=75`、`三档均为正`；H1/H2 缺失显示「样本不足」，切分异常告警；复现命令区分 online/offline，`--dump-bars` 写 `.sha256` sidecar，新增 `--sha256` 校验。
@@ -66,7 +65,6 @@
 - **多池 OOS 能力**：`rsi_iteration.py` 支持重复 `--bars-json`，只在全部池 pass 时才给 `enable_candidate`；`scripts/dev/fetch_rsi_baostock.py` 生成 BSD-3 双池快照（31 股/池，已入 git）。
 - **联网口径门禁**：`rsi_event_study` 联网模式默认跳过 `adjust != qfq` 的标的；`--allow-unknown-adjust` 仅作排查，不得作为证据。新增 `TestOnlineQualityGate`。
 - **当前记录**：`docs/design/rsi-decision.json`——Baostock 双池 799 根 OOS，`scoring.enabled=false` 记为 `keep_disabled`（core pass / extended fail）；趋势回调 `display_only`（两池均未达 +10pp）；底背离 `display_only`；adaptive 保持关闭。快照 `tests/fixtures/rsi/baostock_core.json.gz`（`e63a9eb8…`）与 `baostock_extended.json.gz`（`2687cdec…`）已入 git，clean clone 可 `--strict` 复核。
-
 
 ### Fixed（2026-12-02 第九轮审查整改：OOS 稳定性 / 契约测试环境容错 / 契约决策备忘）
 > 依据：`docs/code-review-2026-11-30.md` §20.5 遗留清单（第九轮）。全量 `pytest tests/` → **4378 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
@@ -261,6 +259,7 @@
 - **technical**: RSI 评分门槛分项消融与 IC 决策
 - **scripts**: 新增 OOS 双池刷新脚本（收盘后门禁/串行/写后校验/复跑）
 - **scripts**: OOS 官方刷新模式（warmup/strict-reproduce/快照指纹）
+- **technical**: 新增 RSI 双池 OOS 闭环与证据门禁
 
 ### Changed
 - **RSI 阈值单一真源**：新增 `scripts/config/rsi.yaml` + `scripts/config/rsi.py`（`get_rsi_config()`）。五处硬编码阈值全部改读配置；默认值与 v1.33.1 完全一致。设计依据：`docs/design/rsi-scheme-design.md`（Q1–Q11 已拍板）。
