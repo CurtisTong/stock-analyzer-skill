@@ -66,6 +66,15 @@
 - **联网口径门禁**：`rsi_event_study` 联网模式默认跳过 `adjust != qfq` 的标的；`--allow-unknown-adjust` 仅作排查，不得作为证据。新增 `TestOnlineQualityGate`。
 - **当前记录**：`docs/design/rsi-decision.json`——Baostock 双池 799 根 OOS，`scoring.enabled=false` 记为 `keep_disabled`（core pass / extended fail）；趋势回调 `display_only`（两池均未达 +10pp）；底背离 `display_only`；adaptive 保持关闭。快照 `tests/fixtures/rsi/baostock_core.json.gz`（`e63a9eb8…`）与 `baostock_extended.json.gz`（`2687cdec…`）已入 git，clean clone 可 `--strict` 复核。
 
+### Added（2026-12-02 静默降级跑批统计 + 跨进程 wire 汇总 + MIT License 一致性门禁）
+
+> 全量 `pytest tests/`（含本次改动）→ **4478 passed / 17 skipped**；12 项门禁 + black/ruff 全绿。
+
+- **静默降级跑批统计（v1.34.0）**：`common/exceptions/silent_fallback.py` 新增线程安全计数（`warnings_emitted` / `suppressed` / `optional_dep_kinds` / `real_failure_sites`）与 `silent_fallback_stats()` / `merge_fallback_stats()` / `format_silent_fallback_summary()` / `reset_dedupe()` 扩展；`screener` 收尾打印一行降级汇总（JSON 模式走 stderr，不污染 stdout），watchdog `os._exit(2)` 超时路径也会结算一次汇总（此前"跑满 deadline"时 N 条告警散落无人汇总）。
+- **跨进程 wire 汇总（v1.35.0）**：新增 `FALLBACK_WIRE_ENV`（`STOCK_FALLBACK_STATS_WIRE`）协议——`screener --analyze` 的子进程退出时向 stderr 打一行机器可读统计，父进程解析合并后统一汇总；不改既有日志格式，旧日志消费方不受影响。
+- **MIT License 与一致性门禁（v1.34.0）**：新增根目录 `LICENSE`（MIT，2026 curtis）；`docs/data-source-license.md` 与 `docs/free-data-tools-research.md` 把"本项目 Apache 2.0"更正为 MIT，并澄清**第三方数据源协议与本项目协议相互独立**；README 许可段改为链接 LICENSE + 数据源合规说明。新增 `tests/contracts/test_license_consistency.py`：以 `LICENSE` 为单一真源，锁死 `package.json` / `.claude-plugin/plugin.json` / README badge+链接 / `docs/data-source-license.md` 五处表述，防止协议漂移再次发生（历史漂移：package.json 6 月已声明 MIT，文档 8 月仍写 Apache 2.0，并存近 4 个月）。
+- 新增测试：`tests/unit/test_silent_fallback_summary.py`、`tests/unit/test_silent_fallback_wire.py`、`tests/unit/test_screener_watchdog_summary.py`、`tests/contracts/test_license_consistency.py`（38 项）。
+
 ### Fixed（2026-12-02 第十轮：OOS official 刷新落地 / 财务预热 / baostock stdout 契约）
 
 > 依据：`docs/code-review-2026-11-30.md` §21.5 待办（第十轮）。全量 `pytest tests/`（干净 HEAD worktree）→ **4440 passed / 17 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
