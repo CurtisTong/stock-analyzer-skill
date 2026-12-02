@@ -13,7 +13,14 @@
    无数据路径断言 `exit != 0` + stdout 是合法 JSON 且含 error；
    成功路径用有效代码断言 stdout 整体可 `json.loads`（网络不可用时退化为
    断言失败路径仍是纯 JSON 并 skip，避免环境把契约测试变成假绿）。
-2. events 的「取数失败 vs 确实无事件」用离线 monkeypatch 覆盖数据层与输出层。
+2. **环境容错分层**（2026-12-02 第九轮）：结构性契约（失败路径输出形状 /
+   error_code 集合，如 announcements/events/chip/chip_dist/industry_beta）
+   一次性严格断言；输入侧依赖真实取数链的用例（backtest 三种模式 / factor_ic /
+   multi_stock_backtest / 成功路径）走 ``tests/helpers/cli_retry.py`` 的受限
+   重试——只重试"stderr 有 429/限流/超时/连接/空数据信号且 stdout 为空或非
+   确定性 JSON"的环境性失败，JSON 结构/error_code/退出码断言不变。screener 的
+   宏观 RED 以合法错误码 ``halted_by_risk`` 表达，属契约内替代输出，不重试。
+3. events 的「取数失败 vs 确实无事件」用离线 monkeypatch 覆盖数据层与输出层。
 """
 
 from __future__ import annotations
@@ -31,9 +38,14 @@ PY = sys.executable
 
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from tests.helpers.cli_retry import CliRetryResult, run_cli_with_retry  # noqa: E402
+
 
 def _run(script: str, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
-    """在仓库根目录跑脚本（显式 argv，捕获 stdout/stderr）。"""
+    """在仓库根目录跑脚本（显式 argv，捕获 stdout/stderr）。
+
+    结构性契约用例用这一次性调用：任何输出异常都应原样暴露，不重试。
+    """
     return subprocess.run(
         [PY, str(ROOT / "scripts" / script), *args],
         capture_output=True,
@@ -43,59 +55,85 @@ def _run(script: str, *args: str, timeout: int = 180) -> subprocess.CompletedPro
     )
 
 
+def _run_retried(script: str, *args: str, timeout: int = 180, attempts: int = 2) -> CliRetryResult:
+    """数据源依赖用例：仅对"环境性失败"（限流/超时/连接/空 stdout）有限重试。
+
+    重试不改变断言语义（失败即正常 fail）；predicate 见 tests/helpers/cli_retry.py。
+    """
+    return run_cli_with_retry(script, *args, timeout=timeout, attempts=attempts, cwd=ROOT)
+
+
+def _note(cp) -> str:
+    """重试审计说明（一次性调用的 CompletedProcess 无此属性）。"""
+    return getattr(cp, "retry_note", "未重试")
+
+
 # ═══════════════════════════════════════════════════════════════
 # 面一：无数据/全失败 → 合法 JSON（含 error/error_code）+ 非 0 退出
 # ═══════════════════════════════════════════════════════════════
 
 FAILURE_CASES = [
+    # retried=False：结构性契约（失败路径输出形状/退出码），一次性严格断言。
+    # retried=True：输入侧依赖真实取数链（K 线/回测池），允许有限环境性重试。
     pytest.param(
         "screener.py",
         ("-j", "--codes", "sh999999", "--strategy", "balanced"),
-        id="screener-empty-result",
+        False,
+        id="screener-empty-result",  # 宏观 RED 由 halted_by_risk 合法替代，无需重试
     ),
-    pytest.param("announcements.py", ("-j", "sh999999"), id="announcements-invalid-code"),
-    pytest.param("events.py", ("-j", "sh999999"), id="events-invalid-code"),
-    pytest.param("chip.py", ("-j", "sh999999"), id="chip-invalid-code"),
-    pytest.param("chip_dist.py", ("-j", "sh999999"), id="chip_dist-invalid-code"),
-    pytest.param("industry_beta.py", ("-j", "sh999999"), id="industry_beta-invalid-code"),
+    pytest.param("announcements.py", ("-j", "sh999999"), False, id="announcements-invalid-code"),
+    pytest.param("events.py", ("-j", "sh999999"), False, id="events-invalid-code"),
+    pytest.param("chip.py", ("-j", "sh999999"), False, id="chip-invalid-code"),
+    pytest.param("chip_dist.py", ("-j", "sh999999"), False, id="chip_dist-invalid-code"),
+    pytest.param("industry_beta.py", ("-j", "sh999999"), False, id="industry_beta-invalid-code"),
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--all", "--days", "10", "--rounds", "2"),
+        True,
         id="backtest-all-no-result",
     ),
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--walk-forward", "--n-windows", "2", "--train-days", "20", "--test-days", "10"),
+        True,
         id="backtest-walk-forward-no-result",
     ),
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--optimize", "--days", "10", "--no-validate"),
+        True,
         id="backtest-optimize-no-result",
     ),
     pytest.param(
         "factor_ic.py",
         ("-j", "--codes", "sh999999", "--days", "10", "--rounds", "2"),
+        True,
         id="factor_ic-no-result",
     ),
     pytest.param(
         "multi_stock_backtest.py",
         ("-j", "--codes", "sh999999", "--strategies", "balanced", "--total-days", "10"),
+        True,
         id="multi_stock_backtest-no-result",
     ),
 ]
 
 
-@pytest.mark.parametrize("script,args", FAILURE_CASES)
-def test_aggregator_no_data_emits_json_error_and_nonzero(script, args):
-    """无数据/全失败必须是「JSON error + exit != 0」，不能 rc0 + 空结构。"""
-    cp = _run(script, *args)
-    assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；stdout={cp.stdout[:300]}"
-    payload = json.loads(cp.stdout)  # 失败时 stdout 必须是合法 JSON
-    assert payload.get("error"), f"{script} 缺少 error 字段: {payload}"
+@pytest.mark.parametrize("script,args,retried", FAILURE_CASES)
+def test_aggregator_no_data_emits_json_error_and_nonzero(script, args, retried):
+    """无数据/全失败必须是「JSON error + exit != 0」，不能 rc0 + 空结构。
+
+    retried=True 的用例只是把"数据源瞬时抖动导致 stdout 为空/非 JSON"这类
+    **环境性失败**重试掉；JSON 结构 / error_code 集合 / 退出码断言不变。
+    """
+    cp = _run_retried(script, *args) if retried else _run(script, *args)
+    assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；{_note(cp)}；stdout={cp.stdout[:300]}"
+    # 失败时 stdout 必须是合法 JSON（重试用例在解析失败时自动带重试记录）
+    payload = cp.json() if retried else json.loads(cp.stdout)
+    assert payload.get("error"), f"{script} 缺少 error 字段: {payload}；{_note(cp)}"
     # 2026-12-02：宏观 RED 暂停选股是独立语义（halted_by_risk + exit 2），
     # 与 no_data/compute_failed 一样不得是 rc0 + 空结构。
-    assert payload.get("error_code") in ("no_data", "compute_failed", "halted_by_risk"), payload
+    assert payload.get("error_code") in ("no_data", "compute_failed", "halted_by_risk"), f"{payload}；{_note(cp)}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -126,22 +164,24 @@ SUCCESS_CASES = [
 
 @pytest.mark.parametrize("script,args,required_keys", SUCCESS_CASES)
 def test_json_mode_stdout_is_pure_json(script, args, required_keys):
-    """`-j` 成功时 stdout 整体可直接 json.loads（不得混入进度/markdown）。"""
-    cp = _run(script, *args)
-    assert cp.stdout.strip(), f"{script} stdout 为空；stderr={cp.stderr[-400:]}"
+    """`-j` 成功时 stdout 整体可直接 json.loads（不得混入进度/markdown）。
+
+    成功路径必须真实取数（K 线/基准），属数据源依赖用例：仅对"环境性失败"
+    有限重试；若数据源确实长期不可用，沿用既有退化路径（断言失败分支仍是纯
+    JSON 后 skip），不把环境问题判成契约失败，也不把失败判成成功。
+    """
+    cp = _run_retried(script, *args)
+    assert cp.stdout.strip(), f"{script} stdout 为空；{_note(cp)}；stderr={cp.stderr[-400:]}"
     # 整体可解析 = 没有进度/正文污染；解析失败时把 stdout 前 200 字打进断言便于定位
-    try:
-        payload = json.loads(cp.stdout)
-    except json.JSONDecodeError as exc:  # pragma: no cover - 失败时给证据
-        pytest.fail(f"{script} stdout 不是纯 JSON（{exc}）；stdout 前 200 字: {cp.stdout[:200]}")
+    payload = cp.json()
 
     if cp.returncode != 0:
         # 网络/数据源不可用：成功路径未覆盖，但失败路径也必须是纯 JSON（契约仍成立）
-        assert payload.get("error"), f"{script} 失败但 stdout 无 error: {payload}"
-        pytest.skip(f"{script} 联网成功路径暂不可用（环境数据源失败），已断言失败路径纯 JSON")
+        assert payload.get("error"), f"{script} 失败但 stdout 无 error: {payload}；{_note(cp)}"
+        pytest.skip(f"{script} 联网成功路径暂不可用（环境数据源失败），已断言失败路径纯 JSON；{_note(cp)}")
 
     for key in required_keys:
-        assert key in payload, f"{script} 缺少字段 {key}: {list(payload)[:8]}"
+        assert key in payload, f"{script} 缺少字段 {key}: {list(payload)[:8]}；{_note(cp)}"
 
 
 # ═══════════════════════════════════════════════════════════════
