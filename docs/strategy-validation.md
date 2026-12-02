@@ -33,12 +33,12 @@ total_return_pct > 0      # 累计收益为正
 > 在 210 只 sector 池上全部为负（-31.7%~-44.5%）。选一个"对自己有利的池"
 > 即可刷出 oos_verified，单池验证无统计意义。
 >
-> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01 收盘后**按当前回测口径重跑，两池末根统一为 2026-12-01 收盘 bar，`require_date` 披露见引擎 `survivorship_bias_disclosure.after_close_require_date`）：
+> 最新实测（`data/strategy_oos_validation.json`；两策略均于 **2026-12-01 18:06 收盘后**按当前回测口径、经 `scripts/dev/oos_refresh.py` 校验后重跑，两池末根统一为 2026-12-01 收盘 bar；`require_date` 披露见引擎 `survivorship_bias_disclosure.after_close_require_date`）：
 >
 > | 策略 | large 池 | default 池 | 状态 |
 > | --- | --- | --- | --- |
-> | balanced | -13.3% / 胜率 28.6% / 54 只 | -9.35% / 胜率 35.7% / 224 只 | in_sample |
-> | ma_volume_momentum | -19.29% / 胜率 35.7% / 54 只 | -25.22% / 胜率 28.6% / 224 只 | in_sample |
+> | balanced | -7.87% / 胜率 42.9% / 52 只 | -14.58% / 胜率 28.6% / 224 只 | in_sample |
+> | ma_volume_momentum | -18.07% / 胜率 42.9% / 54 只 | -24.87% / 胜率 21.4% / 224 只 | in_sample |
 >
 > 其余 4 个策略（quality_value / growth_momentum / defensive / turning_point）在 JSON 中
 > 无 OOS 记录，回落到 registry 默认 `in_sample`。
@@ -65,8 +65,8 @@ JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验
     "validation_status": "in_sample",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "pools": {
-        "default": {"win_rate_pct": 35.7, "n_stocks": 224, "total_return_pct": -9.35, "universe_fingerprint": "83e73ccb"},
-        "large":   {"win_rate_pct": 28.6, "n_stocks": 54,  "total_return_pct": -13.3, "universe_fingerprint": "600558a3"}
+        "default": {"win_rate_pct": 28.6, "n_stocks": 224, "total_return_pct": -14.58, "universe_fingerprint": "83e73ccb"},
+        "large":   {"win_rate_pct": 42.9, "n_stocks": 52,  "total_return_pct": -7.87, "universe_fingerprint": "600558a3"}
     }
 }}
 ```
@@ -172,7 +172,7 @@ from strategies import get_validation
 print(get_validation("balanced"))
 # {'validation_status': 'in_sample',
 #  'validation_note': '双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample',
-#  'win_rate_pct': 28.6, 'n_stocks': 54, 'validated_at': '2026-12-01T16:01:24', ...}
+#  'win_rate_pct': 42.9, 'n_stocks': 52, 'validated_at': '2026-12-01T18:06:48', ...}
 ```
 
 ### 回滚：清除 OOS 覆盖
@@ -217,6 +217,28 @@ python3 scripts/dev/oos_refresh.py --force      # 应急绕过门禁（摘要标
 | 末根抽样不匹配 | 收盘 bar 未就绪 / 停牌票 | 16:00 后重试；停牌/退市票不匹配属正常，勿据此改状态 |
 | 复跑超容差 | 上游 bar 修订 / 缓存口径不一致 | 看报告 `diffs`；差异大说明数据未稳定，隔日重跑 |
 
+### walk-forward 历史截止（`--eval-end-date` / `--oos-end-date`）
+
+`/backtest --walk-forward` 默认锚定"最新一日"（日期轴主末根=最近可用交易日，收盘后会要求当日收盘 bar）。回放某个**历史时点**的 walk-forward 结论时，用 `--eval-end-date`（同义别名 `--oos-end-date`，同 dest/同校验）：
+
+```bash
+# 截止到 2026-11-27 的 walk-forward（日期轴与评估窗口都不越过该日）
+python3 scripts/backtest.py --codes sh600519 --walk-forward -j --n-windows 3 --eval-end-date 2026-11-27
+```
+
+语义要点：
+
+| 维度 | 默认（None=最新一日） | 显式 `--eval-end-date` |
+| :-- | :-- | :-- |
+| 日期轴主末根 | 最近可用交易日（收盘后=当日） | **≤ 截止日**（先截断再投票主末根） |
+| 窗口布局 | 从历史起点向后锚定 | 从截止日向前锚定，最后一个 OOS 窗口末端=截止日 |
+| `require_date` | 交易日 ≥15:00 时要求当日收盘 bar | **不要求**当日 bar（历史截止，`date_axis.after_close_require_date.enabled=false`） |
+| 取数深度 | `MIN_HISTORY + max_total_days + 10` | 追加"截止日→今天"的日历日数，保证截止日前历史足够 |
+
+JSON 观测：`config.eval_end_date`、`date_axis.eval_end_date`、`date_axis.main_end`、`date_axis.after_close_require_date`。非法日期 `exit 2`；未配 `--walk-forward` 时传该参数也 `exit 2`（不静默忽略）。
+
+常见用途：复现旧报告/回归某次审查结论时固定历史截止，避免"最新一日变化导致同一命令结论漂移"；但**不要**用历史截止的结果去更新 `data/strategy_oos_validation.json`（OOS 刷新只认最新一日口径，见上节脚本门禁）。
+
 ## 关联文档
 
 - `scripts/strategies/registry.py:STRATEGY_VALIDATION` — 默认值（in_sample）
@@ -227,7 +249,8 @@ python3 scripts/dev/oos_refresh.py --force      # 应急绕过门禁（摘要标
 
 ## 历史
 
-- 2026-12-01：收盘后（16:01）按 `require_date` 口径重跑双池，两池末根统一为 2026-12-01 收盘 bar（`after_close_require_date.enabled=true`），更新 OOS 数字、池级 `validated_at` 与宇宙指纹；首跑（15:52）受收盘后盘中缓存复用缺陷影响（`require_date` 调用方在防抖窗口内拿到半根 bar，该缺陷已由并行工作流修复并加回归测试），已用可复现的 16:01 结果覆盖
+- 2026-12-01（18:06）：用 `scripts/dev/oos_refresh.py` 正式重跑双池（串行/写后校验/失败回滚均通过，exit 0，总耗时 213s），两池末根统一为 2026-12-01 收盘 bar，更新 OOS 数字、池级 `validated_at` 与指纹。备注：同日 16:01 手工重跑与 18:06 脚本重跑的数值差异可达数个 pp（如 balanced/default -9.35%→-14.58%），17:30 一次重跑还因数据源瞬时状态导致 balanced 回测失败（脚本已回滚 JSON，未落脏数据）——说明 OOS 指标对数据源/缓存状态敏感，正式刷新应走脚本并在 16:00 后、无并行重网络任务时段执行；跨时段比较需以同一时段重跑为准
+- 2026-12-01：首轮收盘后（16:01）手工重跑，两池末根统一为 2026-12-01 收盘 bar（`after_close_require_date.enabled=true`）；更早首跑（15:52）受收盘后盘中缓存复用缺陷影响（`require_date` 调用方在防抖窗口内拿到半根 bar，该缺陷已由并行工作流修复并加回归测试）
 - 2026-11-22：按仓库实测校正 OOS 数字（balanced / ma_volume_momentum 双池全负，均保持 `in_sample`），补齐宇宙指纹校验、`git rm` 回滚路径与"16 份人设 ≠ 16 人圆桌"口径
 - 2026-08-26：双池联合判定 + 自校准最小池，依据 `docs/archive/reviews/backtest-philosophy-review-2026-08-26.md`
 - 2026-08-20：本文初稿

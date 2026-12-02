@@ -1,64 +1,64 @@
 {
   "balanced": {
-    "max_drawdown_pct": 22.57,
-    "n_stocks": 54,
+    "max_drawdown_pct": 16.04,
+    "n_stocks": 52,
     "pool_type": "large",
     "pools": {
       "default": {
-        "max_drawdown_pct": 24.41,
+        "max_drawdown_pct": 28.03,
         "n_stocks": 224,
-        "sharpe_ratio": -1.14,
-        "total_return_pct": -9.35,
+        "sharpe_ratio": -2.14,
+        "total_return_pct": -14.58,
         "universe_fingerprint": "83e73ccb",
-        "validated_at": "2026-12-01T16:01:00",
-        "win_rate_pct": 35.7
+        "validated_at": "2026-12-01T18:05:18",
+        "win_rate_pct": 28.6
       },
       "large": {
-        "max_drawdown_pct": 22.57,
-        "n_stocks": 54,
-        "sharpe_ratio": -2.99,
-        "total_return_pct": -13.3,
+        "max_drawdown_pct": 16.04,
+        "n_stocks": 52,
+        "sharpe_ratio": -2.06,
+        "total_return_pct": -7.87,
         "universe_fingerprint": "600558a3",
-        "validated_at": "2026-12-01T16:01:24",
-        "win_rate_pct": 28.6
+        "validated_at": "2026-12-01T18:06:48",
+        "win_rate_pct": 42.9
       }
     },
-    "sharpe_ratio": -2.99,
-    "total_return_pct": -13.3,
-    "validated_at": "2026-12-01T16:01:24",
+    "sharpe_ratio": -2.06,
+    "total_return_pct": -7.87,
+    "validated_at": "2026-12-01T18:06:48",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "validation_status": "in_sample",
-    "win_rate_pct": 28.6
+    "win_rate_pct": 42.9
   },
   "ma_volume_momentum": {
-    "max_drawdown_pct": 24.94,
+    "max_drawdown_pct": 20.25,
     "n_stocks": 54,
     "pool_type": "large",
     "pools": {
       "default": {
-        "max_drawdown_pct": 40.29,
+        "max_drawdown_pct": 35.63,
         "n_stocks": 224,
-        "sharpe_ratio": -3.14,
-        "total_return_pct": -25.22,
+        "sharpe_ratio": -3.24,
+        "total_return_pct": -24.87,
         "universe_fingerprint": "83e73ccb",
-        "validated_at": "2026-12-01T16:01:00",
-        "win_rate_pct": 28.6
+        "validated_at": "2026-12-01T18:05:18",
+        "win_rate_pct": 21.4
       },
       "large": {
-        "max_drawdown_pct": 24.94,
+        "max_drawdown_pct": 20.25,
         "n_stocks": 54,
-        "sharpe_ratio": -4.35,
-        "total_return_pct": -19.29,
+        "sharpe_ratio": -4.65,
+        "total_return_pct": -18.07,
         "universe_fingerprint": "600558a3",
-        "validated_at": "2026-12-01T16:01:24",
-        "win_rate_pct": 35.7
+        "validated_at": "2026-12-01T18:06:48",
+        "win_rate_pct": 42.9
       }
     },
-    "sharpe_ratio": -4.35,
-    "total_return_pct": -19.29,
-    "validated_at": "2026-12-01T16:01:24",
+    "sharpe_ratio": -4.65,
+    "total_return_pct": -18.07,
+    "validated_at": "2026-12-01T18:06:48",
     "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
     "validation_status": "in_sample",
-    "win_rate_pct": 35.7
+    "win_rate_pct": 42.9
   }
 }
