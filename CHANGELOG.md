@@ -55,21 +55,14 @@
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
 ### Fixed（2026-12-01 第八轮审查整改：OOS 首跑与回滚 / CI-only 门禁登记 / halted 契约）
-
 > 依据：`docs/code-review-2026-11-30.md` §19.6 遗留清单（第八轮）。全量 `pytest tests/` → **4318 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
-
 **OOS 刷新脚本真实首跑与写侧修复（2 项）**
-
 - **写侧无效结果不再落盘**（`multi_stock_backtest.py`）：17:30 真实首跑暴露——balanced 回测失败（`total_return_pct=None`）时 `_update_validation` 仍按 `float(None or 0)=0` 落盘"胜率 0 / n=227"的无效池记录。修复：`result.error` 或 `total_return_pct is None` 一律跳过落盘并打日志；新增 3 项回归。
 - **失败路径回滚**（`scripts/dev/oos_refresh.py`）：运行前对 tracked OOS JSON 做内存快照（SHA256），任一池失败/写后校验失败时**回滚到运行前快照**（原子写、若运行前不存在则删除本次写入），并把 rollback 结果写入 `-j` 摘要与 Markdown；新增 5 项快照/回滚/成功不回滚测试。
 - **18:06 正式重跑成功**（串行两池 213s、写后校验通过、末根 2026-12-01）：balanced 双池 **-14.58% / -7.87%**（胜率 28.6% / 42.9%，n=224 / 52）、ma_volume_momentum 双池 **-24.87% / -18.07%**（胜率 21.4% / 42.9%，n=224 / 54），四池全部 `in_sample`；positioning / strategy-validation / methodology 同步。同日 16:01 手工重跑与 18:06 脚本重跑差异可达数 pp、17:30 一次因数据源瞬时状态失败（已回滚）——已在文档记录"OOS 指标对数据源/缓存状态敏感，正式刷新走脚本且建议 16:00 后无并行重网络任务时执行"。
-
 **CI-only 门禁登记（1 项）**
-
 - **覆盖率趋势门禁登记与完整性校验**（`scripts/dev/sync_ci_precommit.py`、`.pre-commit-config.yaml`、`ci.yml`、`release.yml`）：新增显式 `CI_ONLY_GATES` 白名单（`coverage_trend`：依赖同 job 的 coverage XML，pre-commit/release 不适用），校验"白名单门禁必须在 CI 存在且不得误入 pre-commit/release"；新增 `check_gate_registration()`——CI checks 中任何带阻断参数的 `scripts/dev` 命令必须登记（三入口或 CI-only），否则红。`developer-guide.md` 补"覆盖率趋势门禁与基线刷新"（XML 链路、基线刷新流程、CI-only 理由、如何新增门禁），门禁清单 12 → 13 项。新增 10 项测试。
-
 **walk-forward 日期轴与 CLI 契约（2 项）**
-
 - **日期轴 not_ready 语义分离**（`walk_forward.py`）：复用 screening 单源分类，`after_close_require_date` 新增 `not_ready_stale_count/codes`、`not_ready_invalid_count/codes`，告警分段"未刷新 N 只 / 无效或长期停牌 M 只"，旧聚合字段保留；新增 2 项测试。
 - **宏观 RED 暂停选股的 JSON 契约**（`screener.py`）：`-j` 下 halted 此前输出裸 `[]` + exit 0（消费方无法区分"风控未执行"与"跑完没选到"）；现输出 `{"error","error_code":"halted_by_risk"}` + **exit 2**，文本模式保持原静默行为；新增 halted 回归测试，并更新聚合契约测试的错误码集合。
 
@@ -286,6 +279,7 @@
 - 记录第五轮整改（Quote 缺失消费端/require_date 收口/OOS 重算）
 - 记录第六轮整改（require_date 收盘穿透/信封与 eval_end_date/收盘后 OOS）
 - 记录第七轮整改（OOS 脚本化/not_ready 语义/覆盖率趋势基线）
+- 记录第八轮整改（OOS 首跑与回滚/CI-only 门禁/halted 契约）
 
 ### Testing
 - 新增 `tests/unit/test_rsi_alert_warmup.py`（4 项）：预热期过滤边界、默认过滤/`include_warmup` 行为；RSI 相关测试 66 项通过。
@@ -384,6 +378,12 @@
 - **data**: require_date 强制穿透收盘后防抖，杜绝盘中半根当收盘 bar
 - **ci**: eval_end_date 别名 + 覆盖率趋势基线门禁
 - **scripts**: not_ready 区分 stale（未刷新）与 invalid（长期停牌/无效）
+- **data**: 用 oos_refresh 脚本正式重跑两池 OOS 并同步文档
+- **ci**: CI-only 门禁白名单与登记完整性校验
+- **scripts**: 宏观 RED 暂停选股的 JSON 契约（halted_by_risk + exit 2）
+- **backtest**: walk-forward 日期轴 not_ready 区分 stale/invalid
+- **scripts**: oos_refresh 增加失败路径快照回滚（防半套 OOS JSON 落盘）
+- **scripts**: 回测失败结果不得落盘 OOS JSON
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
