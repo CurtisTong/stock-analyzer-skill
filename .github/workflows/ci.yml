@@ -142,7 +142,10 @@ jobs:
           # 三入口一致性（review 2026-11-30 §13.5-4 / A-11）：
           #   1) ci.yml 与 .pre-commit-config.yaml 三条 mypy 命令（目录层/CLI 层/experts 层）；
           #   2) checks job 全部 --check 漂移门禁 ↔ pre-commit local hook（命令签名）；
-          #   3) release.yml validate 是否覆盖全部漂移门禁（防止旧 tag 绕过）。
+          #   3) release.yml validate 是否覆盖全部漂移门禁（防止旧 tag 绕过）；
+          #   4) CI-only 白名单（sync_ci_precommit.py CI_ONLY_GATES，当前仅覆盖率趋势）
+          #      必须存在于本 job 且不得误入 pre-commit/release；
+          #   5) 本 job 任何未登记的阻断门禁命令直接红（第八轮 §19.6-1）。
           python3 scripts/dev/sync_ci_precommit.py --check
 
       - name: 全仓覆盖率门禁（阈值来自 .coveragerc，XML 制品可复核）
@@ -176,6 +179,9 @@ jobs:
 
       - name: 覆盖率趋势基线对比（data/coverage_baseline.json，下降 >1pp 阻断）
         run: |
+          # CI-only 门禁：登记在 scripts/dev/sync_ci_precommit.py 的 CI_ONLY_GATES，
+          # pre-commit/release 不镜像（它们拿不到同 job 的 XML 产物，见 developer-guide
+          # 「覆盖率趋势门禁与基线刷新」）。
           # 依赖上面两步已在同一 job 生成 coverage-full.xml / coverage-core.xml
           # （两步都写 --cov-report=xml:<name>，无需额外产物转换）。
           # 绝对阈值门禁（fail_under 48/57）只拦"跌破下限"，拦不住缓慢下滑；

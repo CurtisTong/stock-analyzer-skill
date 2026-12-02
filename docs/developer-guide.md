@@ -575,6 +575,38 @@ description: 我的新技能 /my-new-skill
 python3 -m pytest tests/ -x -q
 ```
 
+### 覆盖率趋势门禁与基线刷新
+
+CI `checks` job 除两档**绝对阈值**（`.coveragerc` fail_under=48 / `.coveragerc-core` fail_under=57）外，还有一道**趋势基线**门禁，拦住"缓慢下滑但仍高于下限"的假绿（例：全仓 59.5% → 58.0% 仍 ≥48，阈值门禁照绿）。
+
+**两档 XML 生成链路**（同一 `checks` job 内串行，后一步依赖前一步的产物）：
+
+1. 全仓：`.coveragerc`（fail_under=48）→ `pytest --cov=scripts --cov-report=xml:coverage-full.xml tests/unit/` → 上传 artifact `coverage-full`（14 天，`if: always()`，门禁红时也可下载定位）。
+2. 核心 10 目录：`COVERAGE_RCFILE=.coveragerc-core`（fail_under=57）→ `pytest --cov=scripts/common … --cov-report=xml:coverage-core.xml tests/unit/` → 上传 artifact `coverage-core`。
+3. 趋势门禁：`python3 scripts/dev/coverage_check.py --check` 解析两份 XML 的 `line-rate`，与 tracked 基线 `data/coverage_baseline.json`（当前 full 59.46% / core 71.29%）逐档比较；`actual < baseline - 1.0pp` 才 exit 1；缺 XML 时跳过并告警（本地未跑覆盖率不应误红）。
+
+**基线来源与刷新流程**（`data/coverage_baseline.json` 随仓库追踪，不要手改）：
+
+1. 以 CI 真实运行为准（当前 3.11/3.12/3.13 矩阵）；基线只认 CI 口径。
+2. 从该次 run 下载 artifact `coverage-full` / `coverage-core`，把 `coverage-full.xml`、`coverage-core.xml` 放到仓库根。
+3. 本地执行 `python3 scripts/dev/coverage_check.py --update`（推荐 `.venv/bin/python`），回写 `line_rate` / `recorded_at` / `source`。
+4. 检查 JSON diff 与差值，在 PR 中说明下降原因（如"删除 X 死代码/新增未覆盖分支，评审接受 0.8pp 净降"），再提交。
+5. **不要用本机 Python 3.15 的数字直接改基线**：解释器/依赖差异会带来几 pp 的 line-rate 漂移，超过 1.0pp 容差后 CI 与基线会长期互相打架。
+
+**CI-only 白名单机制**：趋势门禁依赖同一 job 前序 step 生成的 XML，pre-commit（本机）与 release validate（不跑覆盖率）都无法复刻，故登记在 `scripts/dev/sync_ci_precommit.py` 的 `CI_ONLY_GATES`（`step` 名 + `reason`）。校验语义：
+
+- 白名单门禁的 CI step 必须存在，且命令带阻断参数（`--check`/`--strict`/`--ci`/`--check-json`）；
+- 命令**不得**出现在 pre-commit hook / release step（本地无产物时只会 skip，等于假门禁）；
+- 白名单与 `GATE_STEP_TO_HOOK` 互斥（同一门禁不能既三入口又 CI-only）；
+- 不提供 `coverage-trend` pre-commit hook：跑全量覆盖率需数分钟，且本机解释器与 CI 的 line-rate 差可达数 pp（超过 1.0pp 容差），只在"恰好本地有 XML"时误报；干净 checkout 无 XML 时 hook 恒 skip，收益为零。
+
+**如何新增一个门禁**：
+
+- 默认走**三入口**：ci.yml `checks` 加 step → `.pre-commit-config.yaml` 加 local hook（同命令签名）→ `release.yml` `validate` 加 step → 在 `sync_ci_precommit.py` 的 `GATE_STEP_TO_HOOK` 登记 step 名 ↔ hook id。
+- 只有依赖 job 内产物、确实无法本地/发版复刻时，才登记 `CI_ONLY_GATES` 并写明理由；`sync_ci_precommit.py --check` 会拒绝任何未登记的阻断门禁命令。
+
+**门禁清单现状**：阻断门禁由 12 项增至 **13 项**（第八轮新增覆盖率趋势 `coverage_check.py --check`；其中覆盖率趋势为 CI-only，其余按三入口镜像或既有契约执行）。
+
 ### 包含网络请求的测试
 
 ```bash

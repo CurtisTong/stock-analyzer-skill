@@ -163,6 +163,7 @@ repos:
       - id: sync-ci-precommit
         name: CI ↔ pre-commit ↔ release 门禁同步校验
         # 含 3 条 mypy 白名单 + checks 漂移门禁集合 + release validate 覆盖度
+        # + CI-only 白名单（覆盖率趋势，依赖同 job XML，故意不镜像到本地）
         entry: python3 scripts/dev/sync_ci_precommit.py --check
         language: system
         pass_filenames: false

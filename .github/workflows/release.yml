@@ -54,6 +54,8 @@ jobs:
       # validate_contracts，从旧 HEAD 打 tag 可绕过 skill 数量 / catalog / CHANGELOG 段 /
       # 静默吞错 / 文档门禁。下面把 ci.yml checks job 的全部漂移门禁原样复刻到发版前；
       # scripts/dev/sync_ci_precommit.py --check 会校验这里没有漏项（漏了 CI 直接红）。
+      # 例外：覆盖率趋势门禁是 CI-only（依赖同 job 的 coverage XML，本 job 不生成），
+      # 登记在 sync_ci_precommit.py 的 CI_ONLY_GATES，故意不在下面复刻。
       - name: 发版前门禁：SKILL.md 版本与测试常量一致性
         run: python3 scripts/dev/sync_skill_test_versions.py --check
 
