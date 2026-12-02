@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-02T05:48:31+00:00",
+  "generator": "scripts/rsi_iteration.py",
+  "git": {
+    "commit": "0193abe",
+    "dirty": true
+  },
+  "evidence": {
+    "schema_version": 1,
+    "generated_at": "2026-12-02T05:48:31+00:00",
+    "source": "synthetic-fixture",
+    "n_symbols": 17,
+    "n_stocks": 16,
+    "n_bars": 12800,
+    "n_bars_total": 13600,
+    "min_bars": 800,
+    "max_bars": 800,
+    "date_range": [
+      "2023-01-02",
+      "2026-01-23"
+    ],
+    "has_index": true,
+    "snapshot": "synthetic_bars.json.gz",
+    "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
+    "bundled": true,
+    "artifact_status": "bundled",
+    "params": {
+      "warmup": 70,
+      "hold": [
+        1,
+        3,
+        5,
+        10,
+        20
+      ],
+      "split_day": "2025-08-01",
+      "score_hold": 10,
+      "score_top": 5,
+      "n_pools": 1,
+      "require_oos": true
+    },
+    "split_warning": "",
+    "env": {
+      "impl": "project",
+      "days": {
+        "震荡": 304,
+        "弱势": 192,
+        "强势": 298
+      },
+      "index_range": [
+        "2023-01-02",
+        "2026-01-23"
+      ]
+    }
+  },
+  "hypotheses": {
+    "div_bot": {
+      "label": "底背离（辅助加分）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 62,
+      "excess_pp": -3.3179,
+      "q": 0.7207,
+      "h1_pp": -5.8816,
+      "h2_pp": 19.435,
+      "mode": "display_only",
+      "criterion": "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向"
+    },
+    "trend_pullback": {
+      "label": "趋势回调（入场过滤）",
+      "nd": 20,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 56,
+      "excess_pp": 4.7271,
+      "q": 0.7207,
+      "h1_pp": 7.1993,
+      "h2_pp": -13.7736,
+      "mode": "display_only",
+      "criterion": "20 日 ≥ 基准 +10pp；H1/H2 同向"
+    },
+    "os30": {
+      "label": "超卖单独（不得单独买入）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 189,
+      "excess_pp": 4.9855,
+      "q": 0.5088,
+      "h1_pp": 6.1652,
+      "h2_pp": -1.9935,
+      "mode": "confirm_only",
+      "criterion": "10 日显著优于基准才需改口径 → 否则维持「需确认」"
+    },
+    "ob70": {
+      "label": "超买（不得中期卖出）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 134,
+      "excess_pp": 2.8365,
+      "q": 0.7207,
+      "h1_pp": 0.1673,
+      "h2_pp": 14.0625,
+      "mode": "no_mid_term_sell",
+      "criterion": "10 日显著优于基准才需改口径 → 否则维持「不追高」"
+    },
+    "mp_all_low": {
+      "label": "多周期全<30",
+      "nd": 10,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 35,
+      "excess_pp": 1.7051,
+      "q": null,
+      "h1_pp": 2.6032,
+      "h2_pp": -1.9935,
+      "mode": "context_only",
+      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向（n 另看）"
+    },
+    "div_top": {
+      "label": "顶背离",
+      "nd": 10,
+      "status": "fail",
+      "reason": "below_threshold",
+      "n": 37,
+      "excess_pp": -7.1877,
+      "q": null,
+      "h1_pp": -12.7391,
+      "h2_pp": 14.4935,
+      "mode": "risk_hint_only",
+      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向"
+    }
+  },
+  "scoring_gate": {
+    "status": "fail",
+    "hold": 10,
+    "top": 5,
+    "rounds": 72,
+    "score_corr": 0.9596,
+    "off": {
+      "total_return": -42.5713,
+      "max_drawdown": -50.2983,
+      "win_rate": 41.6667
+    },
+    "on": {
+      "total_return": -46.5871,
+      "max_drawdown": -52.9406,
+      "win_rate": 40.2778
+    },
+    "arms_identical": false,
+    "recommendation": "keep_disabled"
+  },
+  "adaptive": {
+    "status": "not_evaluated",
+    "recommendation": "keep_disabled",
+    "reason": "adaptive 需要独立 OOS；当前事件层仍固定 30/70"
+  },
+  "applied": {
+    "scoring_enabled": false,
+    "adaptive_enabled": false
+  },
+  "recommendations": {
+    "scoring_enabled": "keep_disabled",
+    "trend_pullback": "display_only",
+    "bottom_divergence": "display_only",
+    "adaptive_enabled": "keep_disabled"
+  },
+  "pending_action": false,
+  "notes": [
+    "单池证据不得直接改默认；升级默认需 §8.4 的 ≥2 池 OOS。",
+    "真实行情快照不随仓库分发；用 scripts/rsi_evidence.py pack 交付外部 evidence pack。"
+  ]
+}

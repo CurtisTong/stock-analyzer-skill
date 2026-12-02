@@ -34,6 +34,7 @@ for _p in (str(PROJECT_ROOT / "scripts"), str(PROJECT_ROOT)):
 
 from config.rsi import get_rsi_config  # noqa: E402
 from rsi_event_study import INDEX_CODE, _mean, _median, load_bars_offline, replay_environment  # noqa: E402
+from rsi_evidence import EvidenceError  # noqa: E402
 from technical.boll import bollinger  # noqa: E402
 from technical.kdj import kdj_full  # noqa: E402
 from technical.macd import macd_full  # noqa: E402
@@ -252,12 +253,15 @@ def render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="RSI 评分门槛 T+1 回测")
-    ap.add_argument("--bars-json", default="reports/rsi-empirical-2026-11-29-scripts/bars.json")
+    ap.add_argument("--bars-json", default="", help="证据快照路径（必填，支持 .json.gz）")
     ap.add_argument("--hold", type=int, default=10)
     ap.add_argument("--top", type=int, default=5)
     ap.add_argument("--out-md", default=None)
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args(argv)
+    if not args.bars_json:
+        print("[error] 必须提供 --bars-json；CI 自检请用 rsi_iteration.py --fixture", file=sys.stderr)
+        return 2
     path = Path(args.bars_json)
     if not path.is_absolute():
         path = (PROJECT_ROOT / path) if not path.exists() else path
@@ -269,7 +273,11 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 2
-    bars = load_bars_offline(path)
+    try:
+        bars = load_bars_offline(path)
+    except EvidenceError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
     env_by_date, _ = replay_environment(bars[INDEX_CODE]["rows"])
     rounds_off = _round_returns(bars, env_by_date, args.hold, args.top, enabled=False)
     rounds_on = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True)

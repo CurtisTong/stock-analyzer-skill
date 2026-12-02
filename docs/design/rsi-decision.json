@@ -1,0 +1,480 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-02T08:28:46+00:00",
+  "generator": "scripts/rsi_iteration.py",
+  "git": {
+    "commit": "0193abe",
+    "dirty": true
+  },
+  "evidence": {
+    "schema_version": 1,
+    "generated_at": "2026-12-02T08:28:46+00:00",
+    "source": "synthetic-multi-pool",
+    "n_pools": 2,
+    "pools": [
+      {
+        "schema_version": 1,
+        "generated_at": "2026-12-02T08:28:40+00:00",
+        "source": "multi-pool-member",
+        "n_symbols": 32,
+        "n_stocks": 31,
+        "n_bars": 24769,
+        "n_bars_total": 25568,
+        "min_bars": 799,
+        "max_bars": 799,
+        "date_range": [
+          "2023-08-14",
+          "2026-12-01"
+        ],
+        "has_index": true,
+        "snapshot": "baostock_core.json.gz",
+        "sha256": "e63a9eb8ebba983597c43803274f7166637f0e884ac2949123b58c29519e868e",
+        "bundled": true,
+        "artifact_status": "bundled",
+        "params": {
+          "warmup": 70,
+          "hold": [
+            1,
+            3,
+            5,
+            10,
+            20
+          ],
+          "split_day": "2025-08-01",
+          "score_hold": 10,
+          "score_top": 5,
+          "n_pools": 1,
+          "require_oos": true
+        },
+        "split_warning": "",
+        "env": {
+          "impl": "project",
+          "days": {
+            "弱势": 214,
+            "震荡": 354,
+            "强势": 225
+          },
+          "index_range": [
+            "2023-08-14",
+            "2026-12-01"
+          ]
+        },
+        "pool": "pool-1"
+      },
+      {
+        "schema_version": 1,
+        "generated_at": "2026-12-02T08:28:46+00:00",
+        "source": "multi-pool-member",
+        "n_symbols": 32,
+        "n_stocks": 31,
+        "n_bars": 24769,
+        "n_bars_total": 25568,
+        "min_bars": 799,
+        "max_bars": 799,
+        "date_range": [
+          "2023-08-14",
+          "2026-12-01"
+        ],
+        "has_index": true,
+        "snapshot": "baostock_extended.json.gz",
+        "sha256": "2687cdec4cf154f3d94077b7d66382f73e5eebdd53bef40cfc4253468d2fda96",
+        "bundled": true,
+        "artifact_status": "bundled",
+        "params": {
+          "warmup": 70,
+          "hold": [
+            1,
+            3,
+            5,
+            10,
+            20
+          ],
+          "split_day": "2025-08-01",
+          "score_hold": 10,
+          "score_top": 5,
+          "n_pools": 1,
+          "require_oos": true
+        },
+        "split_warning": "",
+        "env": {
+          "impl": "project",
+          "days": {
+            "弱势": 214,
+            "震荡": 354,
+            "强势": 225
+          },
+          "index_range": [
+            "2023-08-14",
+            "2026-12-01"
+          ]
+        },
+        "pool": "pool-2"
+      }
+    ],
+    "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
+    "n_stocks": 62,
+    "n_bars": 49538,
+    "n_bars_total": 51136,
+    "date_range": [
+      "2023-08-14",
+      "2026-12-01"
+    ],
+    "artifact_status": "bundled",
+    "bundled": true,
+    "params": {
+      "warmup": 70,
+      "hold": [
+        1,
+        3,
+        5,
+        10,
+        20
+      ],
+      "split_day": "2025-08-01",
+      "score_hold": 10,
+      "score_top": 5,
+      "n_pools": 2,
+      "require_oos": true
+    },
+    "split_warning": "",
+    "env": {
+      "impl": "project",
+      "days": {
+        "弱势": 214,
+        "震荡": 354,
+        "强势": 225
+      },
+      "index_range": [
+        "2023-08-14",
+        "2026-12-01"
+      ]
+    }
+  },
+  "hypotheses": {
+    "div_bot": {
+      "label": "底背离（辅助加分）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 185,
+      "excess_pp": 4.6467,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "display_only",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "display_only",
+          "n": 87,
+          "excess_pp": 9.8127,
+          "q": 0.1343
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "display_only",
+          "n": 98,
+          "excess_pp": 0.0606,
+          "q": 0.9923
+        }
+      ]
+    },
+    "trend_pullback": {
+      "label": "趋势回调（入场过滤）",
+      "nd": 20,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 133,
+      "excess_pp": 4.7913,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "display_only",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "display_only",
+          "n": 70,
+          "excess_pp": 9.0423,
+          "q": 0.1562
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "display_only",
+          "n": 63,
+          "excess_pp": 0.068,
+          "q": 0.9923
+        }
+      ]
+    },
+    "os30": {
+      "label": "超卖单独（不得单独买入）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 635,
+      "excess_pp": 0.1302,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "confirm_only",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "confirm_only",
+          "n": 320,
+          "excess_pp": -0.5824,
+          "q": 0.8349
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "confirm_only",
+          "n": 315,
+          "excess_pp": 0.8542,
+          "q": 0.9923
+        }
+      ]
+    },
+    "ob70": {
+      "label": "超买（不得中期卖出）",
+      "nd": 10,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 783,
+      "excess_pp": 3.8431,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "no_mid_term_sell",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "no_mid_term_sell",
+          "n": 366,
+          "excess_pp": 7.3344,
+          "q": 0.0301
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "no_mid_term_sell",
+          "n": 417,
+          "excess_pp": 0.7788,
+          "q": 0.9923
+        }
+      ]
+    },
+    "mp_all_low": {
+      "label": "多周期全<30",
+      "nd": 10,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 170,
+      "excess_pp": 1.8154,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "context_only",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "context_only",
+          "n": 94,
+          "excess_pp": 2.1703,
+          "q": null
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "context_only",
+          "n": 76,
+          "excess_pp": 1.3764,
+          "q": null
+        }
+      ]
+    },
+    "div_top": {
+      "label": "顶背离",
+      "nd": 10,
+      "status": "fail",
+      "reason": "not_all_pools_pass",
+      "n": 177,
+      "excess_pp": 3.0553,
+      "q": null,
+      "h1_pp": null,
+      "h2_pp": null,
+      "mode": "risk_hint_only",
+      "criterion": "多池聚合；全部池通过才升级",
+      "n_pools": 2,
+      "pools": [
+        {
+          "snapshot": "baostock_core.json.gz",
+          "status": "fail",
+          "mode": "risk_hint_only",
+          "n": 84,
+          "excess_pp": 3.5288,
+          "q": null
+        },
+        {
+          "snapshot": "baostock_extended.json.gz",
+          "status": "fail",
+          "mode": "risk_hint_only",
+          "n": 93,
+          "excess_pp": 2.6276,
+          "q": null
+        }
+      ]
+    }
+  },
+  "scoring_gate": {
+    "status": "fail",
+    "recommendation": "keep_disabled",
+    "n_pools": 2,
+    "hold": 10,
+    "top": 5,
+    "pools": [
+      {
+        "snapshot": "baostock_core.json.gz",
+        "status": "pass",
+        "rounds": 72,
+        "score_corr": 0.987,
+        "off": {
+          "total_return": 14.9933,
+          "max_drawdown": -22.0226,
+          "win_rate": 51.3889
+        },
+        "on": {
+          "total_return": 22.4033,
+          "max_drawdown": -17.1501,
+          "win_rate": 52.7778
+        }
+      },
+      {
+        "snapshot": "baostock_extended.json.gz",
+        "status": "fail",
+        "rounds": 72,
+        "score_corr": 0.9834,
+        "off": {
+          "total_return": 20.2363,
+          "max_drawdown": -19.3268,
+          "win_rate": 45.8333
+        },
+        "on": {
+          "total_return": 8.457,
+          "max_drawdown": -16.288,
+          "win_rate": 47.2222
+        }
+      }
+    ],
+    "score_corr": null,
+    "off": null,
+    "on": null
+  },
+  "adaptive": {
+    "status": "not_evaluated",
+    "recommendation": "keep_disabled",
+    "reason": "adaptive 需要独立 OOS；当前事件层仍固定 30/70"
+  },
+  "applied": {
+    "scoring_enabled": false,
+    "adaptive_enabled": false
+  },
+  "recommendations": {
+    "scoring_enabled": "keep_disabled",
+    "trend_pullback": "display_only",
+    "bottom_divergence": "display_only",
+    "adaptive_enabled": "keep_disabled"
+  },
+  "pending_action": false,
+  "pool_results": {
+    "pool-1": {
+      "snapshot": "baostock_core.json.gz",
+      "sha256": "e63a9eb8ebba983597c43803274f7166637f0e884ac2949123b58c29519e868e",
+      "hypotheses": {
+        "div_bot": {
+          "status": "fail",
+          "mode": "display_only"
+        },
+        "trend_pullback": {
+          "status": "fail",
+          "mode": "display_only"
+        },
+        "os30": {
+          "status": "fail",
+          "mode": "confirm_only"
+        },
+        "ob70": {
+          "status": "fail",
+          "mode": "no_mid_term_sell"
+        },
+        "mp_all_low": {
+          "status": "fail",
+          "mode": "context_only"
+        },
+        "div_top": {
+          "status": "fail",
+          "mode": "risk_hint_only"
+        }
+      },
+      "scoring_gate": {
+        "status": "pass"
+      }
+    },
+    "pool-2": {
+      "snapshot": "baostock_extended.json.gz",
+      "sha256": "2687cdec4cf154f3d94077b7d66382f73e5eebdd53bef40cfc4253468d2fda96",
+      "hypotheses": {
+        "div_bot": {
+          "status": "fail",
+          "mode": "display_only"
+        },
+        "trend_pullback": {
+          "status": "fail",
+          "mode": "display_only"
+        },
+        "os30": {
+          "status": "fail",
+          "mode": "confirm_only"
+        },
+        "ob70": {
+          "status": "fail",
+          "mode": "no_mid_term_sell"
+        },
+        "mp_all_low": {
+          "status": "fail",
+          "mode": "context_only"
+        },
+        "div_top": {
+          "status": "fail",
+          "mode": "risk_hint_only"
+        }
+      },
+      "scoring_gate": {
+        "status": "fail"
+      }
+    }
+  },
+  "notes": [
+    "多池验证：2 个独立快照；全部 pass 才升级。",
+    "单池/多池都不会自动改 rsi.yaml；人工确认后 --update-record 并提交配置。",
+    "真实行情快照不随仓库分发；用 scripts/rsi_evidence.py pack 交付外部 evidence pack。"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "purpose": "合成 fixture 的预期决策（CI 契约）；不代表真实市场结论",
+  "fixture_sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
+  "n_stocks": 16,
+  "n_bars": 12800,
+  "n_bars_total": 13600,
+  "hypotheses": {
+    "div_bot": {
+      "status": "fail",
+      "mode": "display_only"
+    },
+    "trend_pullback": {
+      "status": "fail",
+      "mode": "display_only"
+    },
+    "os30": {
+      "status": "fail",
+      "mode": "confirm_only"
+    },
+    "ob70": {
+      "status": "fail",
+      "mode": "no_mid_term_sell"
+    },
+    "mp_all_low": {
+      "status": "fail",
+      "mode": "context_only"
+    },
+    "div_top": {
+      "status": "fail",
+      "mode": "risk_hint_only"
+    }
+  },
+  "scoring_status": "fail",
+  "scoring_recommendation": "keep_disabled"
+}

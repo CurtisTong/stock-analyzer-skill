@@ -3,12 +3,12 @@
 > 🟢 **一句话**：docs/ 目录下分两层 —— **核心指南**（活跃维护）+ **archive/**（历史归档），按"你是谁 / 你想干啥"两条线分类。
 > 🟡 **只想看一份**？
 > 🆕 新用户 → [quick-start.md](quick-start.md) · 📈 投资者 → [product-architecture.md](product-architecture.md) · 🛠️ 开发者 → [developer-guide.md](developer-guide.md) · 🤝 贡献者 → [CONTRIBUTING.md](../CONTRIBUTING.md)
-> ⚫ **文档数（2026-11-30 实测）**：docs/ 共 **87 份** Markdown —— 活跃 **51 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
+> ⚫ **文档数（2026-11-30 实测）**：docs/ 共 **88 份** Markdown —— 活跃 **52 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
 > 适用文档：stock-analyzer-skill v1.33.1
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
-> 上次核对：2026-11-30（新增 2026-11-30 深度审查/多角色功能审查两份活跃报告；计数按 git 实测重算；本索引 **136 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
+> 上次核对：2026-12-02（新增 RSI 自我迭代闭环文档；计数按实测重算；本索引 **137 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
 
 ---
 
@@ -56,6 +56,7 @@
 | 入门 | [developer-guide.md](developer-guide.md) | 项目结构 + BaseFetcher / CircuitBreaker |
 | 入门 | [api-reference.md](api-reference.md) | fetcher 接口 + 数据类型 + 返回格式 |
 | 入门 | [product-architecture.md](product-architecture.md) | 三层架构 + 数据源矩阵 + 行业阈值 |
+| 进阶 | [design/rsi-evidence-loop.md](design/rsi-evidence-loop.md) | RSI 自我迭代闭环：证据快照/打包/决策记录与配置对账 |
 | 进阶 | [archive/reviews/](archive/reviews/) | 历史架构审查（2026-07 系列，含 90+ 技术债修复） |
 
 ### 🤝 贡献者（要发 PR）

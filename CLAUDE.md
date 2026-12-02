@@ -57,6 +57,9 @@ python3 scripts/snapshots.py list          # 分析快照管理（缓存历史�
 python3 scripts/multi_stock_backtest.py    # 多股票批量回测（遍历股票池对比策略）
 python3 scripts/multi_stock_backtest.py --update-validation    # 跑完自动写 data/strategy_oos_validation.json，升级 STRATEGY_VALIDATION 默认 in_sample → oos_verified
 python3 scripts/strategy_performance.py    # 策略表现跟踪（记录/查询历史信号）
+python3 scripts/rsi_iteration.py --fixture    # RSI 自我迭代闭环自检（合成证据）
+python3 scripts/rsi_iteration.py --bars-json <snapshot> --update-record docs/design/rsi-decision.json
+python3 scripts/rsi_evidence.py pack --snapshot <snapshot> --out-dir reports/evidence
 ```
 
 ## 三层架构
@@ -91,7 +94,7 @@ scripts/
   - FinanceRecord 数值字段 `Optional[float]=None`（2026-07-21），区分"未披露"与"真为 0"
   - FinanceMeta 携带元信息：source/fallback_source/periods/is_degraded/cache_hit
 - **策略注册表** (`scripts/strategies/registry.py`): 6 种内置策略（balanced/quality_value/growth_momentum/defensive/turning_point/ma_volume_momentum）
-- **RSI 全链路** (`scripts/technical/rsi.py` + `scripts/config/rsi.yaml`): 唯一计算实现（`backtest._calc_rsi` 为薄封装）+ 唯一阈值源（`get_rsi_config()`），状态（`rsi_features`）与事件（`rsi_events`，边沿触发 + cooldown）分离；背离检测唯一入口 `detect_divergence()`（研究脚本也必须调用，禁止本地副本）。设计/证据分级/验收口径见 [docs/design/rsi-scheme-design.md](docs/design/rsi-scheme-design.md)；`scripts/rsi_alert.py` 是 P3 提醒的生产入口。
+- **RSI 全链路** (`scripts/technical/rsi.py` + `scripts/config/rsi.yaml`): 唯一计算实现（`backtest._calc_rsi` 为薄封装）+ 唯一阈值源（`get_rsi_config()`），状态（`rsi_features`）与事件（`rsi_events`，边沿触发 + cooldown）分离；背离检测唯一入口 `detect_divergence()`（研究脚本也必须调用，禁止本地副本）。设计/证据分级/验收口径见 [docs/design/rsi-scheme-design.md](docs/design/rsi-scheme-design.md)；`scripts/rsi_alert.py` 是 P3 提醒的生产入口。自我迭代闭环见 [docs/design/rsi-evidence-loop.md](docs/design/rsi-evidence-loop.md)：`scripts/rsi_iteration.py` 一条命令重跑事件研究+评分门槛、写 `docs/design/rsi-decision.json`，`--check` 对账 record↔`rsi.yaml`；`scripts/rsi_evidence.py` 负责快照 sha256/清单/pack；canonical 双池 OOS 快照为 `tests/fixtures/rsi/baostock_core.json.gz` 与 `baostock_extended.json.gz`（Baostock BSD-3，31 股/池，已入 git）。
 - **OOS 验证状态机** (`scripts/strategies/oos_validation.py` + `registry.py:STRATEGY_VALIDATION`): 双层架构——registry 默认值（git tracked，立场默认怀疑 in_sample）+ `data/strategy_oos_validation.json` 运行时覆盖。`get_validation(name)` 合并两层；升级阈值 n_stocks ≥ 30 + win_rate ≥ 50 + total_return > 0 → oos_verified。多池联合判定为默认路径（v1.23.1 起）：`--update-validation` 单池只记录该池，**≥2 个池且全部达标**才升级（`evaluate_multi_pool` 强制，单池一律 in_sample）。`scripts/screener.py:_emit_json_with_validation` 与 `scripts/backtest/cli.py:_attach_validation` 透传 `_validation_status / _validation_note / win_rate_pct / n_stocks` 到 JSON 输出。27 项单元测试覆盖于 `tests/unit/test_oos_validation.py`。详见 [docs/strategy-validation.md](docs/strategy-validation.md)。
 - **模式策略** (`scripts/strategies/patterns/`): MA10/MA21 金叉 + 放量 2.5x 组合策略（⚠️ 71.4% 胜率、+6.39% 平均收益为**样本内拟合**，5 只股票平均 59.7%，未经外样本验证）+ 三阴一阳战法
 - **专家系统** (`experts/`): 16 份投资专家人设（8 legacy active=False + 8 active=True；含合并型 `value_anchor` / `topic_leader` / `emotion_tech` / `value_institution`，补盲区 `sector_specialist` / `risk_manager`，v2.2.0 新增 `momentum_trader`）；人设配置在 `experts/yaml/*.yaml`，由 `registry.py` 注册；`decide.md` 决策整合规则 + `vote_engine.py` 投票整合

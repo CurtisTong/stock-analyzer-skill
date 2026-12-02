@@ -69,6 +69,8 @@ data/*.json.lock
 
 # portfolio 文件锁改 flock 后锁文件保留不删除，属运行时产物，不入版本控制
 scripts/data/*.lock
+# RSI 提醒水位线（本地运行时状态，含上次推送位置）
+scripts/data/rsi_alert_state.json
 .cache/*.lock
 
 # pytest 覆盖率报告（.coverage* 为 coverage.py 数据文件；*.xml 为 CI 上传的基线制品）

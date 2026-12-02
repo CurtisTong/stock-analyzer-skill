@@ -54,6 +54,20 @@
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 ## [Unreleased] - 2026-11-29（RSI P0–P3：口径收敛 + 事件/背离/监控闭环）
 
+### Added（2026-12-02 RSI 自我迭代闭环：可复现 + 可交付）
+
+- **证据快照工具**：新增 `scripts/rsi_evidence.py`（加载 `.json/.json.gz` / sha256 / manifest / 确定性 pack / verify）。真实行情受数据源协议限制不随仓库分发（腾讯明确禁止打包分发），通过 `pack` 产出外部 evidence pack；缺快照统一抛 `EvidenceError`，不再 traceback。
+- **一条命令的迭代驱动**：新增 `scripts/rsi_iteration.py`——重跑事件研究 + 评分门槛 → 写 `docs/design/rsi-decision.json`，`--check` 对账 record ↔ `rsi.yaml`。`--require-oos` 默认开启，单池过线只给 `hold_for_oos` / `entry_filter_candidate`，不会自动改默认。
+- **研报叙述真值化**：`rsi_event_study._key_findings(result, acceptance)` 由验收状态生成，删除写死的 `q<0.1`、`n=75`、`三档均为正`；H1/H2 缺失显示「样本不足」，切分异常告警；复现命令区分 online/offline，`--dump-bars` 写 `.sha256` sidecar，新增 `--sha256` 校验。
+- **研究脚本缺快照友好失败**：`rsi_event_study` / `rsi_score_backtest` / `rsi_p2_validation` / `rsi_gate_ablation` 缺快照时统一 `[error]` + rc=2，默认路径不再指向已丢失的 `reports/` 快照。
+- **CI 合成证据**：新增 `tests/fixtures/rsi/synthetic_bars.json.gz`（17 标的 × 800 根，固定种子）+ `synthetic_record.json` / `synthetic_decision.json`；新增 `tests/unit/test_rsi_evidence.py`、`tests/unit/test_rsi_iteration.py`、`tests/contracts/test_rsi_decision_contract.py`。
+- **文档**：新增 `docs/design/rsi-evidence-loop.md`（三条证据通道、命令、记录字段、当前决策）；设计文档 §13.7 记录闭环，§8.5 历史数字与 2026-12-02 记录分栏说明，不再引用已丢失的快照。
+- **提醒去重**：`rsi_alert.py --send` 增加水位线（`scripts/data/rsi_alert_state.json`，gitignore），默认只发新事件；`--all` 显式重发、`--reset-state` 清空；dry-run 加 `--only-new`。新增 3 项回归测试。
+- **多池 OOS 能力**：`rsi_iteration.py` 支持重复 `--bars-json`，只在全部池 pass 时才给 `enable_candidate`；`scripts/dev/fetch_rsi_baostock.py` 生成 BSD-3 双池快照（31 股/池，已入 git）。
+- **联网口径门禁**：`rsi_event_study` 联网模式默认跳过 `adjust != qfq` 的标的；`--allow-unknown-adjust` 仅作排查，不得作为证据。新增 `TestOnlineQualityGate`。
+- **当前记录**：`docs/design/rsi-decision.json`——Baostock 双池 799 根 OOS，`scoring.enabled=false` 记为 `keep_disabled`（core pass / extended fail）；趋势回调 `display_only`（两池均未达 +10pp）；底背离 `display_only`；adaptive 保持关闭。快照 `tests/fixtures/rsi/baostock_core.json.gz`（`e63a9eb8…`）与 `baostock_extended.json.gz`（`2687cdec…`）已入 git，clean clone 可 `--strict` 复核。
+
+
 ### Fixed（2026-12-02 第九轮审查整改：OOS 稳定性 / 契约测试环境容错 / 契约决策备忘）
 > 依据：`docs/code-review-2026-11-30.md` §20.5 遗留清单（第九轮）。全量 `pytest tests/` → **4378 passed / 21 skipped**；12 项门禁 + 三层 mypy + black/ruff 全绿。
 **OOS 数值稳定性（1 项）**

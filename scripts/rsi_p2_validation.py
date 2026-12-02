@@ -39,6 +39,7 @@ from rsi_event_study import (  # noqa: E402
     wilder_series,
     win_rate,
 )
+from rsi_evidence import EvidenceError  # noqa: E402
 from technical.macd import macd_full  # noqa: E402
 from technical.rsi import rsi_adaptive_thresholds  # noqa: E402
 
@@ -398,15 +399,22 @@ def render_report(meta, overlap, vol, adaptive, score):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="RSI P2 剩余验证")
-    ap.add_argument("--bars-json", default="reports/rsi-empirical-2026-11-29-scripts/bars.json")
+    ap.add_argument("--bars-json", default="", help="证据快照路径（必填，支持 .json.gz）")
     ap.add_argument("--out-md", default=None)
     ap.add_argument("--out-json", default=None)
     ap.add_argument("--no-score", action="store_true")
     args = ap.parse_args(argv)
+    if not args.bars_json:
+        print("[error] 必须提供 --bars-json；CI 自检请用 rsi_iteration.py --fixture", file=sys.stderr)
+        return 2
     path = Path(args.bars_json)
     if not path.is_absolute():
         path = (PROJECT_ROOT / path) if not path.exists() else path
-    bars = load_bars_offline(path)
+    try:
+        bars = load_bars_offline(path)
+    except EvidenceError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
     index_rows = bars[INDEX_CODE]["rows"]
     env_by_date, _env_meta = replay_environment(index_rows)
     study = build_study(bars, env_by_date)

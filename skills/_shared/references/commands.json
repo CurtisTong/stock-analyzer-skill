@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-01T08:50:24Z",
+    "generated_at": "2026-12-02T08:10:20Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 48,
+    "count": 50,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2520,6 +2520,10 @@
         "--board",
         "--st",
         "--send",
+        "--state",
+        "--only-new",
+        "--all",
+        "--reset-state",
         "--include-warmup"
       ],
       "params": [
@@ -2570,7 +2574,38 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "经 NotificationManager 推送"
+          "help": "经 NotificationManager 推送（默认只发新事件）"
+        },
+        {
+          "flags": [
+            "--state"
+          ],
+          "required": false,
+          "help": "推送水位线文件（默认 scripts/data/rsi_alert_state.json）"
+        },
+        {
+          "flags": [
+            "--only-new"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "dry-run 也只显示水位线之后的新事件"
+        },
+        {
+          "flags": [
+            "--all"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "忽略水位线，重发全部历史事件（默认关闭）"
+        },
+        {
+          "flags": [
+            "--reset-state"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "清除给定代码的水位线后退出"
         },
         {
           "flags": [
@@ -2589,7 +2624,11 @@
       "cli": true,
       "flags": [
         "--bars-json",
+        "--sha256",
         "--datalen",
+        "--pool",
+        "--pool-file",
+        "--allow-unknown-adjust",
         "--hold",
         "--warmup",
         "--split-day",
@@ -2604,7 +2643,15 @@
           ],
           "required": false,
           "default": "",
-          "help": "离线快照路径（34 标的 × dict rows）；省略则联网取数"
+          "help": "离线快照路径（34 标的 × dict rows，支持 .json.gz）；省略则联网取数"
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": "",
+          "help": "离线快照期望 sha256（不匹配则拒绝运行）"
         },
         {
           "flags": [
@@ -2614,6 +2661,30 @@
           "default": 800,
           "type": "int",
           "help": "联网模式每只标的日线根数"
+        },
+        {
+          "flags": [
+            "--pool"
+          ],
+          "required": false,
+          "default": "core",
+          "help": "联网模式股票池：core / extended（见 scripts/config/rsi_pools.json）"
+        },
+        {
+          "flags": [
+            "--pool-file"
+          ],
+          "required": false,
+          "default": "",
+          "help": "自定义股票池 JSON（覆盖 --pool）"
+        },
+        {
+          "flags": [
+            "--allow-unknown-adjust"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "允许复权口径未知的标的（仅查看；不得作为证据/决策依据）"
         },
         {
           "flags": [
@@ -2665,6 +2736,72 @@
       ]
     },
     {
+      "name": "rsi_evidence",
+      "path": "scripts/rsi_evidence.py",
+      "description": "RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验",
+      "cli": true,
+      "flags": [
+        "--snapshot",
+        "--manifest",
+        "--sha256",
+        "--source",
+        "--out",
+        "--out-dir",
+        "--report"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--snapshot"
+          ],
+          "required": true
+        },
+        {
+          "flags": [
+            "--manifest"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--source"
+          ],
+          "required": false,
+          "default": "external-snapshot"
+        },
+        {
+          "flags": [
+            "--out"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--out-dir"
+          ],
+          "required": false,
+          "default": "evidence"
+        },
+        {
+          "flags": [
+            "--report"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append"
+        }
+      ]
+    },
+    {
       "name": "rsi_gate_ablation",
       "path": "scripts/rsi_gate_ablation.py",
       "description": "RSI 评分门槛分项消融（T+1 评分驱动回测）",
@@ -2682,7 +2819,8 @@
             "--bars-json"
           ],
           "required": false,
-          "default": "reports/rsi-bars-2026-11-30.json"
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
         },
         {
           "flags": [
@@ -2715,6 +2853,163 @@
       ]
     },
     {
+      "name": "rsi_iteration",
+      "path": "scripts/rsi_iteration.py",
+      "description": "RSI 自我迭代驱动：一条命令重跑证据 → 产出决策 → 校验配置/记录是否漂移",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--fixture",
+        "--sha256",
+        "--record",
+        "--update-record",
+        "--check",
+        "--strict",
+        "--require-oos",
+        "--hold",
+        "--warmup",
+        "--split-day",
+        "--score-hold",
+        "--score-top",
+        "--skip-score",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append",
+          "help": "离线证据快照路径（可重复；≥2 个为多池 OOS）"
+        },
+        {
+          "flags": [
+            "--fixture"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用 tests/fixtures/rsi 的合成 fixture（CI 自检）"
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": "",
+          "help": "期望快照 sha256（不匹配则拒绝运行）"
+        },
+        {
+          "flags": [
+            "--record"
+          ],
+          "required": false,
+          "help": "决策记录 JSON 路径"
+        },
+        {
+          "flags": [
+            "--update-record"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "把本次决策写入 --record"
+        },
+        {
+          "flags": [
+            "--check"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "只校验记录/配置；带快照则复核证据"
+        },
+        {
+          "flags": [
+            "--strict"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "--check 时必须提供快照并重跑"
+        },
+        {
+          "flags": [
+            "--require-oos"
+          ],
+          "required": false,
+          "default": true,
+          "help": "单池过线只给 hold_for_oos"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": "1,3,5,10,20",
+          "help": "事件研究持有期"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "default": 70,
+          "type": "int",
+          "help": "预热根数"
+        },
+        {
+          "flags": [
+            "--split-day"
+          ],
+          "required": false,
+          "default": "2025-08-01",
+          "help": "H1/H2 切分日"
+        },
+        {
+          "flags": [
+            "--score-hold"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int",
+          "help": "评分门槛再平衡天数"
+        },
+        {
+          "flags": [
+            "--score-top"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int",
+          "help": "评分门槛 top N"
+        },
+        {
+          "flags": [
+            "--skip-score"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "跳过评分门槛回测（更快，但决策不完整）"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false,
+          "default": "",
+          "help": "运行报告输出路径"
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "运行 JSON 输出路径（默认同名前缀）"
+        }
+      ]
+    },
+    {
       "name": "rsi_p2_validation",
       "path": "scripts/rsi_p2_validation.py",
       "description": "RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性",
@@ -2731,7 +3026,8 @@
             "--bars-json"
           ],
           "required": false,
-          "default": "reports/rsi-empirical-2026-11-29-scripts/bars.json"
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
         },
         {
           "flags": [
@@ -2772,7 +3068,8 @@
             "--bars-json"
           ],
           "required": false,
-          "default": "reports/rsi-empirical-2026-11-29-scripts/bars.json"
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
         },
         {
           "flags": [

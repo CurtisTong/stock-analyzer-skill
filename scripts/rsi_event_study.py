@@ -11,9 +11,9 @@
   (1+r_t1) = (1+r_close) / (1+gap)  →  r_t1 ≈ r_close - gap
 因此「T+1 相对 t 收盘的乐观偏差」可以直接用信号日的隔夜缺口解释。
 
-复现（离线快照；reports/ 已 gitignore）：
+复现（离线快照；reports/ 已 gitignore；推荐用 rsi_iteration.py 一条命令）：
   PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py \
-    --bars-json reports/rsi-empirical-2026-11-29-scripts/bars.json
+    --bars-json <snapshot.json[.gz]> --sha256 <sha256>
 
 联网取数（默认；34 只标的 × datalen 根前复权日线）：
   PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --datalen 800
@@ -452,9 +452,15 @@ def _norm_rows(rows):
 
 
 def load_bars_offline(path: Path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """加载离线快照（支持 .json / .json.gz）；缺文件时抛 EvidenceError 而不是 traceback。"""
+    from rsi_evidence import load_snapshot
+
+    data = load_snapshot(path)
     bars = {}
     for code, meta in data.items():
+        if not isinstance(meta, dict):
+            IMPORT_WARNINGS.append(f"{code} 不是对象，跳过")
+            continue
         rows = _norm_rows(meta.get("rows") or [])
         if len(rows) < WARMUP + 25:
             IMPORT_WARNINGS.append(f"{code} 清洗后仅 {len(rows)} 根，跳过")
@@ -463,16 +469,66 @@ def load_bars_offline(path: Path):
     return bars
 
 
-def load_bars_online(datalen: int):
+POOL_FILE = PROJECT_ROOT / "scripts" / "config" / "rsi_pools.json"
+
+
+def load_pool(name: str = "core", pool_file: str | Path | None = None) -> list[tuple[str, str, str]]:
+    """加载命名的股票池；core 保持原 POOL 的名称/行业，扩展池从 rsi_pools.json 读取。"""
+    if not pool_file and name == "core":
+        return list(POOL)
+    path = Path(pool_file) if pool_file else POOL_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"无法读取股票池文件：{path}（{exc}）") from exc
+    entry = (data.get("pools") or {}).get(name) if isinstance(data, dict) else None
+    if entry is None and isinstance(data, dict) and "stocks" in data:
+        entry = data
+    if not isinstance(entry, dict) or not isinstance(entry.get("stocks"), list):
+        raise ValueError(f"股票池 {name!r} 不存在或 stocks 不是列表：{path}")
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for item in entry["stocks"]:
+        if isinstance(item, str):
+            code, label, ind = item, item, entry.get("description") or f"pool:{name}"
+        elif isinstance(item, (list, tuple)) and len(item) >= 1:
+            code = str(item[0])
+            label = str(item[1]) if len(item) > 1 else code
+            ind = str(item[2]) if len(item) > 2 else (entry.get("description") or f"pool:{name}")
+        else:
+            continue
+        if code in seen:
+            continue
+        seen.add(code)
+        out.append((code, label, ind))
+    if INDEX_CODE not in seen:
+        out.append(("sh000001", "上证指数", "INDEX"))
+    return out
+
+
+def load_bars_online(
+    datalen: int,
+    pool: list[tuple[str, str, str]] | None = None,
+    *,
+    allow_unknown_adjust: bool = False,
+):
     from data import get_kline  # 延迟导入，避免离线模式依赖数据层
 
     bars = {}
-    for code, name, ind in POOL:
+    for code, name, ind in pool or POOL:
         try:
             records = get_kline(code, scale=240, datalen=datalen, adjust="qfq")
         except Exception as exc:
             logger.warning("取数失败 code=%s: %r", code, exc, exc_info=True)
             print(f"[warn] {code} 取数失败：{exc!r}", file=sys.stderr)
+            continue
+        actual_adjust = str(getattr(records[0], "adjust", "") or "").lower() if records else ""
+        if actual_adjust != "qfq" and not allow_unknown_adjust:
+            print(
+                f"[warn] {code} 复权口径={actual_adjust or 'unknown'}，跳过（证据要求 qfq；"
+                "仅查看可用 --allow-unknown-adjust，但不得作为决策证据）",
+                file=sys.stderr,
+            )
             continue
         rows = _norm_rows([r.to_dict() if hasattr(r, "to_dict") else r for r in records or []])
         if len(rows) < WARMUP + 25:
@@ -896,23 +952,41 @@ def analyze(study, hold, split_day):
 
 
 def judge_acceptance(result):
-    """§8.5 验收自动判定（T+1 口径 + t 收盘对照；polarity 区分「越显著越好」与「维持保守」）。"""
+    """§8.5 验收自动判定（T+1 口径 + t 收盘对照；polarity 区分「越显著越好」与「维持保守」）。
 
-    def row(key, nd, rule):
+    每行额外给出 ``status``（pass/fail/insufficient/no_data）与 ``reason``，
+    供报告与迭代驱动消费，避免把「n 不足」写成「通过/不通过」的二值结论。
+    """
+
+    def row(key, nd, rule, min_n=0):
         sig = result["signals"][key]
         cell = sig["by_hold"][str(nd)]
         t1, close = cell["t1"], cell["close"]
+        h1, h2 = cell.get("t1_H1"), cell.get("t1_H2")
+        pass_t1 = bool(t1) and rule(t1, h1, h2)
+        if not t1:
+            status, reason = "no_data", "no_events"
+        elif t1["n"] < min_n:
+            status, reason = "insufficient", "n_below_min"
+        elif h1 is None or h2 is None:
+            status, reason = "insufficient", "missing_half"
+        elif pass_t1:
+            status, reason = "pass", "meets_threshold"
+        else:
+            status, reason = "fail", "below_threshold"
         return {
             "key": key,
             "label": SHORT[key],
             "nd": nd,
             "t1": t1,
             "close": close,
-            "h1": cell.get("t1_H1"),
-            "h2": cell.get("t1_H2"),
+            "h1": h1,
+            "h2": h2,
             "close_h1": cell.get("close_H1"),
             "close_h2": cell.get("close_H2"),
-            "pass_t1": bool(t1) and rule(t1, cell.get("t1_H1"), cell.get("t1_H2")),
+            "status": status,
+            "reason": reason,
+            "pass_t1": pass_t1,
             "pass_close": bool(close) and rule(close, cell.get("close_H1"), cell.get("close_H2")),
         }
 
@@ -930,17 +1004,22 @@ def judge_acceptance(result):
         return s["excess"] >= 10 and h1 is not None and h2 is not None and h1["excess"] > 0 and h2["excess"] > 0
 
     rows = [
-        ("底背离（辅助加分）", row("div_bot", 10, div_rule), "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向", "positive"),
+        (
+            "底背离（辅助加分）",
+            row("div_bot", 10, div_rule, min_n=60),
+            "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向",
+            "positive",
+        ),
         ("趋势回调（入场过滤）", row("trend_pullback", 20, trend_rule), "20 日 ≥ 基准 +10pp；H1/H2 同向", "positive"),
         (
             "超卖单独（不得单独买入）",
-            row("os30", 10, div_rule),
+            row("os30", 10, div_rule, min_n=60),
             "10 日显著优于基准才需改口径 → 否则维持「需确认」",
             "conservative",
         ),
         (
             "超买（不得中期卖出）",
-            row("ob70", 10, div_rule),
+            row("ob70", 10, div_rule, min_n=60),
             "10 日显著优于基准才需改口径 → 否则维持「不追高」",
             "conservative",
         ),
@@ -970,114 +1049,129 @@ def _s_cell(s, kind):
     return "—"
 
 
-def _key_findings(result):
-    """自动生成「关键结论」条目（数值全部来自本次运行，避免手抄漂移）。"""
+def _key_findings(result, acceptance):
+    """按验收结果生成「关键结论」；所有判断都由 status / 实际数值驱动。
+
+    2026-12-02 修复：旧实现把「仍成立 / q<0.1 / n=75 / 三档均为正」写死在 f-string 里，
+    即使验收表已经 ❌，开头仍会给出相反结论。本函数禁止出现固定结论词，必须走
+    ``acceptance`` 的 status（pass/fail/insufficient/no_data）。
+    """
     sig = result["signals"]
+    rows = {(r["key"], r["nd"]): r for r in acceptance}
+    q_map = {(r["key"], r["nd"]): r.get("q") for r in result["primary"]}
+
+    status_text = {"pass": "通过", "fail": "未通过", "insufficient": "样本不足", "no_data": "无事件"}
+
+    def row(key, nd):
+        return rows.get((key, nd)) or {}
 
     def cell(key, nd, tag="t1"):
         return sig[key]["by_hold"][str(nd)].get(tag) or {}
 
-    def half(key, nd, which, tag="t1"):
-        return sig[key]["by_hold"][str(nd)].get(f"{tag}_{which}") or {}
-
-    def hx(key, nd, which, tag="t1"):
-        """半段超额（缺失样本返回 nan，保证小样本/短窗口下报告仍可生成）。"""
-        return half(key, nd, which, tag).get("excess", float("nan"))
+    def half_ex(key, nd, which, tag="t1"):
+        half = sig[key]["by_hold"][str(nd)].get(f"{tag}_{which}") or {}
+        return _fmt(half.get("excess"), "+.1f")
 
     def q_of(key, nd):
-        for r in result["primary"]:
-            if r["key"] == key and r["nd"] == nd:
-                return r.get("q")
-        return None
+        return _fmt(q_map.get((key, nd)), ".3f")
 
-    out = []
+    def status_of(key, nd):
+        return status_text.get(row(key, nd).get("status", "no_data"), "无事件")
+
+    out: list[str] = []
+
+    drow = row("div_bot", 10)
     d, dc = cell("div_bot", 10), cell("div_bot", 10, "close")
     if d:
         out.append(
-            f"**底背离 T+1 后仍成立**：10 日成功率 {d['win']:.1%} vs 基准 {d['base']:.1%}"
-            f"（**{d['excess']:+.1f}pp**，n={d['n']}）；H1/H2 超额 "
-            f"{hx('div_bot', 10, 'H1'):+.1f}/{hx('div_bot', 10, 'H2'):+.1f}pp，"
-            f"BH q={q_of('div_bot',10):.3f}<0.1。t 收盘上界 {dc['win']:.1%}（{dc['excess']:+.1f}pp），"
-            f"T+1 衰减 {dc['excess']-d['excess']:.1f}pp（≈隔夜缺口 {sig['div_bot']['gap']['mean']:+.2f}%）。"
-            f"注意 H1 仅 {hx('div_bot', 10, 'H1'):+.1f}pp（贴近 +10pp 下沿）、n=75 刚过 60 → "
-            "**过线但偏弱，建议保留为「候选辅助加分」而非主买点**。"
+            f"- **底背离（辅助加分）— {status_of('div_bot', 10)}**：10 日成功率 {d['win']:.1%} vs 基准 {d['base']:.1%}"
+            f"（{d['excess']:+.1f}pp，n={d['n']}）；H1/H2 超额 {half_ex('div_bot', 10, 'H1')}/{half_ex('div_bot', 10, 'H2')}pp，"
+            f"BH q={q_of('div_bot', 10)}；t 收盘上界 {dc.get('win', float('nan')):.1%}（{_fmt(dc.get('excess'), '+.1f')}pp）。"
+            + (
+                "结论：过线，但仍只作辅助加分/展示，不升级为主买点。"
+                if drow.get("status") == "pass"
+                else "结论：仅展示/风险提示，不升级为主买点。"
+            )
         )
     d20 = cell("div_bot", 20)
     if d20:
         out.append(
-            f"**底背离 20 日不显著**：T+1 超额 {d20['excess']:+.1f}pp（n={d20['n']}，q={q_of('div_bot',20):.3f}），"
-            f"H1/H2 {hx('div_bot', 20, 'H1'):+.1f}/{hx('div_bot', 20, 'H2'):+.1f}pp —— "
-            "底背离只按 10 日持有期作辅助加分，不延伸到 20 日。"
+            f"- **底背离 20 日（参考）**：超额 {d20['excess']:+.1f}pp（n={d20['n']}，q={q_of('div_bot', 20)}），"
+            f"H1/H2 {half_ex('div_bot', 20, 'H1')}/{half_ex('div_bot', 20, 'H2')}pp。"
         )
+
+    t20row = row("trend_pullback", 20)
     t20, t20c = cell("trend_pullback", 20), cell("trend_pullback", 20, "close")
     if t20:
-        strict = sig["trend_pullback"]["cond_up520"][str(20)] or {}
+        strict = sig["trend_pullback"].get("cond_up520", {}).get(str(20)) or {}
         out.append(
-            f"**趋势回调 T+1 后几乎零衰减、仍成立**：20 日成功率 {t20['win']:.1%} vs 基准 {t20['base']:.1%}"
-            f"（**{t20['excess']:+.1f}pp**，n={t20['n']}），H1/H2 超额 "
-            f"{hx('trend_pullback', 20, 'H1'):+.1f}/{hx('trend_pullback', 20, 'H2'):+.1f}pp，"
-            f"BH q={q_of('trend_pullback',20):.3f}<0.1；t 收盘上界 {t20c['excess']:+.1f}pp，"
-            f"隔夜缺口 {sig['trend_pullback']['gap']['mean']:+.2f}% ≈ 0 → **t 收盘口径对趋势回调几乎无乐观偏差**。"
-            f"对 MA5>MA20 条件基准的严格超额 {strict.get('excess', float('nan')):+.1f}pp（E1 的 +17.9pp 即此口径）。"
+            f"- **趋势回调（入场过滤）— {status_of('trend_pullback', 20)}**：20 日成功率 {t20['win']:.1%} vs 基准 {t20['base']:.1%}"
+            f"（{t20['excess']:+.1f}pp，n={t20['n']}），H1/H2 {half_ex('trend_pullback', 20, 'H1')}/{half_ex('trend_pullback', 20, 'H2')}pp，"
+            f"BH q={q_of('trend_pullback', 20)}；t 收盘上界 {_fmt(t20c.get('excess'), '+.1f')}pp，"
+            f"严格基准（MA5>MA20）超额 {_fmt(strict.get('excess'), '+.1f')}pp。"
+            + (
+                "结论：过线；但单池不得升级为入场过滤，需 §8.4 的 ≥2 池 OOS。"
+                if t20row.get("status") == "pass"
+                else "结论：仅展示，不作为入场过滤。"
+            )
         )
     tp10 = cell("trend_pullback", 10)
     if tp10:
-        out.append(
-            f"**趋势回调 10 日**：T+1 超额 {tp10['excess']:+.1f}pp（t 收盘 {cell('trend_pullback',10,'close')['excess']:+.1f}pp），"
-            "低于 20 日；作为「入场过滤」而非独立买入信号时 20 日口径更稳。"
-        )
+        out.append(f"- **趋势回调 10 日**：T+1 超额 {tp10['excess']:+.1f}pp（n={tp10['n']}）。")
+
     os10 = cell("os30", 10)
     if os10:
         out.append(
-            f"**超卖单独 T+1 仍不成立**：RSI<30 10 日超额 {os10['excess']:+.1f}pp（n={os10['n']}），"
-            f"H1/H2 {hx('os30', 10, 'H1'):+.1f}/{hx('os30', 10, 'H2'):+.1f}pp；"
-            f"N=1 的 T+1 超额 {cell('os30',1)['excess']:+.1f}pp（次日开盘追短线为负）→ 维持「需确认、不得单独买入」。"
+            f"- **超卖单独 — {status_of('os30', 10)}**：RSI<30 10 日超额 {os10['excess']:+.1f}pp（n={os10['n']}），"
+            f"N=1 的 T+1 超额 {_fmt(cell('os30', 1).get('excess'), '+.1f')}pp → "
+            + (
+                "证据支持复核口径，但仍需人工确认。"
+                if row("os30", 10).get("status") == "pass"
+                else "维持「需确认、不得单独买入」。"
+            )
         )
-    mp10, mp10c = cell("mp_all_low", 10), cell("mp_all_low", 10, "close")
+
+    mp10 = cell("mp_all_low", 10)
     if mp10:
         out.append(
-            f"**多周期全<30 在 T+1 后**：10 日超额 {mp10['excess']:+.1f}pp（t 收盘 {mp10c['excess']:+.1f}pp），"
-            f"H1/H2 {hx('mp_all_low', 10, 'H1'):+.1f}/{hx('mp_all_low', 10, 'H2'):+.1f}pp —— "
-            "双段分裂、n 小，**不能作为买入信号**。"
+            f"- **多周期全<30 — {status_of('mp_all_low', 10)}**：10 日超额 {mp10['excess']:+.1f}pp（n={mp10['n']}），"
+            "仅展示，不作买入信号。"
         )
-    ob10, ob10c = cell("ob70", 10), cell("ob70", 10, "close")
+    ob10 = cell("ob70", 10)
     if ob10:
         out.append(
-            f"**超买 RSI>70 在 T+1 口径下「下跌占比」超额放大到 {ob10['excess']:+.1f}pp**（t 收盘 {ob10c['excess']:+.1f}pp，"
-            f"H1/H2 {hx('ob70', 10, 'H1'):+.1f}/{hx('ob70', 10, 'H2'):+.1f}pp，"
-            f"均值 {ob10['mean']:+.2f}%），主因是超买后高开（隔夜缺口 {sig['ob70']['gap']['mean']:+.2f}%）被 t+1 开盘入场吃掉；"
-            "**仍不能作卖出信号**，只强化「不追高」。"
+            f"- **超买 RSI>70 — {status_of('ob70', 10)}**：10 日「下跌占比」超额 {ob10['excess']:+.1f}pp（n={ob10['n']}，"
+            f"均值 {ob10['mean']:+.2f}%）→ 仍不作中期卖出，只作「不追高」。"
         )
     dt10 = cell("div_top", 10)
     if dt10:
         out.append(
-            f"**顶背离无规避价值**：T+1 10 日超额 {dt10['excess']:+.1f}pp（t 收盘 {cell('div_top',10,'close')['excess']:+.1f}pp），"
-            "H1/H2 反向，与 E1 一致 → 仅展示/风险提示，不作卖出触发。"
+            f"- **顶背离 — {status_of('div_top', 10)}**：10 日超额 {dt10['excess']:+.1f}pp（n={dt10['n']}）→ 仅展示/风险提示，不作卖出触发。"
         )
+
     gaps = "、".join(
         f"{SHORT[k]} {_fmt(sig[k]['gap']['mean'], '+.2f')}%"
         for k in ("div_bot", "trend_pullback", "os30", "ob70", "ob80", "mp_all_high")
     )
-    out.append(
-        f"**乐观偏差量化**：t 收盘均值 − T+1 均值 = −隔夜缺口，逐信号均值缺口 {gaps}。"
-        "底背离的正缺口使其 t 收盘数字系统性偏乐观（均值约 −0.7pp、成功率约 −1.6pp）；"
-        "趋势回调/超卖缺口≈0，t 收盘口几乎无偏；超买/多周期全>70 的缺口大，其 t 收盘口径不可直接外推。"
-    )
+    gap = sig["div_bot"]["gap"]["mean"]
+    bias = "正缺口，t 收盘口径偏乐观" if gap > 0 else "缺口不为正，t 收盘口径不构成系统性上界"
+    out.append(f"- **乐观偏差量化**：逐信号隔夜缺口 {gaps}；底背离为{bias}。")
+
     env_s = sig["div_bot"]["env"]
-    if env_s["强势"].get("10") and env_s["震荡"].get("10") and env_s["弱势"].get("10"):
-        out.append(
-            f"**底背离环境分层（T+1, 10 日）**：强势 {env_s['强势']['10']['excess']:+.1f}pp(n={env_s['强势']['10']['n']})、"
-            f"震荡 {env_s['震荡']['10']['excess']:+.1f}pp(n={env_s['震荡']['10']['n']})、"
-            f"弱势 {env_s['弱势']['10']['excess']:+.1f}pp(n={env_s['弱势']['10']['n']}) —— 三档均为正，"
-            "不需要按环境关闭底背离加分。"
-        )
+    env_cells = {k: env_s[k].get("10") for k in ENV_ORDER if env_s.get(k, {}).get("10")}
+    if len(env_cells) == len(ENV_ORDER):
+        exs = [v["excess"] for v in env_cells.values()]
+        tone = "三档均为正" if all(x > 0 for x in exs) else "存在非正档，不能宣称三档均正"
+        detail = "、".join(f"{k} {v['excess']:+.1f}pp(n={v['n']})" for k, v in env_cells.items())
+        out.append(f"- **底背离环境分层（T+1, 10 日）**：{detail} —— {tone}。")
+
     et20 = sig["trend_pullback"]["env"]
     if et20["震荡"].get("20") and et20["弱势"].get("20"):
         out.append(
-            f"**趋势回调环境分层（T+1, 20 日）**：弱势 {et20['弱势']['20']['excess']:+.1f}pp(n={et20['弱势']['20']['n']})、"
+            f"- **趋势回调环境分层（T+1, 20 日）**：弱势 {et20['弱势']['20']['excess']:+.1f}pp(n={et20['弱势']['20']['n']})、"
             f"震荡 {et20['震荡']['20']['excess']:+.1f}pp(n={et20['震荡']['20']['n']})、"
-            f"强势 {et20['强势']['20']['excess']:+.1f}pp(n={et20['强势']['20']['n']}†) —— "
-            "超额集中在**弱势环境**，震荡市里接近无效（+2pp 量级），强势样本不足以判断；环境门控值得保留。"
+            f"强势 {_fmt(et20['强势']['20'].get('excess'), '+.1f')}pp(n={et20['强势']['20'].get('n', 0)}†) —— "
+            "环境分层只作线索，是否门控以验收结果为准。"
         )
     return out
 
@@ -1104,15 +1198,24 @@ def render_report(meta, result, study, acceptance):
     ap(">")
     ap("> 复现：")
     ap("> ```bash")
-    ap(f"> PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --bars-json {meta['data_path']}")
+    if meta.get("data_source") == "online":
+        pool = meta.get("pool", "core")
+        pool_arg = f" --pool {pool}" if pool and pool != "core" else ""
+        ap(
+            f"> PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py "
+            f"--datalen {meta.get('datalen', 800)}{pool_arg}"
+        )
+    else:
+        extra = f" --sha256 {meta['snapshot_sha256']}" if meta.get("snapshot_sha256") else ""
+        ap(f"> PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --bars-json {meta['data_path']}{extra}")
     ap("> ```")
     ap("")
 
     # ── 0 关键结论（先读） ──
     ap("## 0 关键结论（先读）")
     ap("")
-    for line in _key_findings(result):
-        ap(f"- {line}")
+    for line in _key_findings(result, acceptance):
+        ap(line)
     ap("")
 
     # ── 0.1 §8.5 验收对照 ──
@@ -1129,7 +1232,9 @@ def render_report(meta, result, study, acceptance):
             if not s_stat:
                 ap(f"| {r['hypothesis']} | {name} | {r['nd']} | 0 | — | — | — | — | — | 样本不足 |")
                 continue
-            if r["polarity"] == "conservative":
+            if tag == "t1" and r["status"] == "insufficient":
+                verdict = "⚠️ 样本不足"
+            elif r["polarity"] == "conservative":
                 verdict = "⚠️ 意外显著，需复核" if passed else "✅ 维持保守结论"
             else:
                 verdict = "✅ 达阈值" if passed else "❌ 未达阈值"
@@ -1143,14 +1248,17 @@ def render_report(meta, result, study, acceptance):
     ap("")
     for r in acceptance:
         if r["polarity"] == "conservative":
-            ap(
-                f"- {r['hypothesis']}：{r['criterion']}；T+1 = "
-                f"{'⚠️ 达到显著阈值（需复核是否升级）' if r['pass_t1'] else '未达阈值 → **维持保守结论**（仅状态/展示字段，不作买入/卖出触发）'}。"
-            )
+            if r["status"] == "pass":
+                note = "⚠️ 达到显著阈值（需复核是否升级）"
+            elif r["status"] == "insufficient":
+                note = "⚠️ 样本不足，不能判定"
+            else:
+                note = "未达阈值 → **维持保守结论**（仅状态/展示字段，不作买入/卖出触发）"
+            ap(f"- {r['hypothesis']}：{r['criterion']}；T+1 = {note}。")
         else:
+            t1_note = {"pass": "通过", "insufficient": "样本不足", "no_data": "无事件"}.get(r["status"], "未通过")
             ap(
-                f"- {r['hypothesis']}：{r['criterion']}；T+1 → "
-                f"**{'仍成立' if r['pass_t1'] else '不达阈值'}**（t 收盘上界 → "
+                f"- {r['hypothesis']}：{r['criterion']}；T+1 → **{t1_note}**（t 收盘上界 → "
                 f"{'达阈值' if r['pass_close'] else '不达阈值'}）。"
             )
     ap("")
@@ -1596,7 +1704,13 @@ def render_report(meta, result, study, acceptance):
     # ── 16 局限 ──
     ap("## 16 局限")
     ap("")
-    ap("- 34 只标的 × 约 640 根日线（≈2.5 年），跨 10+ 行业但仍是**单一样本池**；未做北交所/ST 分层，" "未做跨池 OOS。")
+    ap(
+        f"- {meta['n_stocks']} 只标的 × {meta['n_bars']} 根日线"
+        f"（{meta['date_range'][0]}→{meta['date_range'][1]}），跨 {meta['industries']} 个行业，"
+        "但仍是**单一样本池**；未做北交所/ST 分层，未做跨池 OOS。"
+    )
+    if meta.get("split_warning"):
+        ap(f"- ⚠️ H1/H2 切分异常：{meta['split_warning']}")
     ap(
         "- 收益按 t+1 开盘价成交、t+N 收盘价成交，除 §12 外未计滑点/费率；"
         "t+1 开盘涨停的多头信号实际不可成交（§5 已列占比）。"
@@ -1692,8 +1806,20 @@ def parse_args(argv=None):
         description="RSI P1 T+1 事件研究（t 日收盘确认 → t+1 开盘入场）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--bars-json", default="", help="离线快照路径（34 标的 × dict rows）；省略则联网取数")
+    parser.add_argument(
+        "--bars-json", default="", help="离线快照路径（34 标的 × dict rows，支持 .json.gz）；省略则联网取数"
+    )
+    parser.add_argument("--sha256", default="", help="离线快照期望 sha256（不匹配则拒绝运行）")
     parser.add_argument("--datalen", type=int, default=800, help="联网模式每只标的日线根数")
+    parser.add_argument(
+        "--pool", default="core", help="联网模式股票池：core / extended（见 scripts/config/rsi_pools.json）"
+    )
+    parser.add_argument("--pool-file", default="", help="自定义股票池 JSON（覆盖 --pool）")
+    parser.add_argument(
+        "--allow-unknown-adjust",
+        action="store_true",
+        help="允许复权口径未知的标的（仅查看；不得作为证据/决策依据）",
+    )
     parser.add_argument("--hold", default="1,3,5,10,20", help="持有期（逗号分隔）")
     parser.add_argument("--warmup", type=int, default=WARMUP, help="预热根数（不产生事件）")
     parser.add_argument("--split-day", default=SPLIT_DAY, help="H1/H2 切分日（H1 < split <= H2）")
@@ -1713,15 +1839,43 @@ def main(argv=None):
     out_md.parent.mkdir(parents=True, exist_ok=True)
 
     # 数据
+    snapshot_sha = ""
     if args.bars_json:
         data_path = Path(args.bars_json)
         if not data_path.is_absolute():
             data_path = (PROJECT_ROOT / data_path) if not data_path.exists() else data_path
-        bars = load_bars_offline(data_path)
+        from rsi_evidence import EvidenceError, sha256_file
+
+        if not data_path.is_file():
+            print(
+                f"[error] 证据快照不存在：{data_path}\n"
+                "  生成：PYTHONPATH=scripts:. python3 scripts/rsi_event_study.py --datalen 800 --dump-bars <path>",
+                file=sys.stderr,
+            )
+            return 2
+        if args.sha256:
+            actual = sha256_file(data_path)
+            if actual != args.sha256.lower():
+                print(
+                    f"[error] 快照 sha256 不匹配：expected={args.sha256.lower()} actual={actual}\n  path={data_path}",
+                    file=sys.stderr,
+                )
+                return 3
+        try:
+            bars = load_bars_offline(data_path)
+        except EvidenceError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
         data_source = "offline-snapshot"
+        snapshot_sha = sha256_file(data_path)
     else:
-        bars = load_bars_online(args.datalen)
-        data_path = Path(f"online:data.get_kline(datalen={args.datalen},adjust=qfq)")
+        try:
+            pool = load_pool(args.pool, args.pool_file or None)
+        except ValueError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
+        bars = load_bars_online(args.datalen, pool, allow_unknown_adjust=args.allow_unknown_adjust)
+        data_path = Path(f"online:data.get_kline(datalen={args.datalen},pool={args.pool},adjust=qfq)")
         data_source = "online"
     if not bars:
         print("❌ 无可用数据（离线文件为空或联网全部失败）", file=sys.stderr)
@@ -1737,7 +1891,13 @@ def main(argv=None):
         dump_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {code: {"name": m["name"], "ind": m.get("ind", "-"), "rows": m["rows"]} for code, m in bars.items()}
         dump_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        print(f"离线快照已固化：{dump_path}（{len(payload)} 标的，可用 --bars-json 精确复跑）")
+        from rsi_evidence import sha256_file
+
+        snapshot_sha = sha256_file(dump_path)
+        sidecar = Path(str(dump_path) + ".sha256")
+        sidecar.write_text(snapshot_sha + "\n", encoding="utf-8")
+        print(f"离线快照已固化：{dump_path}（{len(payload)} 标的，sha256={snapshot_sha}）")
+        print(f"校验文件：{sidecar}（复跑加 --sha256 {snapshot_sha[:12]}…）")
 
     env_by_date, env_meta = replay_environment(bars[INDEX_CODE]["rows"])
     stocks_for_stats = {c: m for c, m in bars.items() if c != INDEX_CODE}
@@ -1747,18 +1907,33 @@ def main(argv=None):
     result = analyze(study, hold, args.split_day)
     acceptance = judge_acceptance(result)
     parity = check_e1_parity(study["events"], data_path) if data_source == "offline-snapshot" else None
+    halves = {ev["half"] for evs in study["events"].values() for ev in evs}
+    split_warning = ""
+    if halves and ("H1" not in halves or "H2" not in halves):
+        split_warning = (
+            f"H1/H2 有一侧无事件（实际 halves={sorted(halves)}）；"
+            "验收中的半段稳定性会判为 insufficient，请调整 --split-day 或增加 --datalen"
+        )
+        print(f"[warn] {split_warning}", file=sys.stderr)
+    elif not halves:
+        split_warning = "样本内没有任何事件；请检查快照长度、预热与 split-day"
+        print(f"[warn] {split_warning}", file=sys.stderr)
 
     meta = {
         "script_version": SCRIPT_VERSION,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "data_source": data_source,
         "data_path": str(data_path),
+        "pool": args.pool if data_source == "online" else "snapshot",
+        "datalen": args.datalen,
+        "snapshot_sha256": snapshot_sha,
         "n_stocks": len(stocks_for_stats),
         "n_bars": sum(len(m["rows"]) for m in stocks_for_stats.values()),
         "date_range": [min(all_dates), max(all_dates)],
         "industries": len({m["ind"] for m in stocks_for_stats.values()}),
         "warmup": args.warmup,
         "split_day": args.split_day,
+        "split_warning": split_warning,
         "hold": list(hold),
         "cost_round_trip_pct": COST_ROUND_TRIP_PCT,
         "env": env_meta,

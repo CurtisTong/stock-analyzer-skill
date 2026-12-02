@@ -28,6 +28,7 @@ for _p in (str(PROJECT_ROOT / "scripts"), str(PROJECT_ROOT)):
         sys.path.insert(0, _p)
 
 from rsi_event_study import INDEX_CODE, load_bars_offline, replay_environment  # noqa: E402
+from rsi_evidence import EvidenceError  # noqa: E402
 from rsi_score_backtest import _metrics, _pearson, _round_returns  # noqa: E402
 from config.rsi import get_rsi_config  # noqa: E402
 
@@ -73,16 +74,23 @@ def _arm(base_cfg, overrides):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="RSI 评分门槛分项消融")
-    ap.add_argument("--bars-json", default="reports/rsi-bars-2026-11-30.json")
+    ap.add_argument("--bars-json", default="", help="证据快照路径（必填，支持 .json.gz）")
     ap.add_argument("--hold", type=int, default=10)
     ap.add_argument("--top", type=int, default=5)
     ap.add_argument("--out-md", default=None)
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args(argv)
+    if not args.bars_json:
+        print("[error] 必须提供 --bars-json；CI 自检请用 rsi_iteration.py --fixture", file=sys.stderr)
+        return 2
     path = Path(args.bars_json)
     if not path.is_absolute():
         path = (PROJECT_ROOT / path) if not path.exists() else path
-    bars = load_bars_offline(path)
+    try:
+        bars = load_bars_offline(path)
+    except EvidenceError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
     env_by_date, _ = replay_environment(bars[INDEX_CODE]["rows"])
     base_cfg = get_rsi_config()
 
