@@ -158,6 +158,22 @@ scripts/
 - 可选第三方库（akshare, efinance, baostock 等）运行时自动检测，缺失时静默跳过
 - 可选环境变量 `EASTMONEY_UT_TOKEN`：用于涨跌停统计。缺失时涨跌停数据降级（limit_up=0），情绪温度判不准但不影响主流程。配置方式见 `.env.example`
 
+### 测试时点（新鲜度 / 过期判定）
+
+凡被测代码内部会读「现在」（`date.today()` / `datetime.now()` / `time.time()`，**含传递调用**：如 `_build_kline_quality` → `stale_trading_days`）的用例，**禁止写死日期后再断言新鲜度**：数据会老化，用例会在某天之后必然失败，且与代码改动无关。本仓 2026-12 已修过一次此类 time bomb —— `test_build_kline_quality_qfq_fresh_is_clean` 把最后一根 K 线写死成 `2026-11-27` 却断言 `degraded == []`，在 11-30 之后稳定失败。
+
+**五种正确姿势**（按优先级）：
+
+1. **显式注入时点**（首选）：生产函数留 `today=None` / `now=None` / `as_of=None` / `checked_at=None`，测试传入固定值。例：`check_finance_freshness(fin, today=date(2025, 4, 15))`、`_compute_staleness_decay(end, as_of="2025-06-30")`、`envelope_rows(..., checked_at=...)`
+2. **打桩时钟钩子**：`monkeypatch.setattr(freshness, "_utcnow", lambda: FRESH_UTC)`
+3. **冻结时钟辅助**：复用 `tests/unit/test_oos_refresh.py::_freeze(TRADING_DAY)`
+4. **桩掉判定谓词**：`monkeypatch.setattr(mi, "_key_is_fresh", lambda s, k: True)`
+5. **测试内取当前时间造数据**：`now = datetime.now().isoformat()` 直接写进 fixture
+
+**判据**：时间相关断言要么**注入时点**，要么**断言不依赖绝对日期**（如 `0.5 <= decay <= 1.0`，靠地板值兜住）。反例：`stale_days > 阈值` 配一个很老的固定日期虽然不会炸，但永远为真、等于没有守卫。
+
+**自查方式**：新增用例可用 AST 污点传播（时钟源 → 调用方闭包）交叉「写死日期 + 时效断言」，找出漏注入的用例；参考 commit `ca11e29`。
+
 ### Skill 开发
 
 - Skill 定义在 `skills/<name>/SKILL.md`，包含 YAML frontmatter（`name`、`description` 必填；`version`、`model`、`allowed-tools`、`disable-model-invocation` 可选）+ markdown 指令；详细格式见 `docs/developer-guide.md`
