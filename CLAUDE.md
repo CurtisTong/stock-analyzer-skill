@@ -85,7 +85,8 @@ scripts/
 - **BaseFetcher / DataFetcherManager** (`scripts/common/fetcher_base.py`): 数据源抽象基类 + 优先级故障转移管理器，集成 CircuitBreaker + RateLimiter（`common/__init__.py` 仅 re-export）
 - **CircuitBreaker** (`scripts/common/circuit_breaker.py`): 线程安全熔断器（closed/open/half-open）
 - **RateLimiter** (`scripts/common/rate_limiter.py`, 2026-07-21, v1.16.0 hardening): per-provider 并发信号量 + 429 指数退避；新增 `slot()` contextmanager 强制 try/finally 释放信号量（防 泄漏），新增 `is_provider_disabled()` 与 `CircuitBreaker` 编排（正交抑制）；模块级 helpers：`rate_limiter_slot()` / `is_provider_disabled()`
-- **silent_fallback** (`scripts/common/exceptions/silent_fallback.py`, v1.16.0): `log_silent_fallback()` 函数（共 18 处调用 / 12 文件），对 11 处 HIGH/MEDIUM `except Exception:` 加显式 WARNING 日志（用 `extra={silent: True}` 便于 grep；@silent_fallback 装饰器与 SilentFallbackError 未实现，不要引用）
+- **silent_fallback** (`scripts/common/exceptions/silent_fallback.py`, v1.16.0): `log_silent_fallback()` 统一吞错日志出口，对 HIGH/MEDIUM `except Exception:` 加显式 WARNING（`extra={silent: True}` 便于 grep）；规模已远超初版——**生产代码 195 处调用 / 96 文件，含测试 223 处 / 101 文件**（2026-12-03 实测，旧文档写的「18 处 / 12 文件」是 v1.16.0 快照，已失真 10 倍）。@silent_fallback 装饰器与 SilentFallbackError 未实现，不要引用
+- **fallback_telemetry** (`scripts/common/fallback_telemetry.py`, 2026-12-03 拆分): 降级遥测——跑批计数器 `record()`/`counters()`、跨进程 wire（`FALLBACK_WIRE_ENV` + `emit_wire`/`parse_wire`）、汇总渲染 `format_summary`、`merge`。只持计数不持去重状态；组合快照由 `silent_fallback.silent_fallback_stats()` 合成后传入。`silent_fallback` 保留日志+去重+限速热路径并对上述 API 做薄封装，既有调用方与测试无需改动
 - **lint_silent_excepts** (`scripts/dev/lint_silent_excepts.py`, v1.16.0): CI 阻断 lint（默认 advisory，CI 用 `--strict` 启用 exit 1）
 - **异常体系** (`scripts/common/exceptions/__init__.py`): `StockAnalyzerError` → `DataError` / `BusinessError`
 - **ConfigLoader** (`scripts/config/loader.py`): YAML 配置加载器，支持点分路径访问和缓存

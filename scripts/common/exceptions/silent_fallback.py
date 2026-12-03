@@ -12,16 +12,30 @@
 - MEDIUM 风险：加 ``logger.warning("...", exc_info=False)`` 调用。
 - HIGH 风险（universe_loader 黑名单、backtest/metrics 计算）：抛专用异常，
   由调用方显式决策降级或失败。
+
+职责边界（2026-12-03）：本模块只保留**日志 + 去重 + 限速**这一热路径关注点。
+跑批统计、跨进程 wire 与汇总渲染已拆到 :mod:`common.fallback_telemetry`——
+wire 协议是最容易演进的部分，不应让依赖本模块的 96 个生产文件跟着变更。
+下方统计/汇总/wire 函数保留为**薄封装**，调用方与既有测试无需改动。
 """
 
 import atexit
-import json
 import logging
 import os
-import sys
 import threading
 import time
 from typing import Any
+
+from common.fallback_telemetry import (
+    FALLBACK_WIRE_ENV,
+    emit_wire,
+    format_summary,
+    merge,
+    parse_wire,
+    record,
+    reset_counters,
+    snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,16 +55,9 @@ _LAST_WARN: dict[tuple[str, str], float] = {}  # 真实故障：(location, 异�
 _SEEN_LOCK = threading.Lock()
 _NON_OPTIONAL_WINDOW_SECONDS = 60.0  # 真实故障告警时间窗（秒）
 
-# 跑批统计（v1.34.0）：去重带来的"抑制"如果没有计数，跑批结束只看到零散 warning，
-# 没人知道这次一共降级了几次。计数只增不减（除 reset_dedupe），不参与去重判定。
-_STATS: dict[str, int] = {"suppressed": 0, "warnings_emitted": 0}
-
-# 跨进程汇总（v1.35.0）：screener 的 --analyze 会为每只候选起一个 stock.py 子进程，
-# 子进程的降级对父进程不可见。父进程通过 FALLBACK_WIRE_ENV 让子进程在退出时打一行
-# 机器可读统计（stderr），再由父进程解析相加——不改任何既有日志格式。
-FALLBACK_WIRE_ENV = "STOCK_FALLBACK_STATS_WIRE"
-_WIRE_PREFIX = "[fallback-stats] "
-_STATS_KEYS = ("optional_dep_kinds", "real_failure_sites", "warnings_emitted", "suppressed")
+# 锁序约定：持 _SEEN_LOCK 时可进入 fallback_telemetry 的计数锁（_mark_seen /
+# _rate_limited / reset_dedupe 都是这个方向）；telemetry 从不回调本模块，
+# 因此反方向不存在。新增代码不要反转这个顺序，否则会引入死锁。
 
 
 def _missing_optional_dep(exception: Exception | None) -> str | None:
@@ -72,7 +79,7 @@ def _mark_seen(key: tuple[str, str]) -> bool:
     """可选依赖缺失：首次出现返回 True 并登记；重复返回 False。线程安全。"""
     with _SEEN_LOCK:
         if key in _SEEN:
-            _STATS["suppressed"] += 1
+            record("suppressed")
             return False
         _SEEN.add(key)
         return True
@@ -87,16 +94,10 @@ def _rate_limited(key: tuple[str, str], now: float) -> bool:
     with _SEEN_LOCK:
         last = _LAST_WARN.get(key)
         if last is not None and now - last < _NON_OPTIONAL_WINDOW_SECONDS:
-            _STATS["suppressed"] += 1
+            record("suppressed")
             return True
         _LAST_WARN[key] = now
         return False
-
-
-def _bump(key: str) -> None:
-    """统计自增（线程安全）。"""
-    with _SEEN_LOCK:
-        _STATS[key] += 1
 
 
 def reset_dedupe() -> None:
@@ -104,12 +105,14 @@ def reset_dedupe() -> None:
     with _SEEN_LOCK:
         _SEEN.clear()
         _LAST_WARN.clear()
-        for _k in _STATS:
-            _STATS[_k] = 0
+        reset_counters()
 
 
 def silent_fallback_stats() -> dict[str, int]:
     """进程内降级统计快照（只读，不重置状态）。
+
+    组合快照：计数来自 :mod:`common.fallback_telemetry`，去重派生值来自本模块，
+    取值时先释放 ``_SEEN_LOCK`` 再读计数器，两把锁不嵌套持有。
 
     Returns:
         optional_dep_kinds: 已提示过的可选依赖种类数（永久去重维度）
@@ -118,49 +121,23 @@ def silent_fallback_stats() -> dict[str, int]:
         suppressed: 被去重/限速抑制掉的重复调用次数
     """
     with _SEEN_LOCK:
-        return {
-            "optional_dep_kinds": len(_SEEN),
-            "real_failure_sites": len(_LAST_WARN),
-            "warnings_emitted": _STATS["warnings_emitted"],
-            "suppressed": _STATS["suppressed"],
-        }
+        optional_dep_kinds = len(_SEEN)
+        real_failure_sites = len(_LAST_WARN)
+    return snapshot(optional_dep_kinds, real_failure_sites)
 
 
 def format_silent_fallback_summary(stats: dict[str, int] | None = None, *, child_processes: int = 0) -> str | None:
     """把统计渲染成一行跑批汇总；本进程没有任何降级时返回 None。
 
-    用在跑批入口（目前是 ``screener``）的收尾处：逐条 warning 已由本模块去重/限速，
-    这里补一句总量，避免"刷了很多行但没人知道一共降级几次"。
-
-    Args:
-        stats: 统计快照；None 表示取本进程当前值
-        child_processes: 已并入统计的子进程数（>0 时表头注明，避免读者误判口径）
+    薄封装：``stats`` 为 None 时取本进程组合快照，渲染交给
+    :func:`common.fallback_telemetry.format_summary`。
     """
-    s = silent_fallback_stats() if stats is None else stats
-    if not any(s.values()):
-        return None
-    parts: list[str] = []
-    if s.get("warnings_emitted"):
-        parts.append(f"已告警 {s['warnings_emitted']} 条")
-    if s.get("real_failure_sites"):
-        parts.append(f"涉及 {s['real_failure_sites']} 处真实故障")
-    if s.get("optional_dep_kinds"):
-        parts.append(f"可选依赖缺失 {s['optional_dep_kinds']} 类")
-    if s.get("suppressed"):
-        parts.append(f"抑制重复 {s['suppressed']} 次")
-    scope = f"本进程 + {child_processes} 个子进程" if child_processes else "本进程"
-    return f"⚠️ 降级汇总（{scope}）: " + " / ".join(parts)
+    return format_summary(silent_fallback_stats() if stats is None else stats, child_processes=child_processes)
 
 
 def merge_fallback_stats(*parts: dict[str, int] | None) -> dict[str, int]:
     """把多个分片（父进程 / 子进程 / 历史快照）的统计逐项相加。"""
-    merged: dict[str, int] = {key: 0 for key in _STATS_KEYS}
-    for part in parts:
-        if not part:
-            continue
-        for key in _STATS_KEYS:
-            merged[key] += int(part.get(key, 0) or 0)
-    return merged
+    return merge(*parts)
 
 
 def emit_fallback_stats_wire() -> bool:
@@ -168,21 +145,8 @@ def emit_fallback_stats_wire() -> bool:
 
     由子进程在退出时（atexit）调用；父进程用 :func:`parse_fallback_stats_wire`
     解析。无降级时不输出，返回 False。
-
-    Returns:
-        是否实际输出了一行。
     """
-    if not os.environ.get(FALLBACK_WIRE_ENV):
-        return False
-    stats = silent_fallback_stats()
-    if not any(stats.values()):
-        return False
-    print(
-        _WIRE_PREFIX + json.dumps(stats, ensure_ascii=False, sort_keys=True),
-        file=sys.stderr,
-        flush=True,
-    )
-    return True
+    return emit_wire(silent_fallback_stats())
 
 
 def parse_fallback_stats_wire(text: str) -> tuple[dict[str, int] | None, str]:
@@ -190,25 +154,15 @@ def parse_fallback_stats_wire(text: str) -> tuple[dict[str, int] | None, str]:
 
     解析失败的 wire 行按普通日志保留在剩余文本里（不静默吞掉子进程输出）。
     """
-    stats: dict[str, int] | None = None
-    kept: list[str] = []
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith(_WIRE_PREFIX):
-            try:
-                piece = json.loads(stripped[len(_WIRE_PREFIX) :])
-            except (ValueError, TypeError):
-                kept.append(line)
-                continue
-            if isinstance(piece, dict):
-                stats = merge_fallback_stats(stats, piece)
-                continue
-        kept.append(line)
-    return stats, "\n".join(kept)
+    return parse_wire(text)
 
 
 def _install_wire_hook() -> None:
-    """子进程模式：导入本模块即登记 atexit，退出时自动打 wire 行。"""
+    """子进程模式：导入本模块即登记 atexit，退出时自动打 wire 行。
+
+    钩子留在本模块（而非 ``fallback_telemetry``），是因为退出时要打的是
+    **组合快照**（含去重派生值），而组合语义只在这里。
+    """
     if os.environ.get(FALLBACK_WIRE_ENV):
         atexit.register(emit_fallback_stats_wire)
 
@@ -283,7 +237,7 @@ def log_silent_fallback(
         )
         return
 
-    _bump("warnings_emitted")
+    record("warnings_emitted")
     logger.warning(
         "静默降级 @ %s | reason=%s | default=%s | exc=%s",
         location,
