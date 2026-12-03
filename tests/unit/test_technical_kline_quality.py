@@ -7,6 +7,7 @@ RSI 已判 adjust=none / raw_adjust —— 降级信息在 JSON 层蒸发。
 from __future__ import annotations
 
 import importlib.util
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,19 @@ def tech_mod():
     return mod
 
 
-def _bars(adjust: str = "qfq", days: int = 60, last_day: str = "2026-11-27") -> list:
+def _bars(adjust: str = "qfq", days: int = 60, last_day: str | None = None) -> list:
+    """构造一段连续日线的 K 线序列，最后一根落在 ``last_day``（默认今天）。
+
+    陈旧度由 ``stale_trading_days`` 对照**当天**计算，所以这里不能用写死的日期：
+    写死会让「fresh 用例」随时间推移必然失败（2026-11-27 版本在 11-30 之后即失效）。
+    默认取今天，等价于「数据是最新的」；需要陈旧场景时由调用方显式传入更早的日期。
+    """
+    last = date.fromisoformat(last_day) if last_day else date.today()
     bars = []
     for i in range(days):
         bars.append(
             {
-                "day": last_day if i == days - 1 else f"2026-10-{i % 28 + 1:02d}",
+                "day": (last - timedelta(days=days - 1 - i)).isoformat(),
                 "open": 10.0,
                 "high": 10.5,
                 "low": 9.5,
@@ -62,6 +70,7 @@ def test_build_kline_quality_unknown_adjust_is_degraded(tech_mod):
 
 def test_build_kline_quality_stale_uses_last_bar(tech_mod):
     """陈旧度必须看最后一根（最新）K 线，不能看最旧一根。"""
-    quality = tech_mod._build_kline_quality(_bars("qfq", last_day="2026-07-01"))
+    stale_day = (date.today() - timedelta(days=90)).isoformat()
+    quality = tech_mod._build_kline_quality(_bars("qfq", last_day=stale_day))
     assert quality["stale_days"] > 3
     assert "stale" in quality["degraded"]
