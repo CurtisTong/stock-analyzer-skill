@@ -179,6 +179,7 @@
 ### Changed
 - **scripts**: 删除死代码 long_term/valuation_ext 并补 .gitignore
 - **data**: 全市场行情改腾讯批量预取，5382 只 10.2s
+- **scripts**: 拆分 silent_fallback 的降级遥测职责
 
 ### Documentation
 - 记录契约决策 A1/A2/A3 执行结果与文档入口
@@ -205,6 +206,7 @@
 - **readme**: lead with the daily portfolio and market entries
 - **stock**: add a dedicated quick-mode report template
 - **positioning**: establish single source of truth and drop unverified claims
+- 补充测试时点约定，固化五种时钟注入姿势
 
 ### Testing
 - **ci**: 网络型 CLI 契约用例增加可审计的环境容错重试
@@ -219,6 +221,7 @@
 - block outbound network in unit tests
 - **screener**: stub the event factor so unit tests stay offline
 - use relative dates and deterministic portfolio fixtures
+- **technical**: 修复 K 线质量用例的写死日期
 
 ### CI/CD
 - 覆盖率门禁收敛到单一真相并启用夜间网络冒烟
