@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-12-03T06:31:35+00:00",
+  "generated_at": "2026-12-03T06:48:21+00:00",
   "generator": "scripts/rsi_iteration.py",
   "git": {
-    "commit": "896f2f3",
-    "dirty": true,
-    "patch_sha256": "1295422e32095245"
+    "commit": "423e73b",
+    "dirty": false,
+    "patch_sha256": ""
   },
   "config": {
     "rsi": "f6134a7103bc",
@@ -14,13 +14,13 @@
   "decision_rule_version": 1,
   "evidence": {
     "schema_version": 1,
-    "generated_at": "2026-12-03T06:31:35+00:00",
+    "generated_at": "2026-12-03T06:48:21+00:00",
     "source": "bundled-multi-pool",
     "n_pools": 2,
     "pools": [
       {
         "schema_version": 1,
-        "generated_at": "2026-12-03T06:31:29+00:00",
+        "generated_at": "2026-12-03T06:48:15+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
@@ -105,7 +105,7 @@
       },
       {
         "schema_version": 1,
-        "generated_at": "2026-12-03T06:31:35+00:00",
+        "generated_at": "2026-12-03T06:48:21+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
@@ -658,6 +658,43 @@
         "commit": "896f2f3",
         "dirty": true,
         "patch_sha256": "1295422e32095245"
+      },
+      "evidence": {
+        "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
+        "n_pools": 2
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 2,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-03T06:48:21+00:00",
+      "git": {
+        "commit": "423e73b",
+        "dirty": false,
+        "patch_sha256": ""
       },
       "evidence": {
         "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
