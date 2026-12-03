@@ -178,6 +178,8 @@
 - **portfolio**: 回撤熔断改用权益口径消除假熔断
 - **market**: treat zero-zero breadth as a total failure
 - **experts**: guard breadth None in build_stock_data
+- **technical**: 加固 RSI 迭代闭环并新增 walk-forward
+- merge/revert 提交直接丢弃，不再落入 Other 分类
 
 ### Changed
 - **scripts**: 删除死代码 long_term/valuation_ext 并补 .gitignore
