@@ -207,6 +207,8 @@
 - **stock**: add a dedicated quick-mode report template
 - **positioning**: establish single source of truth and drop unverified claims
 - 补充测试时点约定，固化五种时钟注入姿势
+- 补 graphify --update 缩水保护缺陷的上游 issue 草稿
+- 修正 oos_validation 用例数口径 27 -> 35
 
 ### Testing
 - **ci**: 网络型 CLI 契约用例增加可审计的环境容错重试
