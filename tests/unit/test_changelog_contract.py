@@ -148,3 +148,34 @@ def test_main_check_does_not_touch_git(monkeypatch, tmp_path: Path, capsys):
 
     gc.main(["--check"])
     assert "契约通过" in capsys.readouterr().out
+
+
+def test_internal_types_do_not_enter_changelog():
+    """docs/chore/ci/test/style/build 不进 CHANGELOG（2026-12-03 收紧）。
+
+    背景：TYPE_MAP 覆盖全部 10 种类型，一次 `.gitignore` 的 chore 改动曾生成
+    一条 Maintenance 条目，且 bot 每次推送都会产出一条 commit。
+    注意这些条目必须「丢弃」而不是落入 "Other" —— parse_commit 返回 None 会
+    走 Other 分支，所以过滤发生在 generate_changelog 里。
+    """
+    commits = [
+        {"subject": "chore: 忽略 .tmp_* 临时目录"},
+        {"subject": "docs: 补文档"},
+        {"subject": "test(technical): 修用例"},
+        {"subject": "ci: 调整 workflow"},
+        {"subject": "style: 格式化"},
+        {"subject": "build: 改构建"},
+        {"subject": "feat(stock): 新增功能"},
+        {"subject": "fix: 修复缺陷"},
+    ]
+    out = gc.generate_changelog(commits)
+
+    # 用户可感知的类型保留
+    assert "**stock**: 新增功能" in out
+    assert "- 修复缺陷" in out
+
+    # 内部维护类型被丢弃（既不出现在分类里，也不掉进 Other）
+    for dropped in ("忽略 .tmp_*", "补文档", "修用例", "调整 workflow", "格式化", "改构建"):
+        assert dropped not in out, f"{dropped} 不应进入 CHANGELOG"
+    for cat in ("Documentation", "Testing", "CI/CD", "Maintenance", "Other"):
+        assert f"### {cat}" not in out, f"不应出现 {cat} 分类"

@@ -45,6 +45,15 @@ TYPE_MAP = {
 # 忽略的类型
 IGNORE_TYPES = {"merge", "revert"}
 
+# 只把「用户可感知」的变更写进 CHANGELOG（2026-12-03 收紧）。
+# 背景：TYPE_MAP 覆盖全部 10 种类型，于是 ``chore: 忽略 .tmp_*`` 这类仓库内部
+# 维护也生成了一条 Maintenance 条目 —— bot 每次推送都产出一条 commit，且条目
+# 对 CHANGELOG 读者没有价值。
+# 注意不能用 IGNORE_TYPES 实现：parse_commit 返回 None 的条目会落入 "Other"
+# 分类（见 generate_changelog），那是降级而非丢弃。这里显式跳过。
+USER_FACING_TYPES = frozenset({"feat", "fix", "refactor", "perf"})
+SKIP_TYPES = frozenset(TYPE_MAP) - USER_FACING_TYPES
+
 # 噪声 commit 模式（subject 命中任一即跳过）
 # 1. auto-update 自引用——CHANGELOG 自己产生的 commit 不应再次进入
 # 2. data: 持仓操作流水——散户交易不应混入 CHANGELOG
@@ -150,6 +159,9 @@ def generate_changelog(commits: list[dict]) -> str:
         if any(p.search(commit["subject"]) for p in NOISE_PATTERNS):
             continue
         parsed = parse_commit(commit["subject"])
+        if parsed and parsed["type"] in SKIP_TYPES:
+            # 仓库内部维护（docs/chore/ci/test/style/build）不产生 CHANGELOG 条目
+            continue
         if not parsed:
             # 非 Conventional Commit，归入 "Other"
             category = "Other"
