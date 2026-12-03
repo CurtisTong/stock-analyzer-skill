@@ -3,12 +3,12 @@
 > 🟢 **一句话**：docs/ 目录下分两层 —— **核心指南**（活跃维护）+ **archive/**（历史归档），按"你是谁 / 你想干啥"两条线分类。
 > 🟡 **只想看一份**？
 > 🆕 新用户 → [quick-start.md](quick-start.md) · 📈 投资者 → [product-architecture.md](product-architecture.md) · 🛠️ 开发者 → [developer-guide.md](developer-guide.md) · 🤝 贡献者 → [CONTRIBUTING.md](../CONTRIBUTING.md)
-> ⚫ **文档数（2026-11-30 实测）**：docs/ 共 **88 份** Markdown —— 活跃 **52 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
+> ⚫ **文档数（2026-12-03 实测）**：docs/ 共 **89 份** Markdown —— 活跃 **53 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + 上游 issue 草稿 1 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
 > 适用文档：stock-analyzer-skill v1.34.0
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
-> 上次核对：2026-12-02（新增 RSI 自我迭代闭环文档；计数按实测重算；本索引 **137 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
+> 上次核对：2026-12-03（新增 graphify 上游 issue 草稿；计数按实测重算；本索引 **138 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
 
 ---
 
@@ -136,6 +136,7 @@
 | [strategy-validation.md](strategy-validation.md) | 决策（OOS 验证口径 + 一键重跑 + walk-forward 历史截止 `--eval-end-date/--oos-end-date`） | 发版时 |
 | [../methodology.md](../methodology.md) | 决策 | 季度 |
 | [scheduling.md](scheduling.md) | 维护（调度设计） | 季度 |
+| [graphify-update-shrink-guard.md](graphify-update-shrink-guard.md) | 维护（graphify `--update` 误触缩水保护的上游 issue 草稿，含根因与修法建议） | 一次性 |
 | [persona.md](persona.md) | 审查 | 季度 |
 | [user_expert.md](user_expert.md) | 审查 | 季度 |
 | [visual_expert.md](visual_expert.md) | 审查 | 季度 |
