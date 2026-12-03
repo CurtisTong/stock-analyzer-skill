@@ -239,6 +239,7 @@
 - **ci**: 忽略分析 skill 生成的 reports 报告产物
 - **test**: 修正歧义变量名l以满足ruff E741
 - **data**: 因子 IC 移出 tracked 并加不可用守卫
+- 忽略外部 CLI 扫描产生的 .tmp_* 临时目录
 
 ### Other
 - merge: fixture 化执行口径测试 + E0 两腿基准
