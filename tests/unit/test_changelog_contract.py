@@ -179,3 +179,31 @@ def test_internal_types_do_not_enter_changelog():
         assert dropped not in out, f"{dropped} 不应进入 CHANGELOG"
     for cat in ("Documentation", "Testing", "CI/CD", "Maintenance", "Other"):
         assert f"### {cat}" not in out, f"不应出现 {cat} 分类"
+
+
+def test_merge_and_revert_are_dropped_not_other():
+    """merge/revert 必须丢弃，而不是像旧行为那样落入 Other。
+
+    证据：CHANGELOG.md 历史上三个 `### Other` 段装的全是 `merge: ...` 条目，
+    因为 parse_commit 对 IGNORE_TYPES 返回 None，而 None 走的是 Other 分支。
+    """
+    commits = [
+        {"subject": "merge: 同步主干 CHANGELOG 自动更新"},
+        {"subject": "revert: 回滚某改动"},
+        {"subject": "Merge branch 'main' of github.com:o/r"},
+        {"subject": "Merge pull request #12 from o/r"},
+        {"subject": "feat: 新功能"},
+    ]
+    out = gc.generate_changelog(commits)
+    assert "- 新功能" in out
+    assert "### Other" not in out
+    for dropped in ("merge:", "revert:", "Merge branch", "Merge pull request"):
+        assert dropped not in out, f"{dropped} 不应进入 CHANGELOG"
+
+
+def test_unknown_conventional_type_still_surfaces_in_other():
+    """未识别的 Conventional 类型仍进 Other —— Other 要保留「需要人看一眼」的条目。"""
+    out = gc.generate_changelog([{"subject": "wip: 半成品"}])
+    assert "### Other" in out
+    # 未知类型走 TYPE_MAP.get(..., "Other")，条目只保留 description（无 scope）
+    assert "- 半成品" in out

@@ -242,27 +242,7 @@
 - 忽略外部 CLI 扫描产生的 .tmp_* 临时目录
 
 ### Other
-- merge: fixture 化执行口径测试 + E0 两腿基准
-- merge: 同步主干 CHANGELOG 自动更新
-- merge: 合入 β 算法数据源标识守卫
-- merge: 合并远程 CHANGELOG 自动更新
-- merge: 合并 origin/feat/sched-runner
-- merge: 合并 origin/feat/kline-require-date
-- merge: 合并 origin/feat/us-index-tencent
-- merge: 合并 origin/fix/health-tests（内容已随 release 集成）
-- Merge remote-tracking branch 'gh/fix/log-dedupe' into rel2
-- Merge remote-tracking branch 'gh/chore/factor-ic-untracked' into rel2
-- Merge remote-tracking branch 'gh/fix/sector-semantics' into rel2
-- Merge remote-tracking branch 'gh/fix/macro-extra-sources' into rel2
-- Merge remote-tracking branch 'gh/fix/macro-sina-fallback' into rel2
-- Merge remote-tracking branch 'gh/ci/coverage-gates' into rel2
-- Merge remote-tracking branch 'gh/feat/p0-4c-strict-batching' into rel2
-- Merge remote-tracking branch 'gh/feat/p0-4a-data-quality' into rel2
-- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
-- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
-- Merge branch 'feat/p0-4a-data-quality' into feat/p0-4c-strict-batching
 - v1.33.0 — positioning convergence and reviewable evidence
-- Merge CI auto CHANGELOG update (d12f65b)
 
 ## [1.34.0] - 2026-12-02（RSI 证据闭环 / 静默降级统计 / MIT License / JSON 契约 A1+A2 / OOS 官方刷新）
 ### Changed（2026-12-02 机器契约决策 A1/A2 落地，非破坏）

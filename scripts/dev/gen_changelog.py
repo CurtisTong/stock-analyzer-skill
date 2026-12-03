@@ -49,17 +49,20 @@ IGNORE_TYPES = {"merge", "revert"}
 # 背景：TYPE_MAP 覆盖全部 10 种类型，于是 ``chore: 忽略 .tmp_*`` 这类仓库内部
 # 维护也生成了一条 Maintenance 条目 —— bot 每次推送都产出一条 commit，且条目
 # 对 CHANGELOG 读者没有价值。
-# 注意不能用 IGNORE_TYPES 实现：parse_commit 返回 None 的条目会落入 "Other"
-# 分类（见 generate_changelog），那是降级而非丢弃。这里显式跳过。
 USER_FACING_TYPES = frozenset({"feat", "fix", "refactor", "perf"})
 SKIP_TYPES = frozenset(TYPE_MAP) - USER_FACING_TYPES
+# 真正被丢弃的类型（既不出条目，也不落入 Other）
+DROP_TYPES = SKIP_TYPES | IGNORE_TYPES
 
 # 噪声 commit 模式（subject 命中任一即跳过）
 # 1. auto-update 自引用——CHANGELOG 自己产生的 commit 不应再次进入
 # 2. data: 持仓操作流水——散户交易不应混入 CHANGELOG
+# 3. Merge 系（含 GitHub 的 "Merge pull request #N from ..."）——它们不满足
+#    Conventional Commit 格式，会走 parse_commit 的 None 分支落入 Other
 NOISE_PATTERNS = [
     re.compile(r"auto-update\s+CHANGELOG\.md", re.IGNORECASE),
-    re.compile(r"^data\s*:", re.IGNORECASE),  # e.g. "data: 记录 2026-06-29 持仓交易操作"
+    re.compile(r"^data\s*:", re.IGNORECASE),  # e.g. "data: 记录 2026-06-29 持仓交易操作
+    re.compile(r"^Merge\s", re.IGNORECASE),  # e.g. "Merge branch 'main' of ..." / "Merge pull request #12""
 ]
 
 # ---------- [Unreleased] 段定位与合并 ----------
@@ -140,9 +143,9 @@ def parse_commit(subject: str) -> dict | None:
     scope = match.group(2) or ""
     description = match.group(3)
 
-    if commit_type in IGNORE_TYPES:
-        return None
-
+    # 纯解析：不做策略过滤。丢弃哪些类型由 generate_changelog 用 DROP_TYPES 决定
+    # —— 早期版本在这里 return None，导致 merge/revert 落入 "Other" 分类而非被
+    # 丢弃（CHANGELOG 历史上三个 ### Other 段就是这些条目）。
     return {
         "type": commit_type,
         "scope": scope,
@@ -159,8 +162,9 @@ def generate_changelog(commits: list[dict]) -> str:
         if any(p.search(commit["subject"]) for p in NOISE_PATTERNS):
             continue
         parsed = parse_commit(commit["subject"])
-        if parsed and parsed["type"] in SKIP_TYPES:
-            # 仓库内部维护（docs/chore/ci/test/style/build）不产生 CHANGELOG 条目
+        if parsed and parsed["type"] in DROP_TYPES:
+            # 内部维护类型（docs/chore/ci/test/style/build）+ merge/revert 直接丢弃：
+            # 既不出条目，也不落入 Other。
             continue
         if not parsed:
             # 非 Conventional Commit，归入 "Other"
