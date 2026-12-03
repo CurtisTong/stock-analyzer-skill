@@ -6,7 +6,7 @@
 > ⚫ **文档数（2026-12-03 实测）**：docs/ 共 **89 份** Markdown —— 活跃 **53 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + 上游 issue 草稿 1 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
-> 适用文档：stock-analyzer-skill v1.34.0
+> 适用文档：stock-analyzer-skill v1.35.0
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
 > 上次核对：2026-12-03（新增 graphify 上游 issue 草稿；计数按实测重算；本索引 **138 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
 

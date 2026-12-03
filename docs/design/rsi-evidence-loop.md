@@ -190,13 +190,13 @@ python3 scripts/rsi_alert.py sh600989 --reset-state     # 清空该代码水位�
 
 dry-run 默认仍展示全部历史；`--only-new` 可只看水位线之后的新事件。
 
-## 4. 决策记录字段（schema v2）
+## 4. 决策记录字段（schema v3）
 
 `docs/design/rsi-decision.json` 的关键字段：
 
 | 字段 | 含义 |
 | --- | --- |
-| `schema_version` | 记录结构版本，当前 `2`；结构变更必须升版本并重新生成 |
+| `schema_version` | 记录结构版本，当前 `3`；结构变更必须升版本并重新生成 |
 | `config.rsi` / `config.rsi_pools` | 语义配置指纹（SHA256 前 12 位）；阈值/池定义改动即视为漂移 |
 | `decision_rule_version` | 决策规则版本，便于区分「证据变了」与「判定规则变了」 |
 | `evidence.sha256` | 快照文件哈希（压缩文件按压缩后字节；多池为各池 sha 拼接后的哈希） |
@@ -221,7 +221,7 @@ dry-run 默认仍展示全部历史；`--only-new` 可只看水位线之后的�
 `hold_for_oos`，趋势回调只给 `entry_filter_candidate`，必须按
 [策略 OOS 验证](../strategy-validation.md) 跑 ≥2 个独立股票池后才允许改默认。
 
-## 5. 当前记录（2026-12-03，schema v2）
+## 5. 当前记录（2026-12-03，schema v3）
 
 - **canonical 证据**：两个 Baostock（BSD-3）799 根快照，31 股/池、互不重叠（Jaccard=0）、
   同一窗口 `2023-08-14→2026-12-01`：
@@ -235,7 +235,7 @@ dry-run 默认仍展示全部历史；`--only-new` 可只看水位线之后的�
 - 趋势回调：`display_only`（core 20 日 +9.04pp、extended +0.07pp，均未达 +10pp）。
 - 底背离：`display_only`（core +9.81pp、extended +0.06pp，均未达阈值）。
 - 自适应：`keep_disabled`（需要独立 OOS；当前事件层仍固定 30/70）。
-- 记录 `history` 已有 1 条（2026-12-03 生成）；后续每次 `--update-record` 追加。
+- 记录 `history` 已有 3 条（2026-12-03 生成；同日追加两条对账记录，最终一条 `git.dirty=false` 锚定 `423e73b`）；后续每次 `--update-record` 追加。
 
 > 这组快照已随仓库提交，clean clone 可直接跑
 > `rsi_iteration --check --bars-json tests/fixtures/rsi/baostock_core.json.gz --bars-json tests/fixtures/rsi/baostock_extended.json.gz --strict`。
@@ -250,7 +250,7 @@ dry-run 默认仍展示全部历史；`--only-new` 可只看水位线之后的�
 - [x] manifest / pack / verify 纯函数 + 回归测试；`SOURCE_DATE_EPOCH` 下 pack 字节可复现；
 - [x] `rsi_event_study` 关键结论由 acceptance 生成，q/n/H1/H2/环境分层不再写死；
 - [x] `rsi_iteration --fixture` 与 `--check --fixture --strict` 在 CI 可跑；
-- [x] 记录 schema v2 必填字段（config/params/universe_fingerprint/codes/pending_actions/history）；
+- [x] 记录 schema v3 必填字段（config/params/universe_fingerprint/codes/pending_actions/history）；
 - [x] **数值/参数/建议/待办/分池评分/配置指纹篡改 → `--check --strict` exit 1**；
 - [x] **参数从记录恢复**：非默认参数生成的记录可严格复核；CLI 参数不一致报错；
 - [x] **多池独立**：同一快照重复 / 股票 Jaccard ≥ 0.8 → exit 2；

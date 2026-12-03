@@ -18,7 +18,7 @@
 > "16 份人设"是历史合并底料（8 legacy + 8 active），`/stock debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）。详见 `experts/registry.py`。
 > 核心 8 命令（quote/kline/finance/technical/stock/portfolio/screener/backtest）只需 stdlib + PyYAML；扩展功能（`/research` DCF、`/screener init full-market`、美股 yfinance、`/market full` 美股参考）按需 `pip install yfinance akshare efinance pytdx`。
 
-[![Version](https://img.shields.io/badge/version-1.34.0-2563eb?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.35.0-2563eb?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](#-许可)
 [![Deps](https://img.shields.io/badge/python_deps-stdlib_%2B_pyyaml-10b981?style=flat-square)](pyproject.toml)
@@ -211,7 +211,7 @@ $ python3 scripts/strategy_performance.py report              # 10. 月度报告
 
 > 完整脚本：[`scripts/demo.sh`](scripts/demo.sh) · 9 个 GIF 演示：[docs/assets/](docs/assets/)
 
-> 📌 以下按**引入版本**列出能力；当前版本为 **v1.34.0**，标题里的版本号不是当前版本。
+> 📌 以下按**引入版本**列出能力；当前版本为 **v1.35.0**，标题里的版本号不是当前版本。
 
 ## 🆕 情绪与快照（v1.26.0 引入）
 
@@ -843,7 +843,7 @@ git push origin main --tags
 
 ---
 
-**v1.34.0** · 2026-11-09 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)
+**v1.35.0** · 2026-12-03 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)
 
 ⭐ 觉得有用？Star 一下 [GitHub Repo](https://github.com/CurtisTong/stock-analyzer-skill) 是最好的支持！
 
