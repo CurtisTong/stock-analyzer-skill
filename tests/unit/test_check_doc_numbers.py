@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("check_doc_numbers", _REPO / "scripts" / "dev" / "check_doc_numbers.py")
 chk = importlib.util.module_from_spec(_SPEC)
+# Python 3.11–3.13 的 dataclasses 在处理 @dataclass 时会查 sys.modules[cls.__module__]；
+# 未注册的模块会让模块级 Rule dataclass 直接抛 AttributeError（CI 三版本全红，
+# 2026-12-03 发版时暴露；3.14+ 不复现，本地 3.15 因此漏检）。
+sys.modules["check_doc_numbers"] = chk
 _SPEC.loader.exec_module(chk)
 
 
@@ -83,6 +88,17 @@ class TestRepoGate:
     def test_repo_doc_numbers_are_consistent(self):
         """真实仓库的 positioning / README / product-architecture / INDEX 数字必须过门禁。"""
         assert chk.check(_REPO) == 0
+
+    def test_load_sibling_module_registers_in_sys_modules(self):
+        """动态加载的同目录脚本必须注册进 sys.modules（2026-12-03 发版事故回归）。
+
+        Python 3.11–3.13 的 dataclasses 在处理 ``@dataclass`` 时查
+        ``sys.modules[cls.__module__]``；未注册的模块会让 ``check_docs_links`` 顶层
+        的 ``@dataclass(frozen=True)`` 直接抛 ``AttributeError``，CI 门禁与 3 个单测在
+        三个 Python 版本上全崩（3.14+ 不复现，本地 3.15 漏检）。
+        """
+        module = chk._load_sibling_module("check_docs_links")
+        assert sys.modules.get("check_docs_links") is module
 
 
 class TestCliExitCode:

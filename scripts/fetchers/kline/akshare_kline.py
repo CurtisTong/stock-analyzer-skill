@@ -19,6 +19,9 @@ try:
 
     HAS_AKSHARE = True
 except ImportError:
+    # ak 显式置 None：fetch 里 `get_stock_zh_a_hist(ak)` 在测试注入 HAS_AKSHARE=True
+    # 时仍需拿到名字，否则抛 NameError 被兜底吞掉、单测在未装 akshare 的环境（CI）失败。
+    ak = None
     HAS_AKSHARE = False
 
 

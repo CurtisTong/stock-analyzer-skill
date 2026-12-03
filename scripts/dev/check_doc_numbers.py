@@ -289,12 +289,22 @@ def count_docs(docs_dir: Path = DOCS_DIR) -> tuple[int, int, int]:
 
 
 def _load_sibling_module(name: str):
-    """按文件路径加载同目录脚本，避免 sys.path 污染（也便于测试 importlib 加载）。"""
+    """按文件路径加载同目录脚本，避免 sys.path 污染（也便于测试 importlib 加载）。
+
+    注意：必须在 exec_module 之前把模块注册进 ``sys.modules``。Python 3.11–3.13 的
+    ``dataclasses`` 在处理 ``@dataclass`` 时会查 ``sys.modules[cls.__module__]``
+    （3.12.16 实测 ``_is_type`` 里 ``sys.modules.get(...).__dict__``）；未注册的模块
+    会让 ``cls.__module__`` 查不到而抛 ``AttributeError: 'NoneType' object has no
+    attribute '__dict__'``。``check_docs_links.py`` 顶层有 ``@dataclass(frozen=True)``，
+    所以不注册会在 CI（Python 3.11/3.12/3.13）必崩，只有 3.14+ 不复现（本地 3.15
+    曾因此漏检，2026-12-03 发版时由 v1.35.0 release 门禁暴露）。
+    """
     path = Path(__file__).resolve().with_name(f"{name}.py")
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:  # pragma: no cover - 文件缺失即部署错误
         raise RuntimeError(f"无法加载同目录脚本: {path}")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 

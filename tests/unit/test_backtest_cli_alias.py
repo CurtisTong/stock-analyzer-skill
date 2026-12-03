@@ -72,9 +72,11 @@ class TestCliOosEndDateAlias:
             cli.main()
         assert exc.value.code == 0
         out = capsys.readouterr().out
-        assert "--eval-end-date" in out
-        assert "--oos-end-date" in out
-        assert "--eval-end-date, --oos-end-date" in out
+        # 别名可发现性：两个 flag 必须出现在同一段选项帮助里。不能断言固定拼接形式——
+        # Python 3.11–3.13 的 argparse 输出 "--eval-end-date YYYY-MM-DD, --oos-end-date YYYY-MM-DD"，
+        # 3.14+ 改为 "--eval-end-date, --oos-end-date YYYY-MM-DD"（CI 覆盖 3.11/3.12/3.13）。
+        option_lines = [line for line in out.splitlines() if "--eval-end-date" in line or "--oos-end-date" in line]
+        assert any("--eval-end-date" in line and "--oos-end-date" in line for line in option_lines), out
 
     def test_alias_rejects_malformed_date(self, monkeypatch, capsys):
         """非法日期在 argparse 阶段拒绝（exit code 2），不进入回测。"""

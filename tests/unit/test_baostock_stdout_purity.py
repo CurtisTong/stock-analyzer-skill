@@ -27,7 +27,9 @@ def baostock_mod(monkeypatch):
         def logout(self):
             print("logout failed!")
 
-    monkeypatch.setattr(mod, "bs", _FakeBS())
+    # raising=False：CI 环境不装 baostock，模块里没有 `bs` 属性（import 失败分支只置
+    # HAS_BAOSTOCK=False），默认 raising=True 会让 fixture 直接报 AttributeError。
+    monkeypatch.setattr(mod, "bs", _FakeBS(), raising=False)
     monkeypatch.setattr(mod, "_bs_logged_in", False)
     monkeypatch.setattr(mod, "HAS_BAOSTOCK", True)
     yield mod

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,9 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("coverage_check", _REPO / "scripts" / "dev" / "coverage_check.py")
 cov = importlib.util.module_from_spec(_SPEC)
+# Python 3.11–3.13 的 dataclasses 在处理 @dataclass 时会查 sys.modules[cls.__module__]，
+# 未注册的模块会让模块级 dataclass 直接抛 AttributeError（CI 三版本全红；3.14+ 不复现）。
+sys.modules["coverage_check"] = cov
 _SPEC.loader.exec_module(cov)
 
 

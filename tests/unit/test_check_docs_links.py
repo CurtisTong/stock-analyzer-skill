@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("check_docs_links", _REPO / "scripts" / "dev" / "check_docs_links.py")
 chk = importlib.util.module_from_spec(_SPEC)
+# Python 3.11–3.13 的 dataclasses 在处理 @dataclass 时会查 sys.modules[cls.__module__]，
+# 未注册的模块会让模块级 dataclass 直接抛 AttributeError（CI 三版本全红；3.14+ 不复现）。
+sys.modules["check_docs_links"] = chk
 _SPEC.loader.exec_module(chk)
 
 _INDEX = _REPO / "docs" / "INDEX.md"

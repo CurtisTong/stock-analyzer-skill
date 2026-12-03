@@ -74,4 +74,7 @@ if __name__ == "__main__":
     # §13.5 第 2 条：valid=false（K 线不足/笔序列不可靠）此前 exit 0，
     # 调度/LLM 把"分析失败"当"分析成功"。失败必须显性化为非 0 退出码。
     if result.get("error") or result.get("valid") is not True:
+        # 失败契约：非 0 退出之外还要给人看的提示（stderr），不能只写进 JSON 字段
+        # （tests/unit/test_cli_contract_remainder.py 的 chan-insufficient-kline 用例锁定）。
+        print(f"❌ {result.get('error') or '缠论分析结果不可靠（valid != true）'}", file=sys.stderr)
         sys.exit(1)

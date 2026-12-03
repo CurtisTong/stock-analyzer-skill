@@ -66,6 +66,8 @@
 - **`gen_changelog.py` 分类修复**：merge/revert 提交此前被 `parse_commit` 返回 None 后**落入 `### Other`**（现存 16 个 `### Other` 段中 7 个整段都是 merge 条目）；现回归纯解析 + `DROP_TYPES` 统一丢弃，`NOISE_PATTERNS` 增补 `^Merge\s`，并清理 `[Unreleased]` 段内 20 条 merge 噪声（已发布段逐字节未动）。
 - **CHANGELOG bot 收口**：workflow `paths-ignore` 增补 `tests/**`、`.github/**`、`.gitignore`、`CLAUDE.md`、`AGENTS.md`、`scripts/dev/**`；生成器只收录用户可感知类型 `feat/fix/refactor/perf`，docs/chore/ci/test/style/build 直接丢弃（此前一次 `.gitignore` 改动也会产出 Maintenance 条目）。
 - **K 线质量用例 time bomb**：`test_build_kline_quality_qfq_fresh_is_clean` 把末根写死 `2026-11-27` 却断言无降级，2026-11-30 之后必失败；改为从当天向前推算，并用 AST 污点传播审计全仓同类隐患（73 个候选中仅此一例，其余均已正确注入时钟）。
+- **发布链路修复（Python 3.11–3.13，P0）**：`check_doc_numbers.py` 用 `importlib` 动态加载同目录 `check_docs_links.py` 时未注册 `sys.modules`；Python 3.11–3.13 的 `dataclasses` 处理 `@dataclass` 时会查 `sys.modules[cls.__module__]` 并抛 `AttributeError`（3.14+ 不复现，本地 3.15 长期漏检）。后果：「文档声明数字单源」门禁在 CI 与 release validate 恒红，v1.34.0 tag 的 release run 正是被它拦下（npm `latest` 至今停在 1.30.0）；同一根因让 3 个单测（`check_doc_numbers` / `check_docs_links` / `coverage_check`）在 CI 收集阶段即崩。修复：loader 先注册 `sys.modules` 再 `exec_module`；3 个测试的同类 loader 同步注册；新增 loader 注册契约回归测试。
+- **CI 可选依赖缺失导致的假红（5 个用例）**：`test_baostock_stdout_purity` 在未装 baostock 时 monkeypatch 不存在的 `bs` 属性直接报错（改 `raising=False`）；`test_akshare_fetcher_writes_amount_none` 在未装 akshare 时 `ak` 未定义、异常被兜底吞掉（fetcher 显式 `ak = None`）；`test_backtest_cli_alias` 断言 argparse 固定拼接形式，3.13 及更早版本输出格式不同（改为「同一选项行同时出现两个 flag」）；`chan.py` 的 `valid=false` 路径只写 JSON 不写 stderr（补人类可读失败提示，符合聚合 CLI 失败契约）。
 
 ### Documentation
 - `CLAUDE.md` 新增「测试时点（新鲜度 / 过期判定）」开发约定：禁止写死日期断言新鲜度（含 `_build_kline_quality` → `stale_trading_days` 这类传递调用），固化五种时钟注入姿势与 AST 自查方法。
@@ -76,7 +78,7 @@
 - 忽略外部 CLI 扫描产生的 `.tmp_*` 临时目录（仓库测试/脚本不生成，属并行会话残留）。
 - `docs/design/rsi-decision.json` 干净树重跑：`git.dirty=false`、commit 锚定 `423e73b`，history 追加一条，结论不变。
 
-> 验证：全量 `pytest tests/` → **4552 passed / 21 skipped**（2026-12-03 本地，Python 3.15.2）；12 项发版门禁（版本一致性 / contracts schema / SKILL.md 版本与测试常量 / skill 数量 / CHANGELOG 段唯一性 / allowed-tools / script-catalog ×2 / 静默吞错 lint / 文档链接 / 文档数字单源 / 三入口门禁同步）全绿。
+> 验证：CI 矩阵 Python 3.11 / 3.12 / 3.13 全量 `pytest tests/ -m "not network"` → **各 4554 passed / 7 skipped / 13 deselected**；12 项发版门禁（版本一致性 / contracts schema / SKILL.md 版本与测试常量 / skill 数量 / CHANGELOG 段唯一性 / allowed-tools / script-catalog ×2 / 静默吞错 lint / 文档链接 / 文档数字单源 / 三入口门禁同步）在三版本全绿（修复前 3.11–3.13 的「文档声明数字单源」门禁与 3 个单测收集必崩）；本地 3.15 定向回归 126 passed。
 
 > 说明：本段替代此前由 changelog bot 误生成的 `[Unreleased]` 段——v1.34.0 发版时 tag 推送与 bot 取 `git describe` 存在竞态，bot 把 `v1.33.1..HEAD` 整轮（含已在 v1.34.0 发布的变更）重复写进了 `[Unreleased]`。本次只保留 v1.34.0 之后真实新增的内容，已发布段逐字节未动；`gen_changelog.py --append` 后续会按需重建 `[Unreleased]`。
 
