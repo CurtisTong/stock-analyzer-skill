@@ -571,17 +571,17 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | --- | --- | --- |
 | P0 回归 | `python3 -m pytest tests/ -x -q` 全绿；`/stock-technical` 输出 diff 仅新增字段 | ✅ 2026-11-30 最新代码：3164 unit + 671 integration/contracts/e2e 全绿 |
 | 底背离（辅助加分） | 10 日成功率 ≥ 基准 +10pp；n≥60；H1/H2 同向；与 MACD 重叠 <60%；**T+1 复跑仍成立**；BH-FDR q<0.1 | ❌ **未通过**（统一检测器 + 800 根历史快照，§13.6；快照已丢失）：10 日 +9.5pp（n=98，p=0.060，q=0.121）；20 日 +8.9pp（q=0.124）→ 仅辅助展示。旧 +11.7pp/q=0.087 为无过滤检测器历史数字，作废 |
-| 趋势回调（入场过滤） | 20 日成功率 ≥ 基准 +10pp；H1/H2 同向；**T+1 复跑仍成立** | ❌ **未通过**（统一口径，§13.6）：20 日 +8.6pp、q=0.161；10 日 +11.1pp、q=0.121 → 仅展示/不作为入场过滤 |
+| 趋势回调（入场过滤） | 20 日成功率 ≥ 基准 +10pp；n≥30；H1/H2 同向；BH-FDR q≤0.1；**T+1 复跑仍成立** | ❌ **未通过**（统一口径，§13.6）：20 日 +8.6pp、q=0.161；10 日 +11.1pp、q=0.121 → 仅展示/不作为入场过滤 |
 | 超卖单独 | **不得单独构成买入触发**：P1 文案必须带"需确认"、不得仅凭其进入 buy；P2 评分不得仅凭超卖加分；结构化 `rsi_oversold` 仅作状态字段 | T+1 10 日 +1.4pp、N=1 −4.9pp；文案已改"需确认" ❌ |
 | 极端阈值 <20/>80 | 禁止作信号（仅展示） | E1：双段极端分裂 ❌（未作信号） |
 | 超买作卖出 | 禁止中期卖出；仅弱势 1 日避险提示 | T+1 跌占比 +8.9pp 但 H2 仅 +1.4pp、均值 −0.37%；已移出 sell 列表 ❌ |
 | 顶背离 | 不作卖出信号（仅风险提示） | T+1 10 日 −1.0pp、H1/H2 反向 ❌（仅展示） |
 | 自适应阈值 | OOS ≥ 固定 +5pp、n≥100、前后半段同向、**与固定基线信号日重叠 ≥50%** | 已实现 opt-in（默认关闭）；OOS/重叠率未验证 |
-| 评分改造 | 改前后评分相关性 >0.98；T+1 回测收益不降、回撤改善 | ❌ **未通过（2026-11-30 整改后复跑）**：相关性 0.964–0.976；hold 5/10/20 三组收益与回撤均劣化 → 默认关闭（opt-in）。历史 0.9957 来自“关臂未真正关闭”的失效对照，作废 |
+| 评分改造 | 改前后评分相关性 >0.98；T+1 回测收益不降、回撤改善；**H2 时间分段同样不劣化**；两臂必须真正生效（`arms_identical=false`） | ❌ **未通过（2026-11-30 整改后复跑）**：相关性 0.964–0.976；hold 5/10/20 三组收益与回撤均劣化 → 默认关闭（opt-in）。历史 0.9957 来自“关臂未真正关闭”的失效对照，作废 |
 | T+1 对照 | 报告 t+1 入场与 t 日收盘入场的差异；**T+1 结果出来前所有 E1 数字只作上界** | ⚠️ 历史完成：`reports/rsi-t1-study-2026-11-30.md`；对应快照未随仓库保存（见 §13.6/§13.7） |
 | 多重比较 | 主假设预注册；探索性检验 BH-FDR q<0.1；披露检验次数 | ✅ 已做：6 个预注册检验，统一口径下均未通过（底背离 q=0.121、趋势回调 q=0.121） |
 
-> **2026-12-02 起，验收状态以 [`rsi-decision.json`](rsi-decision.json) 为准**；本表保留 2026-11-30 800 根快照的历史结论，两者样本不同，不可混用。2026-12-02 双池 799 根 Baostock OOS（core 31 股 + extended 31 股，BSD-3，已入 git）：趋势回调 core +9.04pp / extended +0.07pp（均未达 +10pp，`display_only`）；评分门槛 core pass、extended fail（20.24%→8.46%，收益下降）→ 汇总 `keep_disabled`；底背离 core +9.81pp / extended +0.06pp（`display_only`）。闭环命令与边界见 [`rsi-evidence-loop.md`](rsi-evidence-loop.md)。
+> **2026-12-02 起，验收状态以 [`rsi-decision.json`](rsi-decision.json) 为准**；本表保留 2026-11-30 800 根快照的历史结论，两者样本不同，不可混用。2026-12-02 双池 799 根 Baostock OOS（core 31 股 + extended 31 股，BSD-3，已入 git）：趋势回调 core +9.04pp / extended +0.07pp（均未达 +10pp，`display_only`）；评分门槛 core pass、extended fail（19.26%→7.58%，收益下降）→ 汇总 `keep_disabled`；底背离 core +9.81pp / extended +0.06pp（`display_only`）。2026-12-03 第二轮：验收判定接入 BH-FDR q≤0.1 与最小样本量；评分门槛增加 H2 时间分段验证（core H2 pass、extended H2 fail，结论不变）；买入端过滤停牌/一字板（extended 收益较 12-02 记录略降，更接近真实成交）。闭环命令与边界见 [`rsi-evidence-loop.md`](rsi-evidence-loop.md)。
 
 
 ### 8.6 负对照（防自欺）
@@ -820,6 +820,8 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | 快照加载/哈希/清单/打包 | `scripts/rsi_evidence.py` | `verify` / `manifest` / `pack` |
 | 一条命令重跑证据并产出决策 | `scripts/rsi_iteration.py` | `--bars-json A --bars-json B --update-record`（多池 OOS；全部 pass 才升级） |
 | 记录 ↔ 配置对账 | `docs/design/rsi-decision.json` + `--check` | 漂移 exit 1 |
+| 严格对账与多池独立（2026-12-03） | `scripts/rsi_iteration.py` | 参数从记录恢复、全字段 diff、重复池/Jaccard≥0.8 拒绝、`arms_identical` 判 insufficient、pending 双向 |
+| 时间分段与验收显著性（2026-12-03 第二轮） | `rsi_iteration.py` + `rsi_event_study.judge_acceptance` | H2 关/开对照（`scoring_gate.time_split`）、主假设 BH-FDR q≤0.1、`--require-clean`、停牌/一字板过滤 |
 | 缺快照友好失败 | 4 个研究脚本统一 `[error]` + rc=2 | `TestEvidenceErrors` |
 | 研报关键结论真值化 | `rsi_event_study._key_findings(result, acceptance)` | q/n/H1/H2/环境分层不再写死 |
 | CI 合成证据 | `tests/fixtures/rsi/synthetic_bars.json.gz` + `synthetic_record.json` | `rsi_iteration --fixture` |

@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 50 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 51 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -73,6 +73,7 @@ done
 | `python3 scripts/rsi_iteration.py` | RSI 自我迭代驱动：一条命令重跑证据 → 产出决策 → 校验配置/记录是否漂移 | --bars-json、--fixture、--sha256、--record、--update-record |
 | `python3 scripts/rsi_p2_validation.py` | RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性 | --bars-json、--out-md、--out-json、--no-score |
 | `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--out-md、--out-json |
+| `python3 scripts/rsi_walk_forward.py` | RSI 评分门槛 Walk-Forward 验证：滚动训练选臂 → 验证段执行 → 静态基线对照 | --bars-json、--fixture、--train-rounds、--test-rounds、--step-rounds |
 | `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |
 | `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | -j、--list、--json、--sources、--no-cache |
 | `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | -j、--no-index、--json、--sources、--no-cache |

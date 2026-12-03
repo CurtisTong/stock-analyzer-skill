@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import tarfile
 from pathlib import Path
 
@@ -98,3 +99,22 @@ class TestPack:
             packed = json.loads(tar.extractfile("manifest.json").read())
         assert names == {"manifest.json", "bars.json.gz"}
         assert packed["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+class TestPackDeterminismAcrossMtime:
+    def test_source_date_epoch_makes_pack_reproducible(self, tmp_path, monkeypatch):
+        """同内容不同 mtime：设 SOURCE_DATE_EPOCH 后 pack 字节必须一致。"""
+        left = tmp_path / "left"
+        right = tmp_path / "right"
+        left.mkdir()
+        right.mkdir()
+        p1 = _write(left / "bars.json.gz", _bars(), gz=True)
+        p2 = right / "bars.json.gz"
+        p2.write_bytes(p1.read_bytes())
+        os.utime(p1, (1_000_000, 1_000_000))
+        os.utime(p2, (2_000_000, 2_000_000))
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+        r1 = pack_evidence(p1, tmp_path / "out1", source="test")
+        r2 = pack_evidence(p2, tmp_path / "out2", source="test")
+        assert r1["sha256"] == r2["sha256"]
+        assert r1["manifest"]["generated_at"] == "1970-01-01T00:00:00+00:00"

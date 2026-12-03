@@ -954,22 +954,28 @@ def analyze(study, hold, split_day):
 def judge_acceptance(result):
     """§8.5 验收自动判定（T+1 口径 + t 收盘对照；polarity 区分「越显著越好」与「维持保守」）。
 
-    每行额外给出 ``status``（pass/fail/insufficient/no_data）与 ``reason``，
-    供报告与迭代驱动消费，避免把「n 不足」写成「通过/不通过」的二值结论。
+    2026-12-03 起：主假设（PRIMARY_PAIRS 内的信号）追加 BH-FDR **q≤0.1 显著性门槛**，
+    并统一最小样本量（默认 30；底背离/超卖/超买沿用 60）。原因：旧规则只看 +10pp 与
+    H1/H2 同向，n 很小或 p 不显著时也可能 pass；q 已在 `analyze()` 里按主假设族做 BH 校正。
+    n 不足仍判 `insufficient`（不是 fail），避免把「没证据」写成「证伪」。
     """
+    qmap = {(r["key"], r["nd"]): r.get("q") for r in result.get("primary") or []}
 
-    def row(key, nd, rule, min_n=0):
+    def row(key, nd, rule, min_n=30, require_q=False):
         sig = result["signals"][key]
         cell = sig["by_hold"][str(nd)]
         t1, close = cell["t1"], cell["close"]
         h1, h2 = cell.get("t1_H1"), cell.get("t1_H2")
-        pass_t1 = bool(t1) and rule(t1, h1, h2)
+        q = qmap.get((key, nd))
+        pass_t1 = bool(t1) and rule(t1, h1, h2) and (not require_q or (q is not None and q <= 0.1))
         if not t1:
             status, reason = "no_data", "no_events"
         elif t1["n"] < min_n:
             status, reason = "insufficient", "n_below_min"
         elif h1 is None or h2 is None:
             status, reason = "insufficient", "missing_half"
+        elif require_q and q is None:
+            status, reason = "insufficient", "missing_q"
         elif pass_t1:
             status, reason = "pass", "meets_threshold"
         else:
@@ -984,6 +990,9 @@ def judge_acceptance(result):
             "h2": h2,
             "close_h1": cell.get("close_H1"),
             "close_h2": cell.get("close_H2"),
+            "q": q,
+            "require_q": require_q,
+            "min_n": min_n,
             "status": status,
             "reason": reason,
             "pass_t1": pass_t1,
@@ -1006,32 +1015,34 @@ def judge_acceptance(result):
     rows = [
         (
             "底背离（辅助加分）",
-            row("div_bot", 10, div_rule, min_n=60),
-            "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向",
+            row("div_bot", 10, div_rule, min_n=60, require_q=True),
+            "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向；BH-FDR q≤0.1",
             "positive",
         ),
-        ("趋势回调（入场过滤）", row("trend_pullback", 20, trend_rule), "20 日 ≥ 基准 +10pp；H1/H2 同向", "positive"),
+        (
+            "趋势回调（入场过滤）",
+            row("trend_pullback", 20, trend_rule, min_n=30, require_q=True),
+            "20 日 ≥ 基准 +10pp；n≥30；H1/H2 同向；BH-FDR q≤0.1",
+            "positive",
+        ),
         (
             "超卖单独（不得单独买入）",
-            row("os30", 10, div_rule, min_n=60),
-            "10 日显著优于基准才需改口径 → 否则维持「需确认」",
+            row("os30", 10, div_rule, min_n=60, require_q=True),
+            "10 日显著优于基准才需改口径 → 否则维持「需确认」；n≥60；H1/H2 同向；q≤0.1",
             "conservative",
         ),
         (
             "超买（不得中期卖出）",
-            row("ob70", 10, div_rule, min_n=60),
-            "10 日显著优于基准才需改口径 → 否则维持「不追高」",
+            row("ob70", 10, div_rule, min_n=60, require_q=True),
+            "10 日显著优于基准才需改口径 → 否则维持「不追高」；n≥60；H1/H2 同向；q≤0.1",
             "conservative",
         ),
-        ("多周期全<30", row("mp_all_low", 10, trend_rule), "10 日 ≥ +10pp 且 H1/H2 同向（n 另看）", "positive"),
-        ("顶背离", row("div_top", 10, trend_rule), "10 日 ≥ +10pp 且 H1/H2 同向", "positive"),
+        ("多周期全<30", row("mp_all_low", 10, trend_rule, min_n=30), "10 日 ≥ +10pp 且 H1/H2 同向（n≥30）", "positive"),
+        ("顶背离", row("div_top", 10, trend_rule, min_n=30), "10 日 ≥ +10pp 且 H1/H2 同向（n≥30）", "positive"),
     ]
     return [{"hypothesis": h, **r, "criterion": c, "polarity": pol} for h, r, c, pol in rows]
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# 报告渲染
-# ────────────────────────────────────────────────────────────────────────────
 def _s_cell(s, kind):
     """统计单元格式化：kind=win|ex|mean|med|n。"""
     if not s:

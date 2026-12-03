@@ -1,14 +1,20 @@
 {
-  "schema_version": 1,
-  "generated_at": "2026-12-02T05:48:31+00:00",
+  "schema_version": 3,
+  "generated_at": "2026-12-03T06:31:59+00:00",
   "generator": "scripts/rsi_iteration.py",
   "git": {
-    "commit": "0193abe",
-    "dirty": true
+    "commit": "896f2f3",
+    "dirty": true,
+    "patch_sha256": "7e739fb182e91a3f"
   },
+  "config": {
+    "rsi": "f6134a7103bc",
+    "rsi_pools": "210e7a5183c7"
+  },
+  "decision_rule_version": 1,
   "evidence": {
     "schema_version": 1,
-    "generated_at": "2026-12-02T05:48:31+00:00",
+    "generated_at": "2026-12-03T06:31:59+00:00",
     "source": "synthetic-fixture",
     "n_symbols": 17,
     "n_stocks": 16,
@@ -25,6 +31,25 @@
     "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
     "bundled": true,
     "artifact_status": "bundled",
+    "universe_fingerprint": "e2150e24",
+    "codes": [
+      "sh600000",
+      "sh600001",
+      "sh600002",
+      "sh600003",
+      "sh600004",
+      "sh600005",
+      "sh600006",
+      "sh600007",
+      "sh600008",
+      "sh600009",
+      "sh600010",
+      "sh600011",
+      "sh600012",
+      "sh600013",
+      "sh600014",
+      "sh600015"
+    ],
     "params": {
       "warmup": 70,
       "hold": [
@@ -38,8 +63,10 @@
       "score_hold": 10,
       "score_top": 5,
       "n_pools": 1,
-      "require_oos": true
+      "require_oos": true,
+      "skip_score": false
     },
+    "n_pools": 1,
     "split_warning": "",
     "env": {
       "impl": "project",
@@ -66,7 +93,7 @@
       "h1_pp": -5.8816,
       "h2_pp": 19.435,
       "mode": "display_only",
-      "criterion": "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向"
+      "criterion": "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向；BH-FDR q≤0.1"
     },
     "trend_pullback": {
       "label": "趋势回调（入场过滤）",
@@ -79,7 +106,7 @@
       "h1_pp": 7.1993,
       "h2_pp": -13.7736,
       "mode": "display_only",
-      "criterion": "20 日 ≥ 基准 +10pp；H1/H2 同向"
+      "criterion": "20 日 ≥ 基准 +10pp；n≥30；H1/H2 同向；BH-FDR q≤0.1"
     },
     "os30": {
       "label": "超卖单独（不得单独买入）",
@@ -92,7 +119,7 @@
       "h1_pp": 6.1652,
       "h2_pp": -1.9935,
       "mode": "confirm_only",
-      "criterion": "10 日显著优于基准才需改口径 → 否则维持「需确认」"
+      "criterion": "10 日显著优于基准才需改口径 → 否则维持「需确认」；n≥60；H1/H2 同向；q≤0.1"
     },
     "ob70": {
       "label": "超买（不得中期卖出）",
@@ -105,7 +132,7 @@
       "h1_pp": 0.1673,
       "h2_pp": 14.0625,
       "mode": "no_mid_term_sell",
-      "criterion": "10 日显著优于基准才需改口径 → 否则维持「不追高」"
+      "criterion": "10 日显著优于基准才需改口径 → 否则维持「不追高」；n≥60；H1/H2 同向；q≤0.1"
     },
     "mp_all_low": {
       "label": "多周期全<30",
@@ -118,7 +145,7 @@
       "h1_pp": 2.6032,
       "h2_pp": -1.9935,
       "mode": "context_only",
-      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向（n 另看）"
+      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向（n≥30）"
     },
     "div_top": {
       "label": "顶背离",
@@ -131,11 +158,12 @@
       "h1_pp": -12.7391,
       "h2_pp": 14.4935,
       "mode": "risk_hint_only",
-      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向"
+      "criterion": "10 日 ≥ +10pp 且 H1/H2 同向（n≥30）"
     }
   },
   "scoring_gate": {
     "status": "fail",
+    "reason": "below_threshold",
     "hold": 10,
     "top": 5,
     "rounds": 72,
@@ -151,6 +179,22 @@
       "win_rate": 40.2778
     },
     "arms_identical": false,
+    "time_split": {
+      "split_day": "2025-08-01",
+      "h2_rounds": 11,
+      "h2_off": {
+        "total_return": 6.2943,
+        "max_drawdown": -5.381,
+        "win_rate": 63.6364
+      },
+      "h2_on": {
+        "total_return": 2.4251,
+        "max_drawdown": -4.7467,
+        "win_rate": 63.6364
+      },
+      "h2_status": "fail",
+      "h2_reason": "below_threshold"
+    },
     "recommendation": "keep_disabled"
   },
   "adaptive": {
@@ -169,8 +213,85 @@
     "adaptive_enabled": "keep_disabled"
   },
   "pending_action": false,
+  "pending_actions": {},
+  "history": [
+    {
+      "generated_at": "2026-12-03T06:17:53+00:00",
+      "git": {
+        "commit": "896f2f3",
+        "dirty": true
+      },
+      "evidence": {
+        "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
+        "n_pools": 1
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 1,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-03T06:31:59+00:00",
+      "git": {
+        "commit": "896f2f3",
+        "dirty": true,
+        "patch_sha256": "7e739fb182e91a3f"
+      },
+      "evidence": {
+        "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
+        "n_pools": 1
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 1,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    }
+  ],
   "notes": [
     "单池证据不得直接改默认；升级默认需 §8.4 的 ≥2 池 OOS。",
-    "真实行情快照不随仓库分发；用 scripts/rsi_evidence.py pack 交付外部 evidence pack。"
+    "真实行情快照不随仓库分发；用 scripts/rsi_evidence.py pack 交付外部 evidence pack。",
+    "--check 会从 evidence.params 恢复参数逐字段对账；参数/数值/建议漂移即 exit 1。"
   ]
 }

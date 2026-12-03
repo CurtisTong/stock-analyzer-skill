@@ -99,44 +99,53 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
 
     cfg_on 可选：传入自定义"打开臂"配置（用于门槛分项消融）；None 时用 build_arms
     构造的完整开启配置。
+
+    2026-12-03 修正（审查 §P2-18/P2-19）：
+    - 不再原地往输入 bars 写 `_closes` 等私有字段，改为局部 series，避免调用方数据被污染；
+    - 买入端过滤**不可成交**样本：t+1 停牌（volume<=0）或一字板（high==low，开盘即封死
+      无法以开盘价成交）。picks 仍记录全部 top-N（保证两臂评分对齐），收益只按可成交的
+      等权平均；整轮全部不可成交则跳过该轮。
     """
     import technical.scoring as scoring
 
     cfg_off, default_on = build_arms(scoring.get_rsi_config())
     cfg_on = cfg_on if cfg_on is not None else default_on
     orig = scoring.get_rsi_config
+    series = {
+        code: {
+            "closes": [r["close"] for r in meta["rows"]],
+            "opens": [r["open"] for r in meta["rows"]],
+            "highs": [r["high"] for r in meta["rows"]],
+            "lows": [r["low"] for r in meta["rows"]],
+            "vols": [r["volume"] for r in meta["rows"]],
+            "dates": [r["day"] for r in meta["rows"]],
+        }
+        for code, meta in bars.items()
+        if code != INDEX_CODE
+    }
     try:
         scoring.get_rsi_config = lambda: cfg_on if enabled else cfg_off
         rounds = []
-        for code, meta in bars.items():
-            if code == INDEX_CODE:
-                continue
-            meta["_closes"] = [r["close"] for r in meta["rows"]]
-            meta["_opens"] = [r["open"] for r in meta["rows"]]
-            meta["_highs"] = [r["high"] for r in meta["rows"]]
-            meta["_lows"] = [r["low"] for r in meta["rows"]]
-            meta["_vols"] = [r["volume"] for r in meta["rows"]]
-            meta["_dates"] = [r["day"] for r in meta["rows"]]
-        codes = [c for c in bars if c != INDEX_CODE]
+        codes = list(series)
         # 以所有股票共同可用的交易日为日历（取最长者）
-        calendar = max((bars[c]["_dates"] for c in codes), key=len)
-        date_to_index = {c: {d: i for i, d in enumerate(bars[c]["_dates"])} for c in codes}
+        calendar = max((s["dates"] for s in series.values()), key=len)
+        date_to_index = {c: {d: i for i, d in enumerate(s["dates"])} for c, s in series.items()}
         for t in range(WARMUP, len(calendar) - hold - 1, hold):
             day = calendar[t]
             candidates = []
             for code in codes:
+                s = series[code]
                 idx = date_to_index[code].get(day)
-                if idx is None or idx + 1 + hold >= len(bars[code]["_closes"]):
+                if idx is None or idx + 1 + hold >= len(s["closes"]):
                     continue
                 if idx < WARMUP:
                     continue
-                m = bars[code]
                 try:
                     feats = _features(
-                        m["_closes"][: idx + 1],
-                        m["_highs"][: idx + 1],
-                        m["_lows"][: idx + 1],
-                        m["_vols"][: idx + 1],
+                        s["closes"][: idx + 1],
+                        s["highs"][: idx + 1],
+                        s["lows"][: idx + 1],
+                        s["vols"][: idx + 1],
                         code,
                     )
                     score = composite_score(feats, "普通股", env_by_date.get(day, "震荡"))["score"]
@@ -150,12 +159,18 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
             picks = candidates[:top]
             rets = []
             for score, code, idx in picks:
-                m = bars[code]
-                entry = m["_opens"][idx + 1]
-                exit_px = m["_closes"][idx + hold]
-                if entry <= 0:
+                s = series[code]
+                entry_i = idx + 1
+                if s["closes"][idx + hold] is None:
                     continue
-                rets.append(exit_px / entry - 1 - 0.002)  # 0.2% 往返成本
+                entry = s["opens"][entry_i]
+                if entry is None or entry <= 0:
+                    continue
+                if (s["vols"][entry_i] or 0) <= 0:  # 停牌
+                    continue
+                if s["highs"][entry_i] == s["lows"][entry_i]:  # 一字板，开盘无法成交
+                    continue
+                rets.append(s["closes"][idx + hold] / entry - 1 - 0.002)  # 0.2% 往返成本
             if not rets:
                 continue
             rounds.append(

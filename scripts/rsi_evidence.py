@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 from datetime import datetime, timezone
@@ -195,8 +196,12 @@ def pack_evidence(
     """把快照 + 清单 + 可选报告打成一个可交付的 evidence pack。"""
     p = resolve_path(snapshot_path)
     payload = load_snapshot(p)
-    # 用快照文件 mtime 作为清单时间，保证「同一文件字节 → 同一 pack 字节」
-    stamp = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+    # 清单时间：优先 SOURCE_DATE_EPOCH（可复现构建标准），否则回退快照 mtime。
+    # 设了 SOURCE_DATE_EPOCH 时「同一快照字节 + 同一 epoch → 同一 pack 字节」；
+    # 仅靠 mtime 无法跨复制保证确定性（copy 会改 mtime），故不要依赖默认值做归档比对。
+    raw_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    epoch = int(raw_epoch) if raw_epoch and raw_epoch.isdigit() else int(p.stat().st_mtime)
+    stamp = datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds")
     manifest = build_manifest(payload, source=source, snapshot_path=p, generated_at=stamp)
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
     entries: list[tuple[str, bytes]] = [

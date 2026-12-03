@@ -89,6 +89,9 @@
 - **portfolio**: make health default output a one-screen summary
 
 ### Fixed
+- **technical**: RSI 闭环严格对账加固（参数从记录恢复/全字段 diff/配置指纹/多池指纹去重/零效果不放行/双向待办）
+- **technical**: RSI 闭环第二轮加固（H2 时间分段验证/q≤0.1 验收门槛/clean-tree 门禁/停牌与一字板不可成交过滤/回测输入不污染）
+- **technical**: 新增 RSI walk-forward 独立验证（滚动训练选臂/验证段执行/静态基线对照/无前视测试，canonical 双池结论 fail）
 - **scripts**: 空结果按标的有效性分流（A2 方案 B）
 - **fetchers**: baostock login/logout 打印重定向到 stderr
 - **data**: 收盘后 official 刷新 OOS 并纳入财务预热

@@ -12,9 +12,19 @@ python3 scripts/rsi_iteration.py --check --fixture --strict \
   --record tests/fixtures/rsi/synthetic_record.json
 ```
 
-`--fixture` 的完整输出见 `synthetic_record.json`；`synthetic_decision.json`
+`--fixture` 的完整输出见 `synthetic_record.json`（记录 schema v2）；`synthetic_decision.json`
 只保留 CI 需要断言的稳定字段（hash/状态/模式）。任何代码改到「同一输入产生不同决策」
 都会让 CI 失败。
+
+记录 schema v2 起，`--check --strict` 会从 `evidence.params` 恢复参数重跑并逐字段对账
+（数值/参数/建议/待办/分池评分/配置指纹）；重复快照或股票 Jaccard ≥ 0.8 的多池会直接
+exit 2。重新生成合成记录：
+
+```bash
+python3 scripts/rsi_iteration.py --fixture --update-record \
+  --record tests/fixtures/rsi/synthetic_record.json \
+  --out-md /tmp/rsi.md --out-json /tmp/rsi.json
+```
 
 ## 为什么不用真实行情
 
@@ -56,3 +66,17 @@ python3 scripts/rsi_iteration.py \
 
 这两份快照是 `docs/design/rsi-decision.json` 的 canonical 证据；腾讯/东财快照受协议
 限制，只能外置为 evidence pack 做交叉复核。
+
+多池必须独立：各池 sha256 / 股票宇宙指纹互异、任两池 Jaccard < 0.8，否则 `run_pools`
+在跑池前直接拒绝（exit 2）。记录 schema v3 起含 H2 时间分段（`scoring_gate.time_split`）；
+发布前用 `--require-clean` 生成记录（dirty 工作区 exit 2）。canonical 记录可用下面的命令重新生成
+（`history` 会追加一条）：
+
+```bash
+python3 scripts/rsi_iteration.py \
+  --bars-json tests/fixtures/rsi/baostock_core.json.gz \
+  --bars-json tests/fixtures/rsi/baostock_extended.json.gz \
+  --update-record docs/design/rsi-decision.json \
+  --out-md reports/rsi-iteration-YYYY-MM-DD.md \
+  --out-json reports/rsi-iteration-YYYY-MM-DD.json
+```
