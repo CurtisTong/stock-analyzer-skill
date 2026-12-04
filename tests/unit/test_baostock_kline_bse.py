@@ -74,7 +74,7 @@ class TestBaostockBackoffThrottle:
         def _reset():
             with mod._failure_lock:
                 mod._consecutive_failures = 0
-                mod._last_backoff_ts = 0.0
+                mod._last_backoff_ts = float("-inf")
 
         _reset()
         fake = self._FakeClock()

@@ -70,7 +70,7 @@
 - **CI 可选依赖缺失导致的假红（5 个用例）**：`test_baostock_stdout_purity` 在未装 baostock 时 monkeypatch 不存在的 `bs` 属性直接报错（改 `raising=False`）；`test_akshare_fetcher_writes_amount_none` 在未装 akshare 时 `ak` 未定义、异常被兜底吞掉（fetcher 显式 `ak = None`）；`test_backtest_cli_alias` 断言 argparse 固定拼接形式，3.13 及更早版本输出格式不同（改为「同一选项行同时出现两个 flag」）；`chan.py` 的 `valid=false` 路径只写 JSON 不写 stderr（补人类可读失败提示，符合聚合 CLI 失败契约）。
 - **CI 时区假红（UTC 主机，2 个用例）**：`test_data_zt_market` 用 naive `datetime.now()`（本机墙钟）构造缓存时间戳，而 `market_snapshot._is_fresh` 按**北京时间**判定（P2-6）；GitHub runner 是 UTC，时间戳被当成北京墙上钟解释后差 8 小时 → 缓存误判过期，CI 三个 Python 版本全红（本地 Asia/Shanghai 因此漏检）。改为注入固定北京时间时钟 `FIXED_NOW`，并补「naive 旧缓存按北京墙上钟解释」的回归用例。
 - **CI test job 超时与可观测性**：`test-suite.yml` 的 `--timeout=60` 在共享 runner 上偏紧（单跑实测最慢 36.6s，release test job 总时长 ~9 分钟），放宽到 `--timeout=180`（与 nightly-network 同口径）；失败时把 `FAILED/ERROR` 用例、超时线索与尾部摘要以 `::error::` / `::warning::` 注解输出——公共仓库 job 日志需鉴权，注解可匿名读取，正是靠它定位到下面这条 CI 假红。
-- **CI 假红：baostock 退避用例顺序依赖**：`test_p1_improvements.TestBaostockIpRisk` 的 fixture 只重置连续失败计数，未重置模块级 `_last_backoff_ts`（「5 分钟内最多退避一次」节流窗口）；同 worker 内先前用例（`test_baostock_kline_bse`）触发过退避时，本用例的 sleep 被跳过，`call_count` 断言稳定失败（CI 的 xdist 分片顺序可复现，本地未复现）。fixture 改为固定起点 `0.0`，并在退出时还原外层状态。
+- **CI 假红 / 生产缺陷：baostock 退避在「新启动主机」上失效**：退避节流条件为 `time.monotonic() - _last_backoff_ts >= 300`，而 `_last_backoff_ts` 初值写成 `0.0`；`monotonic()` 是自开机计的 uptime，GitHub runner 新启动 VM 的 uptime 常 < 300s，首次退避因此被静默跳过（生产同缺陷：主机启动 5 分钟内 baostock 连续失败不退避）。初值改为 `float("-inf")`「从未退避」哨兵；测试注入假时钟（uptime=100s）锁定该场景，`TestBaostockIpRisk` fixture 同步用 `-inf` 并在退出时还原外层状态。
 
 ### Documentation
 - `CLAUDE.md` 新增「测试时点（新鲜度 / 过期判定）」开发约定：禁止写死日期断言新鲜度（含 `_build_kline_quality` → `stale_trading_days` 这类传递调用），固化五种时钟注入姿势与 AST 自查方法。

@@ -112,21 +112,18 @@ class TestAksharePickCol:
 class TestBaostockIpRisk:
     @pytest.fixture(autouse=True)
     def _reset_failures(self):
-        """每个测试前重置连续失败计数**与退避时间戳**。
+        """每个测试前重置连续失败计数与「从未退避」哨兵，退出时还原外层状态。
 
-        _last_backoff_ts 是模块级 monotonic 时间戳，退避按「5 分钟内最多一次」节流。
-        只重置 _consecutive_failures 时，若同 worker 内先前用例（如
-        test_baostock_kline_bse）刚触发过退避，则本类用例落到节流窗口里、sleep
-        被跳过 → test_record_failure_triggers_backoff_at_threshold 的
-        call_count 断言 0 == 1 在 CI 上稳定失败（2026-12-04 实测：xdist 分片顺序
-        不同，本地未复现）。测试用固定起点 0.0 隔离，退出时还原外层状态。
+        _last_backoff_ts 初值是 float("-inf")（从未退避），退避按「5 分钟内最多一次」
+        节流。测试用同一哨兵隔离，避免同 worker 内先前用例（如
+        test_baostock_kline_bse）刚触发过退避时把本类用例落进节流窗口。
         """
         from fetchers.kline import baostock_kline as mod
 
         with mod._failure_lock:
             _prev_backoff_ts = mod._last_backoff_ts
             mod._consecutive_failures = 0
-            mod._last_backoff_ts = 0.0
+            mod._last_backoff_ts = float("-inf")
         yield
         with mod._failure_lock:
             mod._consecutive_failures = 0
@@ -167,15 +164,35 @@ class TestBaostockIpRisk:
         assert risk["ip_ban_suspected"] is True
 
     def test_record_failure_triggers_backoff_at_threshold(self):
-        """连续失败达阈值时触发 sleep 退避（mock time.sleep 验证）。"""
+        """连续失败达阈值时触发 sleep 退避；注入假时钟覆盖「新启动主机」场景。
+
+        2026-12-04 CI 假红回归：`_last_backoff_ts` 初值曾为 0.0，而节流条件是
+        `monotonic() - _last_backoff_ts >= 300`；GitHub runner 是新启动 VM，uptime
+        < 300s 时首次退避被静默跳过（生产同缺陷）。这里用 uptime=100s 的假时钟锁定：
+        初值必须是「从未退避」哨兵，第 3 次失败必须 sleep。
+        """
         from fetchers.kline import baostock_kline as mod
 
-        with patch.object(mod.time, "sleep") as mock_sleep:
+        class _Clock:
+            def __init__(self):
+                self.now = 100.0  # 模拟主机 uptime 仅 100s（小于节流间隔 300s）
+                self.sleeps: list[float] = []
+
+            def monotonic(self) -> float:
+                return self.now
+
+            def sleep(self, seconds: float) -> None:
+                self.sleeps.append(seconds)
+
+        fake = _Clock()
+        with patch.object(mod, "time", fake):
             # 阈值 3 次：前 2 次不 sleep，第 3 次 sleep
             mod._record_failure()
-            assert mock_sleep.call_count == 0
+            assert fake.sleeps == []
             mod._record_failure()
-            assert mock_sleep.call_count == 0
+            assert fake.sleeps == []
             mod._record_failure()
-            assert mock_sleep.call_count == 1
-            mock_sleep.assert_called_with(mod._IP_BAN_BACKOFF_SECONDS)
+            assert fake.sleeps == [mod._IP_BAN_BACKOFF_SECONDS]
+            # 节流窗口内再失败不重复 sleep
+            mod._record_failure()
+            assert fake.sleeps == [mod._IP_BAN_BACKOFF_SECONDS]

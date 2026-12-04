@@ -44,7 +44,10 @@ _IP_BAN_BACKOFF_SECONDS = 60  # 主动退避秒数（避免持续冲击被封 IP
 # 可拖到数十小时并撞 screener 1800s watchdog。剩余失败交给 manager 熔断器收敛。
 _IP_BAN_BACKOFF_INTERVAL_SECONDS = 300  # 5 分钟内最多 sleep 一次
 _consecutive_failures = 0
-_last_backoff_ts = 0.0  # 上次实际退避的 monotonic 时间戳
+# 「从未退避」哨兵：不能用 0.0——time.monotonic() 是自开机计的 uptime，新启动主机
+# （CI runner / 刚重启的机器）uptime < 节流间隔时 `now - 0.0 >= 300` 恒假，首次退避
+# 会被静默跳过（2026-12-04 CI 三版本稳定假红同时暴露的生产缺陷）。
+_last_backoff_ts = float("-inf")  # 上次实际退避的 monotonic 时间戳；-inf = 从未退避
 _failure_lock = threading.Lock()
 
 
