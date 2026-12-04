@@ -112,14 +112,25 @@ class TestAksharePickCol:
 class TestBaostockIpRisk:
     @pytest.fixture(autouse=True)
     def _reset_failures(self):
-        """每个测试前重置连续失败计数。"""
+        """每个测试前重置连续失败计数**与退避时间戳**。
+
+        _last_backoff_ts 是模块级 monotonic 时间戳，退避按「5 分钟内最多一次」节流。
+        只重置 _consecutive_failures 时，若同 worker 内先前用例（如
+        test_baostock_kline_bse）刚触发过退避，则本类用例落到节流窗口里、sleep
+        被跳过 → test_record_failure_triggers_backoff_at_threshold 的
+        call_count 断言 0 == 1 在 CI 上稳定失败（2026-12-04 实测：xdist 分片顺序
+        不同，本地未复现）。测试用固定起点 0.0 隔离，退出时还原外层状态。
+        """
         from fetchers.kline import baostock_kline as mod
 
         with mod._failure_lock:
+            _prev_backoff_ts = mod._last_backoff_ts
             mod._consecutive_failures = 0
+            mod._last_backoff_ts = 0.0
         yield
         with mod._failure_lock:
             mod._consecutive_failures = 0
+            mod._last_backoff_ts = _prev_backoff_ts
 
     def test_record_failure_increments(self):
         from fetchers.kline import baostock_kline as mod
