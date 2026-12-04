@@ -5,7 +5,7 @@
 """
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,6 +14,18 @@ import pytest
 import technical.sentiment
 import data.zt_pool as zt
 import data.market_snapshot as ms
+
+# 生产 _is_fresh / updated 按北京时间判定（P2-6）。测试统一注入固定北京时间时钟：
+# 若用 datetime.now()（本机墙钟）构造时间戳，在 UTC 主机（GitHub runner）上会被
+# 当作北京墙上钟解释，差 8 小时→缓存被判过期，CI 三个 Python 版本全红
+# （2026-12-04 修复；本地 Asia/Shanghai 因此漏检）。
+FIXED_NOW = datetime(2026, 12, 4, 10, 0, tzinfo=timezone(timedelta(hours=8)))
+
+
+@pytest.fixture(autouse=True)
+def _fixed_market_clock(monkeypatch):
+    """把 market_snapshot 的"当前时间"固定为 FIXED_NOW（北京时间，aware）。"""
+    monkeypatch.setattr(ms, "_market_now", lambda: FIXED_NOW)
 
 
 class TestZtNormalizeCode:
@@ -178,13 +190,13 @@ class TestMarketSnapshot:
 
     def test_cache_hit_when_fresh(self, _data_dir):
         path = _data_dir / "market_snapshot.json"
-        path.write_text(json.dumps(self._snapshot(datetime.now().isoformat())), encoding="utf-8")
+        path.write_text(json.dumps(self._snapshot(FIXED_NOW.isoformat())), encoding="utf-8")
         s = ms.get_market_snapshot()
         assert s["source"] == "cache"
         assert s["median_cap"] == 100.0
 
     def test_cache_expired_recomputes(self, _data_dir):
-        stale = datetime.now() - timedelta(hours=2)
+        stale = FIXED_NOW - timedelta(hours=2)
         path = _data_dir / "market_snapshot.json"
         path.write_text(json.dumps(self._snapshot(stale.isoformat())), encoding="utf-8")
 
@@ -228,7 +240,12 @@ class TestMarketSnapshotInternals:
         yield tmp_path
 
     def test_is_fresh_true(self):
-        snap = {"updated": datetime.now().isoformat()}
+        snap = {"updated": FIXED_NOW.isoformat()}
+        assert ms._is_fresh(snap, 3600) is True
+
+    def test_is_fresh_legacy_naive_ts_interpreted_as_beijing(self):
+        """旧缓存写的是 naive 墙钟（无时区）：按北京墙上钟解释（P2-6 兼容口径）。"""
+        snap = {"updated": FIXED_NOW.replace(tzinfo=None).isoformat()}
         assert ms._is_fresh(snap, 3600) is True
 
     def test_is_fresh_missing_updated(self):
@@ -238,7 +255,7 @@ class TestMarketSnapshotInternals:
         assert ms._is_fresh({"updated": "not-a-date"}, 3600) is False
 
     def test_is_fresh_old(self):
-        snap = {"updated": (datetime.now() - timedelta(hours=2)).isoformat()}
+        snap = {"updated": (FIXED_NOW - timedelta(hours=2)).isoformat()}
         assert ms._is_fresh(snap, 3600) is False
 
     def test_load_cache_missing(self, _data_dir):
