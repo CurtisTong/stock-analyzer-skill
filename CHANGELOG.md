@@ -54,6 +54,11 @@
 | 1.12.0 | 2026-06-17 | V2 量化策略平台 + V2.1 维护（合并历史 tag） |
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
+## [Unreleased] - 2026-12-04
+
+### Fixed
+- **technical**: 修复 baostock 退避在新启动主机上失效
+
 ## [1.35.0] - 2026-12-03（RSI walk-forward 独立验证 / 降级遥测拆分 / CHANGELOG 生成器收口）
 ### Added（2026-12-03 RSI walk-forward 独立验证）
 - **新增 `scripts/rsi_walk_forward.py`**：滚动训练选臂 → 验证段执行 → 静态基线对照，内置无前视测试；canonical 双池（core × extended，各 31 股 / 799 根 OOS）判定 **fail**——策略层不得把 RSI 阈值当"已验证 alpha"。`--bars-json` 可重复传入多池；不写决策记录，决策仍由 `rsi_iteration.py` 落 `docs/design/rsi-decision.json`。新增 `tests/unit/test_rsi_walk_forward.py`。
