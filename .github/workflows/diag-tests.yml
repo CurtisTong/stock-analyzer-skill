@@ -1,8 +1,7 @@
 name: diag-tests
 
-# 临时诊断工作流：在 ubuntu-latest（= GitHub runner 同环境）跑测试，
-# 把失败/超时用例通过 ::error:: 注解带出来（公共仓库注解可匿名读取）。
-# 用完即删，不合并到 main。
+# 临时诊断工作流：在 ubuntu-latest（= GitHub runner 同环境）跑 release/CI 的
+# 精确命令（含 coverage），把失败摘要通过注解带出来。用完即删，不合并 main。
 
 on:
   push:
@@ -10,46 +9,40 @@ on:
 
 jobs:
   diag:
-    name: 诊断 ubuntu 测试失败
+    name: 诊断 exact CI 命令
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12"]
     steps:
       - uses: actions/checkout@v4
 
       - name: 设置测试环境
         uses: ./.github/actions/setup-test
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
 
-      - name: 跑测试并上报失败用例
+      - name: 跑 exact CI 命令
         shell: bash
         run: |
           set +e
           python -m pytest tests/ \
             -q \
+            --maxfail=10 \
             -m "not network" \
             --timeout=60 \
             -n auto \
-            --durations=15 \
-            -rf \
+            --durations=10 \
+            --cov=scripts --cov=experts \
+            --cov-fail-under=48 \
             > pytest.out 2>&1
           rc=$?
-          echo "::warning::pytest exit code = ${rc}"
-          # 失败/错误用例（最多 10 条注解，GitHub 单 step 上限）
-          grep -E "^(FAILED|ERROR) " pytest.out | head -10 | while IFS= read -r line; do
+          echo "::warning::exact CI cmd rc=${rc}"
+          # 关键摘要行（coverage 失败/超时/失败用例）
+          grep -E "Required test coverage|Total coverage|FAILED|Timeout|ERROR |failed|passed|skipped" pytest.out | tail -12 | while IFS= read -r line; do
             echo "::error::${line}"
           done
-          # 超时线索
-          grep -Ei "Timeout >|timed out|timeout after" pytest.out | head -5 | while IFS= read -r line; do
-            echo "::notice::${line}"
+          # 尾部原文（压缩成单行注解，便于远端定位）
+          tail -c 2000 pytest.out | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-1800 | while IFS= read -r tail_txt; do
+            echo "::notice::TAIL ${tail_txt}"
           done
-          # 最慢用例
-          grep -E "^[0-9]+\.[0-9]+s " pytest.out | head -8 | while IFS= read -r line; do
-            echo "::notice::SLOW ${line}"
-          done
-          echo "---- tail ----"
-          tail -40 pytest.out
+          echo "==== raw tail ===="
+          tail -30 pytest.out
           exit 0
