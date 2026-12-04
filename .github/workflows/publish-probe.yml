@@ -1,0 +1,49 @@
+name: publish-probe
+
+# 临时探针：用仓库 secret NPM_TOKEN 真实执行 npm publish，并把结果/错误
+# 通过注解带出（公共仓库 job 日志需鉴权，注解可匿名读取）。
+# 成功即完成 v1.35.0 发布；失败则给出 EOTP/ENEEDAUTH/403 等具体原因。用完即删。
+
+on:
+  push:
+    branches: ["diag/ci-tests"]
+
+jobs:
+  probe:
+    name: npm 发布探针
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.35.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+
+      - name: 检查 npm 身份与版本
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set +e
+          echo "package version: $(node -p "require('./package.json').version")"
+          npm whoami --registry=https://registry.npmjs.org > who.out 2>&1
+          rc=$?
+          echo "::warning::whoami rc=${rc}"
+          tail -c 600 who.out | tr '\n' ' ' | while IFS= read -r t; do echo "::warning::WHOAMI ${t}"; done
+
+      - name: 真实发布
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set +e
+          npm publish --access public --registry=https://registry.npmjs.org > pub.out 2>&1
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::notice::npm publish OK（1.35.0 已发布）"
+          else
+            echo "::error::npm publish rc=${rc}"
+            tail -c 1500 pub.out | tr '\n' ' ' | while IFS= read -r t; do echo "::warning::PUB ${t}"; done
+          fi
+          exit "$rc"
