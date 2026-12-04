@@ -28,10 +28,10 @@ jobs:
         run: |
           set +e
           echo "package version: $(node -p "require('./package.json').version")"
+          echo "token_len=${#NODE_AUTH_TOKEN}"
           npm whoami --registry=https://registry.npmjs.org > who.out 2>&1
           rc=$?
-          echo "::warning::whoami rc=${rc}"
-          tail -c 600 who.out | tr '\n' ' ' | while IFS= read -r t; do echo "::warning::WHOAMI ${t}"; done
+          echo "::warning::whoami rc=${rc} out=$(tr '\n' ' ' < who.out | cut -c1-400)"
 
       - name: 真实发布
         env:
@@ -44,6 +44,6 @@ jobs:
             echo "::notice::npm publish OK（1.35.0 已发布）"
           else
             echo "::error::npm publish rc=${rc}"
-            tail -c 1500 pub.out | tr '\n' ' ' | while IFS= read -r t; do echo "::warning::PUB ${t}"; done
+            echo "::warning::PUB $(tail -c 1200 pub.out | tr '\n' ' ')"
           fi
           exit "$rc"
