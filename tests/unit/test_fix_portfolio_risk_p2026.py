@@ -77,12 +77,14 @@ class TestPartialReduceNotAClose:
 
     def test_manual_close_still_starts_cooldown_and_counts(self):
         trades = [_trade("sh600000", -100.0, "2026-11-28", reason="manual")]
-        assert check_cooldown(trades, "sh600000")["triggered"] is True
+        # 显式注入 today：check_cooldown 内部读「现在」，写死日期 + 不注入会在 10 天
+        # 冷却窗口过后稳定假红（本仓 2026-12-09 实测踩中，属 AGENTS.md「测试时点」类）。
+        assert check_cooldown(trades, "sh600000", today="2026-11-29")["triggered"] is True
         assert check_consecutive_losses(trades)["consecutive_losses"] == 1
 
     def test_reduce_to_zero_counts_as_close(self):
         trades = [_trade("sh600000", -100.0, "2026-11-28", reason="reduce_to_zero")]
-        assert check_cooldown(trades, "sh600000")["triggered"] is True
+        assert check_cooldown(trades, "sh600000", today="2026-11-29")["triggered"] is True
 
 
 class TestUndoRollsBackLedger:
