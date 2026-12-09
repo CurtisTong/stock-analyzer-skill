@@ -217,18 +217,26 @@ def test_publish_failure_hint_covers_trusted_publisher_allowed_actions():
     assert "v1.35.0 及之后" in doc, "发布手册必须写明补发仅对 v1.35.0+ tag 有效"
 
 
-def test_post_publish_verification_is_blocking():
-    """发布后「版本查不到」必须让 job 红：这是唯一的发布后防线，不能只 warning。"""
-    text = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert "发布后校验失败" in text
-    assert "set -euo pipefail" in text
+def test_post_publish_verification_is_blocking_but_does_not_block_release():
+    """发布后校验要严格（查不到即红），但必须独立于 Release。
 
-    publish_steps = _steps(_load()["jobs"]["publish"])
-    verify = [step for step in publish_steps if "dist.attestations" in str(step.get("run", ""))]
-    assert len(verify) == 1, "应只有一个 provenance/版本校验步骤"
-    run = str(verify[0]["run"])
-    assert "set -euo pipefail" in run, "校验步骤必须 fail-fast（历史版本是 set -uo pipefail 永不失败）"
-    assert "exit 1" in run, "版本不存在时必须 exit 1"
+    真实事故（2026-12-09）：npm publish 已成功，registry 边缘节点 75s 内仍 404，
+    后置校验假红并连带跳过 GitHub Release，导致「npm 有包、仓库无 Release」。
+    现在：publish job 只做咨询性等待（warning），严格校验放独立 verify job，
+    github-release 不依赖 verify。
+    """
+    data = _load()
+    verify_runs = _joined_runs(data["jobs"]["verify"])
+    assert "发布后校验失败" in verify_runs
+    assert "exit 1" in verify_runs, "版本最终不可见时必须 exit 1"
+    assert "set -euo pipefail" in verify_runs, "严格校验必须 fail-fast"
+    assert "registry.npmjs.org/${PKG_NAME}/${PKG_VERSION}" in verify_runs, "应优先查版本级端点（传播更快）"
+
+    release_needs = [str(x) for x in (data["jobs"]["github-release"].get("needs") or [])]
+    assert "verify" not in release_needs, "Release 不得依赖 could-be-flaky 的发布后校验"
+
+    publish_runs = _joined_runs(data["jobs"]["publish"])
+    assert "::warning::registry 暂未返回" in publish_runs, "publish 内的可见性等待必须降级为警告，不能阻断 Release"
 
 
 def test_github_release_uses_maintained_action_and_json_pack():

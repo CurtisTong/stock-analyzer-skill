@@ -126,7 +126,7 @@ python3 scripts/dev/release.py 1.36.0
 ### 3.3 观察发布
 
 - Actions：https://github.com/CurtisTong/stock-analyzer-skill/actions/workflows/release.yml
-- 4 个 job：`验证发布条件`（门禁）→ `测试验证`（Py3.11/3.12/3.13 全量）→ `发布到 npm` → `创建 GitHub Release`；
+- 5 个 job：`验证发布条件`（门禁）→ `测试验证`（Py3.11/3.12/3.13 全量）→ `发布到 npm` → `发布后校验`（registry 可见性/provenance，独立于 Release）→ `创建 GitHub Release`；
 - 成功后校验：
 
 ```bash
@@ -223,6 +223,7 @@ git push origin main --tags                            # 触发 Release workflow
 | `npm error code EOTP` | 账号强制 2FA，token 不能绕过 | 用 OIDC；或建允许绕过 2FA 的 Granular token |
 | `403 cannot publish over previously published version` | 该版本已存在 | 正常保护；补发走 §4（会跳过 publish） |
 | `provenance attestation` 缺失 | `id-token: write` 缺失 / 仓库私有 | 补权限；私有仓库无法生成 provenance |
+| npm 有包、但 GitHub Release 缺失 | 旧版工作流里后置校验因 registry 传播延迟假红，Release job 被跳过（2026-12-09 实际发生） | 在失败 run 点 **Re-run failed jobs**（会重跑 publish + 被跳过的 Release）；或重新 dispatch（npm 已有版本会自动只补 Release） |
 | OIDC 已配置但仍 403/404 | Trusted publisher 的 **Allowed actions** 未勾选 `npm publish`（2026-09-03 后新建默认只允许 stage publish） | 到包 Settings → Trusted publishing 编辑，勾选直接发布 |
 | 刚配好 trusted publisher 却一直失败 | 超过 **2 天**首次发布期限，配置已过期 | 删除重建，并在 2 天内完成首次发布 |
 

@@ -288,24 +288,73 @@ jobs:
             exit 1
           fi
 
-      - name: 校验 npm 上的版本与 provenance
+      # 注意：这里只做咨询性等待，不阻断后续 Release。真实案例（2026-12-09）：
+      # npm publish 已成功，但 registry 边缘节点 75s 内仍返回 404，导致后置校验
+      # 假红并连带跳过 GitHub Release。严格校验放在独立 job，通过与否都不影响 Release。
+      - name: 咨询性等待 registry 可见
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true'
+        run: |
+          set -uo pipefail
+          PKG_NAME=$(node -p "require('./package.json').name")
+          for i in 1 2 3 4 5; do
+            if curl -fsS --max-time 10 "https://registry.npmjs.org/${PKG_NAME}/${PKG_VERSION}" >/dev/null 2>&1; then
+              echo "::notice::registry 已可见 ${PKG_NAME}@${PKG_VERSION}"
+              exit 0
+            fi
+            sleep $((i * 5))
+          done
+          echo "::warning::registry 暂未返回 ${PKG_NAME}@${PKG_VERSION}（传播延迟），由独立 job「发布后校验」复验；不影响 Release 创建"
+
+  verify:
+    name: 发布后校验
+    needs: [validate, publish]
+    # 独立于 github-release：registry 传播延迟只会让本 job 红，不会吞掉 Release。
+    if: >-
+      always() && needs.publish.result == 'success' &&
+      !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PKG_VERSION: ${{ needs.validate.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: 升级 npm（与 publish job 同口径）
+        run: |
+          set -euo pipefail
+          npm install -g npm@^11.5.1
+
+      - name: 严格校验 registry 可见性与 provenance
         run: |
           set -euo pipefail
           PKG_NAME=$(node -p "require('./package.json').name")
           found=0
-          for i in 1 2 3 4 5; do
-            if npm view "${PKG_NAME}@${PKG_VERSION}" version; then
+          for i in $(seq 1 12); do
+            # 版本级端点比 packument 传播更快；两条路径任一可见即算成功
+            if curl -fsS --max-time 10 "https://registry.npmjs.org/${PKG_NAME}/${PKG_VERSION}" >/dev/null 2>&1; then
               found=1
               break
             fi
-            sleep $((i * 5))
+            if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+              found=1
+              break
+            fi
+            sleep 10
           done
-          # 版本查不到 = 发布没有真正落地，必须让 job 红（这是唯一的发布后防线）
           if [ "$found" -ne 1 ]; then
-            echo "::error::发布后校验失败：npm 上找不到 ${PKG_NAME}@${PKG_VERSION}"
+            echo "::error::发布后校验失败：registry 上找不到 ${PKG_NAME}@${PKG_VERSION}（已等待约 2 分钟）"
             exit 1
           fi
+          echo "::notice::registry 校验通过：${PKG_NAME}@${PKG_VERSION}"
           if npm view "${PKG_NAME}@${PKG_VERSION}" dist.attestations --json 2>/dev/null | grep -q '"provenance"'; then
             echo "::notice::provenance attestation 已生成（npm audit signatures 可校验）"
           else
