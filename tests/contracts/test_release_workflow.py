@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -145,13 +147,25 @@ def test_github_release_attaches_npm_tarball():
 
 
 def test_dispatch_dry_run_skips_real_publish_and_release():
-    """dry_run=true 不得真正发 npm、不得创建 Release（否则「演练」会变成事故）。"""
+    """dry_run=true 不得真正发 npm、不得创建 Release（否则「演练」会变成事故）。
+
+    断言必须落在**真实发布步骤**的 if 上：只检查「某个步骤的 if 提到了 dry_run」时，
+    dry-run 步骤自己就能满足，删掉真实发布的 dry_run 排除条件测试仍会绿。
+    """
     data = _load()
     publish_steps = _steps(data["jobs"]["publish"])
-    dry_run_conditions = [str(step.get("if", "")) for step in publish_steps]
-    assert any(
-        "github.event.inputs.dry_run" in cond for cond in dry_run_conditions
-    ), "publish 步骤必须按 dry_run 分支（演练时不真发 npm）"
+    real_steps = [step for step in publish_steps if "oidc-publish.out" in str(step.get("run", ""))]
+    assert len(real_steps) == 1, "应只有一个真实发布步骤（OIDC/token 兜底在同一段 bash 内）"
+    real_condition = " ".join(str(real_steps[0].get("if", "")).split())
+    assert "github.event.inputs.dry_run" in real_condition, "真实发布步骤必须按 dry_run 分支"
+    assert "!=" in real_condition, "真实发布步骤必须显式排除 dry_run=true（!= 'true'）"
+
+    dry_steps = [step for step in publish_steps if "npm publish --dry-run" in str(step.get("run", ""))]
+    assert len(dry_steps) == 1, "缺少 dry_run 演练步骤"
+    dry_condition = " ".join(str(dry_steps[0].get("if", "")).split())
+    assert (
+        "dry_run" in dry_condition and "should_publish" in dry_condition
+    ), "dry-run 步骤应只在 should_publish=true 时执行（已发布版本 npm 会直接判红）"
 
     release_condition = " ".join(str(data["jobs"]["github-release"]["if"]).split())
     assert "dry_run" in release_condition, "github-release 必须在 dry_run 时跳过"
@@ -160,7 +174,10 @@ def test_dispatch_dry_run_skips_real_publish_and_release():
 def test_same_tag_releases_are_serialized():
     """同一 tag 的发布串行化：重跑不会与进行中的发布并发（npm 版本不可覆盖）。"""
     concurrency = _load().get("concurrency") or {}
-    assert str(concurrency.get("group", "")).startswith("release-"), "concurrency group 应按 tag 隔离"
+    group = str(concurrency.get("group", ""))
+    assert group.startswith("release-"), "concurrency group 应按 tag 隔离"
+    assert "inputs.tag" in group, "workflow_dispatch 补发必须按输入 tag 隔离"
+    assert "github.ref_name" in group, "tag push 必须按 tag 名隔离（不能用 run_id 之类每次唯一的值）"
     assert concurrency.get("cancel-in-progress") is False, "发布中不能被新 run 取消（避免半发布）"
 
 
@@ -182,3 +199,92 @@ def test_release_docs_and_script_are_linked():
     assert "Run workflow" in text, "手册必须覆盖 workflow_dispatch 补发入口"
     assert script.exists(), "缺少 scripts/dev/release.py 一键发版脚本"
     assert "docs/release-process.md" in readme, "README 发版流程必须链接到发布手册"
+
+
+def test_publish_failure_hint_covers_trusted_publisher_allowed_actions():
+    """2026-09-03 后新建 trusted publisher 默认只允许 npm stage publish。
+
+    直连 npm publish 必须勾选 Allowed actions，否则 OIDC 配置正确也会被拒；
+    失败提示与文档必须覆盖这条，否则维护者会照着旧手册反复失败。
+    """
+    runs = _joined_runs(_load()["jobs"]["publish"])
+    assert "Allowed actions" in runs, "发布失败提示必须覆盖 Trusted publisher 的 Allowed actions"
+    assert "npm stage publish" in runs, "提示应说明默认只允许 staged publish"
+
+    doc = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
+    assert "Allowed actions" in doc, "发布手册必须列出 Allowed actions 配置项"
+    assert "2 天" in doc, "发布手册必须写明 trusted publisher 的 2 天首次发布期限"
+    assert "v1.35.0 及之后" in doc, "发布手册必须写明补发仅对 v1.35.0+ tag 有效"
+
+
+def test_post_publish_verification_is_blocking():
+    """发布后「版本查不到」必须让 job 红：这是唯一的发布后防线，不能只 warning。"""
+    text = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "发布后校验失败" in text
+    assert "set -euo pipefail" in text
+
+    publish_steps = _steps(_load()["jobs"]["publish"])
+    verify = [step for step in publish_steps if "dist.attestations" in str(step.get("run", ""))]
+    assert len(verify) == 1, "应只有一个 provenance/版本校验步骤"
+    run = str(verify[0]["run"])
+    assert "set -euo pipefail" in run, "校验步骤必须 fail-fast（历史版本是 set -uo pipefail 永不失败）"
+    assert "exit 1" in run, "版本不存在时必须 exit 1"
+
+
+def test_github_release_uses_maintained_action_and_json_pack():
+    """v2 已停止维护（node20 runtime）；tarball 名用 npm pack --json 解析，别依赖 tail -1。"""
+    job = _load()["jobs"]["github-release"]
+    runs = _joined_runs(job)
+
+    assert "npm pack --silent --json" in runs, "tarball 解析应使用 --json（防 prepack 输出干扰）"
+    release_steps = [
+        step for step in _steps(job) if str(step.get("uses", "")).startswith("softprops/action-gh-release")
+    ]
+    assert release_steps and str(release_steps[0]["uses"]).endswith("@v3"), "action-gh-release v2 已停止维护，应升 v3"
+
+
+def test_npm_latest_guard_shell_truth_table(tmp_path):
+    """抽真值表执行 validate 的 latest 判定脚本（防「永远 should_publish=false」假实现）。"""
+    data = _load()
+    step = next(s for s in _steps(data["jobs"]["validate"]) if "dist-tags.latest" in str(s.get("run", "")))
+    script = tmp_path / "check.sh"
+    script.write_text(str(step["run"]), encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"name": "demo-pkg", "version": "1.35.0"}', encoding="utf-8")
+
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake_npm = fakebin / "npm"
+    fake_npm.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "view" ] && [ "$3" = "dist-tags.latest" ]; then printf "%s" "${FAKE_LATEST}"; exit 0; fi\n'
+        'if [ "$1" = "view" ]; then exit 1; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_npm.chmod(0o755)
+
+    def run_case(version: str, latest: str) -> tuple[str, str]:
+        output = tmp_path / "out"
+        output.write_text("", encoding="utf-8")
+        env = dict(
+            os.environ,
+            VERSION=version,
+            FAKE_LATEST=latest,
+            GITHUB_OUTPUT=str(output),
+            PATH=f"{fakebin}{os.pathsep}{os.environ.get('PATH', '')}",
+        )
+        proc = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env, text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+        return output.read_text(encoding="utf-8"), proc.stdout
+
+    # npm 上没有更高版本 → 正常发布
+    out, _ = run_case("1.35.0", "1.30.0")
+    assert "should_publish=true" in out
+    # latest 已更高（补发旧 tag）→ 跳过发布，避免 latest 回退
+    out, stdout = run_case("1.35.0", "1.36.0")
+    assert "should_publish=false" in out
+    assert "避免 latest 回退" in stdout
+    # latest 缺失 / 非 semver → 降级为正常发布，不误判「已更高」
+    for latest in ("", "undefined"):
+        out, _ = run_case("1.35.0", latest)
+        assert "should_publish=true" in out, f"latest={latest!r} 不应误判为回退"

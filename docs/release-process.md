@@ -38,12 +38,14 @@ GitHub Release 会附上 `npm pack` 产物 `stock-analyzer-skill-X.Y.Z.tgz`：np
    | Repository | `stock-analyzer-skill` |
    | Workflow filename | `release.yml`（**只填文件名**，必须与 `.github/workflows/release.yml` 一致） |
    | Environment | 留空（工作流没有声明 environment） |
+   | Allowed actions | **必须勾选 `npm publish`**（`npm stage publish` 恒允许）。2026-09-03 之后新建的配置默认只允许 `npm stage publish`，不勾选的话本工作流直连 `npm publish` 会被拒 |
 
 3. 保存。配置生效后，可以把仓库 Secret `NPM_TOKEN` 删除——工作流会先走 OIDC，成功即结束。
+4. ⏰ **2 天首次发布期限**：新建的 trusted publisher 配置必须在 **2 天内完成首次成功发布**，否则配置过期（只能删除重建）。配好后请立刻用 §4 的 `Run workflow` 补发 v1.35.0，不要隔几天再试。
 
 > 也可用 npm CLI 配置（npm ≥ 11.15、本机已 `npm login` 且账号开启 2FA）：
 > `npm trust github stock-analyzer-skill --repo CurtisTong/stock-analyzer-skill --file release.yml`
-> 具体参数以 `npm trust --help` / [npm trust 文档](https://docs.npmjs.com/cli/v12/commands/npm-trust) 为准。
+> CLI 同样需要显式允许直接 `npm publish`（参数以 `npm trust --help` / [npm trust 文档](https://docs.npmjs.com/cli/v12/commands/npm-trust) 为准）。
 
 工作流里的约束（改 workflow 时不要破坏，`tests/contracts/test_release_workflow.py` 已锁定）：
 
@@ -138,7 +140,7 @@ npm audit signatures          # 有 OIDC provenance 时可通过
 python3 scripts/dev/sync_version.py --version 1.36.0   # 注意：不会改 package.json，需先手动改
 python3 scripts/dev/sync_skill_test_versions.py
 python3 scripts/dev/sync_version.py --check            # 必须通过
-git add -A && git commit -m "chore(release): 发布 v1.36.0"
+git add -u && git commit -m "chore(release): 发布 v1.36.0"   # 不要 git add -A：工作区常有未跟踪的数据文件
 git tag -a v1.36.0 -m "Release v1.36.0"
 git push origin main --tags                            # 触发 Release workflow
 ```
@@ -154,6 +156,10 @@ git push origin main --tags                            # 触发 Release workflow
 > GitHub → Actions → `Release` → `Run workflow` →
 > - `tag`：输入已存在的 tag（如 `v1.35.0`）
 > - `dry_run`：可选，勾选后只跑门禁 + `npm pack` + `npm publish --dry-run`
+>
+> ⚠️ `dry_run` 只能验证**包内容与版本顺序**，验证不了 OIDC/Trusted Publishing 是否配对：
+> npm 对「未认证的 dry-run 发布」返回成功（只打一行 `This command requires you to be logged in ... (dry-run)` 警告），
+> 真正的 OIDC 校验只有首次真实 publish 才会发生。首次配置请按 §2.1 核对字段后直接补发。
 
 行为矩阵（validate 会先查 npm 上是否已有该版本）：
 
@@ -170,16 +176,18 @@ git push origin main --tags                            # 触发 Release workflow
 
 1. **npm 发布成功但 GitHub Release 创建失败**（历史上 `publish success / release 失败` 会卡住）→ 重跑只补 Release；
 2. **NPM_TOKEN 失效导致 publish 红、Release 未创建**（v1.35.0 的实际情况）→ 配好 OIDC 后重跑，先发 npm 再补 Release；
-3. **只想验证发布配置**（首次配 OIDC）→ `dry_run=true` 跑一遍；
-4. **补发旧版本**（如 v1.34.0 有 tag 但 npm/Release 缺失）→ 若 npm `latest` 已经是更高版本，
-   工作流会跳过 publish（避免 `latest` dist-tag 从 1.35.0 回退到 1.34.0）、只补 GitHub Release。
-   不要在旧 tag 上强行 `npm publish`，需要发布新内容请按常规流程 bump 新版本。
+3. **补发旧版本**（npm `latest` 已是更高版本时）→ 工作流跳过 publish（避免 `latest` dist-tag 回退）、
+   只补 GitHub Release；不要在旧 tag 上强行 `npm publish`，需要发布新内容请按常规流程 bump 新版本。
+4. **适用范围**：补发只对 **v1.35.0 及之后**的 tag 有效——dispatch 会用该 tag 的内容跑新工作流的
+   12 条门禁，而 v1.34.0 及更早的 tag 缺少/late 修正门禁脚本（v1.34.0 的 validate 当时就红过，
+   v1.30.0/v1.32.0 甚至没有 `check_docs_links.py`），会在 validate 阶段失败。更早版本缺 npm 包
+   只能发新版本覆盖，不要试图补发。
 
 ---
 
 ## 5. 发布门禁清单
 
-`release.yml` 的 `validate` job 与 CI / pre-commit 三入口对齐（`scripts/dev/sync_ci_precommit.py --check` 会校验没有漏项），`release.py` 跑同一套命令：
+`release.yml` 的 `validate` job 与 CI / pre-commit 对齐的是**漂移门禁**（`scripts/dev/sync_ci_precommit.py --check` 会校验没有漏项），`release.py` 跑同一套命令。black / ruff / mypy / 安装冒烟只在 CI `checks` 跑，不在发版前复刻——打 tag 前请确认 main 的 CI 是绿的：
 
 | # | 门禁 | 脚本 |
 | :-- | :-- | :-- |
@@ -215,6 +223,8 @@ git push origin main --tags                            # 触发 Release workflow
 | `npm error code EOTP` | 账号强制 2FA，token 不能绕过 | 用 OIDC；或建允许绕过 2FA 的 Granular token |
 | `403 cannot publish over previously published version` | 该版本已存在 | 正常保护；补发走 §4（会跳过 publish） |
 | `provenance attestation` 缺失 | `id-token: write` 缺失 / 仓库私有 | 补权限；私有仓库无法生成 provenance |
+| OIDC 已配置但仍 403/404 | Trusted publisher 的 **Allowed actions** 未勾选 `npm publish`（2026-09-03 后新建默认只允许 stage publish） | 到包 Settings → Trusted publishing 编辑，勾选直接发布 |
+| 刚配好 trusted publisher 却一直失败 | 超过 **2 天**首次发布期限，配置已过期 | 删除重建，并在 2 天内完成首次发布 |
 
 ### 6.2 发布状态恢复矩阵
 
@@ -233,7 +243,21 @@ git push origin main --tags                            # 触发 Release workflow
 - **坏包已发布**：`npm deprecate stock-analyzer-skill@X.Y.Z "原因"` + 立刻发 patch；不要尝试覆盖同版本。
 - **发布卡住**：`concurrency` 保证同一 tag 串行；若上一次 run 卡在审批/超时，取消后重跑即可（幂等）。
 
-### 6.4 本地自查（不发布）
+### 6.4 半成品状态的已知限制
+
+- **dispatch 补发的 provenance 记录的是 main，不是 tag**：OIDC/provenance 由触发运行的分支（默认分支 main）
+  上下文生成，tarball 内容来自 checkout 的 tag；test job 跑的也是 main 的测试代码。补发能发成功，
+  但 attestation 的 `gitCommit` 指向 main HEAD 而非 tag 提交。要求严格一致时，只能基于该版本重新
+  bump 发布新版本（tag push 路径）。
+- **commit 已落、tag/push 失败**：`release.py` 在 commit 后若 tag 或 push 失败会报错退出。此时不要再次
+  跑 `release.py`（目标版本已等于当前版本会被拦）。手工补齐即可：
+  ```bash
+  git tag -a vX.Y.Z -m "Release vX.Y.Z"      # 若 tag 未创建
+  git push origin main && git push origin vX.Y.Z
+  ```
+  若 tag 已推送但 Actions 失败，走 §4 workflow_dispatch 补发。
+
+### 6.5 本地自查（不发布）
 
 ```bash
 python3 -m pytest tests/contracts/test_release_workflow.py -q   # 工作流不变量
@@ -253,4 +277,5 @@ npm pack --dry-run                                               # 包内容白�
 
 ## 8. 变更记录
 
+- **2026-12-09（复核加固）**：独立复核后修正——Trusted publisher 补 `Allowed actions` 与 2 天首次发布期限；`dry_run` 能力边界如实标注；补发范围收敛到 v1.35.0+；发布后校验步骤改为「版本查不到即红」；`--skip-gates` 不再跳过交互确认；`release.py` 修 mypy 返回类型、npm latest 非 semver 降级、单 tag 失败不误报成功；`action-gh-release` 升 v3（v2 已停止维护）。
 - **2026-12-09**：发布链路改造——npm 认证改为 OIDC Trusted Publishing 优先 + NPM_TOKEN 兜底；新增 `workflow_dispatch` 补发/重跑与 `dry_run` 演练；GitHub Release 附 `npm pack` tarball；Node 20 → 22（npm ≥ 11.5.1）；`validate`/`publish`/`github-release` 最小权限化；新增一键发版脚本 `scripts/dev/release.py` 与 `tests/contracts/test_release_workflow.py`。背景：npm 侧长期 token 失效，2026-11 起的发布尝试全部失败（v1.32.0 publish 失败、v1.34.0 validate 失败、v1.35.0 publish 失败），registry 上停留在 1.30.0。

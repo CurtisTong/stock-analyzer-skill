@@ -145,6 +145,10 @@ jobs:
           set -euo pipefail
           PKG_NAME=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('package.json').read_text())['name'])")
           LATEST=$(npm view "${PKG_NAME}" dist-tags.latest 2>/dev/null || true)
+          # npm 对缺失 dist-tag 可能输出空串或 "undefined"；非 semver 一律按「查不到」处理
+          if ! printf '%s' "$LATEST" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            LATEST=""
+          fi
           if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::npm 已有 ${PKG_NAME}@${VERSION}：跳过 publish，仅补建 GitHub Release（可安全重跑）"
@@ -214,20 +218,20 @@ jobs:
           npm pack --dry-run > pack-dryrun.out 2>&1
           tail -20 pack-dryrun.out
 
-      - name: 判定发布认证方式
-        id: auth
+      - name: 打印发布认证方式
         run: |
           set -euo pipefail
           if [ -n "${NPM_TOKEN:-}" ]; then
-            echo "mode=oidc_with_token_fallback" >> "$GITHUB_OUTPUT"
             echo "::notice::检测到 NPM_TOKEN：优先 OIDC 可信发布，失败时回退到 token"
           else
-            echo "mode=oidc" >> "$GITHUB_OUTPUT"
             echo "::notice::未配置 NPM_TOKEN：使用 GitHub OIDC Trusted Publishing（无需 token）"
           fi
 
       - name: 发布到 npm（dry-run）
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        # 已有同版本时 npm 的前置检查会直接判红（cannot publish over...），与演练意图无关
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' &&
+          needs.validate.outputs.should_publish == 'true'
         run: npm publish --dry-run --access public
 
       - name: 发布到 npm
@@ -271,7 +275,8 @@ jobs:
 
           if [ "$publish_ok" -ne 1 ]; then
             echo "::error::npm 发布失败。修复方式二选一："
-            echo "::error::①（推荐）npmjs.com → 包 Settings → Trusted publishing 绑定 GitHub Actions（仓库 + 工作流文件名 release.yml）"
+            echo "::error::①（推荐）npmjs.com → 包 Settings → Trusted publishing 绑定 GitHub Actions（仓库 + 工作流文件名 release.yml），"
+            echo "::error::   且 Allowed actions 必须勾选 npm publish（2026-09-03 后新建配置默认只允许 npm stage publish）"
             echo "::error::② 更新仓库 Secret NPM_TOKEN（Granular Access Token，含 publish 权限）"
             echo "::error::完整步骤见 docs/release-process.md"
             exit 1
@@ -280,13 +285,21 @@ jobs:
       - name: 校验 npm 上的版本与 provenance
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true'
         run: |
-          set -uo pipefail
+          set -euo pipefail
           PKG_NAME=$(node -p "require('./package.json').name")
+          found=0
           for i in 1 2 3 4 5; do
-            if npm view "${PKG_NAME}@${PKG_VERSION}" version; then break; fi
+            if npm view "${PKG_NAME}@${PKG_VERSION}" version; then
+              found=1
+              break
+            fi
             sleep $((i * 5))
           done
-          npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null
+          # 版本查不到 = 发布没有真正落地，必须让 job 红（这是唯一的发布后防线）
+          if [ "$found" -ne 1 ]; then
+            echo "::error::发布后校验失败：npm 上找不到 ${PKG_NAME}@${PKG_VERSION}"
+            exit 1
+          fi
           if npm view "${PKG_NAME}@${PKG_VERSION}" dist.attestations --json 2>/dev/null | grep -q '"provenance"'; then
             echo "::notice::provenance attestation 已生成（npm audit signatures 可校验）"
           else
@@ -348,12 +361,13 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
-          TARBALL=$(npm pack --silent | tail -1)
+          npm pack --silent --json > pack.json
+          TARBALL=$(python3 -c "import json;print(json.load(open('pack.json'))[0]['filename'])")
           test -f "$TARBALL"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
 
       - name: 创建 Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: ${{ needs.validate.outputs.tag }}

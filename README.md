@@ -823,6 +823,8 @@ push tag 后 GitHub Actions 自动执行：门禁 → Py3.11/3.12/3.13 全量测
 补发/重跑**不要重新打 tag**：Actions → `Release` → `Run workflow`，输入已存在的 tag 即可（npm 已有同版本时自动跳过 publish、只补 Release）。
 
 > 完整手册（OIDC 一次性配置 / NPM_TOKEN 兜底 / 故障恢复矩阵 / 回滚策略）：[docs/release-process.md](docs/release-process.md)。
+>
+> ⚠️ 首次配置 npm OIDC 时：必须勾选 `Allowed actions → npm publish`（2026-09 后新建配置默认只允许 staged publish），并在 **2 天内**完成首次发布（超时配置过期）；`dry_run` 验证不了 OIDC 配置，只能验证包内容。
 
 ---
 

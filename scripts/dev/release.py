@@ -144,7 +144,7 @@ def tag_exists_locally(tag: str) -> bool:
     return git("rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False).returncode == 0
 
 
-def tag_exists_on_remote(tag: str) -> bool:
+def tag_exists_on_remote(tag: str) -> bool | None:
     """查远端是否已有该 tag；网络不可用时返回 None（调用方降级为警告）。"""
     proc = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
     if proc.returncode != 0:
@@ -176,7 +176,7 @@ def repo_slug() -> str:
 
 
 def npm_latest_version(package_name: str) -> str | None:
-    """查询 npm 上的 dist-tag latest；npm 不可用/离线时返回 None（不阻断发版）。"""
+    """查询 npm 上的 dist-tag latest；npm 不可用/离线/输出非 semver 时返回 None。"""
     if shutil.which("npm") is None:
         return None
     try:
@@ -185,12 +185,24 @@ def npm_latest_version(package_name: str) -> str | None:
         return None
     if proc.returncode != 0:
         return None
-    return proc.stdout.strip() or None
+    latest = proc.stdout.strip()
+    # npm 对缺失 dist-tag 可能输出空串或 "undefined"，非 semver 一律降级为「查不到」
+    if not SEMVER_RE.match(latest):
+        return None
+    return latest
 
 
 def npm_latest_blocks_release(target: str, latest: str | None) -> bool:
-    """目标版本不高于 npm latest 时禁止发布：补发旧版本不得让 latest dist-tag 回退。"""
-    return bool(latest) and not is_newer(target, latest or "")
+    """目标版本不高于 npm latest 时禁止发布：补发旧版本不得让 latest dist-tag 回退。
+
+    非法的 latest 值按「查不到」处理（返回 False），不得让预检抛裸 ValueError。
+    """
+    if not latest:
+        return False
+    try:
+        return not is_newer(target, latest)
+    except ValueError:
+        return False
 
 
 # ──────────────────────────────────────────────────────────────
@@ -424,13 +436,19 @@ def push_release(tag: str) -> None:
 
 
 def print_next_steps(target: str) -> None:
-    slug = repo_slug()
     package_name = read_package_name()
+    try:
+        slug: str | None = repo_slug()
+    except ReleaseError:
+        slug = None
     print()
     print("🎉 发版提交已推送。接下来：")
-    print(f"   1. 看发布状态：https://github.com/{slug}/actions/workflows/release.yml")
-    print(f"   2. npm 包页面：https://www.npmjs.com/package/{package_name}/v/{target}")
-    print(f"   3. GitHub Release：https://github.com/{slug}/releases/tag/v{target}")
+    if slug:
+        print(f"   1. 看发布状态：https://github.com/{slug}/actions/workflows/release.yml")
+        print(f"   2. npm 包页面：https://www.npmjs.com/package/{package_name}/v/{target}")
+        print(f"   3. GitHub Release：https://github.com/{slug}/releases/tag/v{target}")
+    else:
+        print(f"   （无法解析 origin 仓库地址）npm 页面：https://www.npmjs.com/package/{package_name}/v/{target}")
     print()
     print("   · npm 发布失败 / 只缺 GitHub Release：用 Actions → Release → Run workflow 补发")
     print("     （输入同一个 tag，npm 已有版本时会自动跳过 publish 只补 Release）")
@@ -494,12 +512,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ {exc}", file=sys.stderr)
         return 1
 
-    if not args.skip_gates and not args.yes:
+    if not args.yes:
         if not sys.stdin.isatty():
             print("❌ 非交互终端：确认发版请加 --yes（或先在终端手动跑）", file=sys.stderr)
             git("checkout", "--", ".", check=False)
             return 2
-        answer = input(f"\n确认提交并打 tag v{target} 并发版？[y/N] ").strip().lower()
+        gate_note = "（⚠️ 已跳过发版门禁）" if args.skip_gates else ""
+        answer = input(f"\n确认提交并打 tag v{target} 并发版？{gate_note} [y/N] ").strip().lower()
         if answer not in {"y", "yes"}:
             print("已取消；回滚版本文件修改")
             git("checkout", "--", ".", check=False)
