@@ -163,13 +163,17 @@ git push origin main --tags                            # 触发 Release workflow
 | 已存在 | 缺失 | 跳过 publish（`should_publish=false`），**只补建 Release** |
 | 已存在 | 已存在 | publish / release 均合法跳过，流水线绿（幂等，可随时重跑） |
 | 不存在，publish 失败 | — | 修认证配置（§2）后重跑同一入口 |
+| 不存在，但 npm `latest` 已更高 | 缺失 | 跳过 publish（**不让 latest 回退**），只补 Release；要发新版本走常规发版 |
 | — | — | `dry_run=true`：只演练，不发 npm、不建 Release |
 
 补发的典型场景：
 
 1. **npm 发布成功但 GitHub Release 创建失败**（历史上 `publish success / release 失败` 会卡住）→ 重跑只补 Release；
 2. **NPM_TOKEN 失效导致 publish 红、Release 未创建**（v1.35.0 的实际情况）→ 配好 OIDC 后重跑，先发 npm 再补 Release；
-3. **只想验证发布配置**（首次配 OIDC）→ `dry_run=true` 跑一遍。
+3. **只想验证发布配置**（首次配 OIDC）→ `dry_run=true` 跑一遍；
+4. **补发旧版本**（如 v1.34.0 有 tag 但 npm/Release 缺失）→ 若 npm `latest` 已经是更高版本，
+   工作流会跳过 publish（避免 `latest` dist-tag 从 1.35.0 回退到 1.34.0）、只补 GitHub Release。
+   不要在旧 tag 上强行 `npm publish`，需要发布新内容请按常规流程 bump 新版本。
 
 ---
 

@@ -106,6 +106,19 @@ def test_publish_job_has_token_fallback_written_to_npmrc():
     assert "token-publish.out" in runs, "兜底发布失败时应把诊断输出带出来（公共仓库日志需鉴权）"
 
 
+def test_backfill_never_moves_npm_latest_backwards():
+    """补发旧 tag（如 v1.34.0）时不得把 npm latest dist-tag 从新版本回退。
+
+    工作流用 ``dist-tags.latest`` 判定：目标版本不高于 latest 时 should_publish=false，
+    只补 GitHub Release；否则 ``npm publish`` 默认会把 latest 指到刚发布的旧版本。
+    """
+    runs = _joined_runs(_load()["jobs"]["validate"])
+
+    assert "dist-tags.latest" in runs, "validate 必须读取 npm latest，补发旧 tag 才能避免 latest 回退"
+    assert "sort -V" in runs, "版本比较需要 sort -V 之类的语义化排序（不能用字符串比较）"
+    assert "避免 latest 回退" in runs
+
+
 def test_publish_job_has_dry_run_and_recovery_matrix():
     """dry_run 只演练不发布；失败诊断必须给出 OIDC / token 两条修复路径。"""
     runs = _joined_runs(_load()["jobs"]["publish"])

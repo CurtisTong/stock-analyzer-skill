@@ -165,3 +165,35 @@ def test_ensure_gate_fixtures_creates_missing_but_never_overwrites(tmp_path):
 
 def test_ensure_gate_fixtures_noop_without_fixture(tmp_path):
     assert rel.ensure_gate_fixtures(tmp_path) == []
+
+
+def test_npm_latest_blocks_release():
+    assert rel.npm_latest_blocks_release("1.35.0", "1.35.0") is True
+    assert rel.npm_latest_blocks_release("1.34.0", "1.35.0") is True
+    assert rel.npm_latest_blocks_release("1.36.0", "1.35.0") is False
+    assert rel.npm_latest_blocks_release("1.36.0", None) is False
+
+
+def test_npm_latest_version_returns_none_when_npm_missing(monkeypatch):
+    monkeypatch.setattr(rel.shutil, "which", lambda _name: None)
+    assert rel.npm_latest_version("stock-analyzer-skill") is None
+
+
+def test_npm_latest_version_reads_stdout(monkeypatch):
+    monkeypatch.setattr(rel.shutil, "which", lambda _name: "/usr/bin/npm")
+    monkeypatch.setattr(
+        rel,
+        "run",
+        lambda *a, **k: __import__("types").SimpleNamespace(returncode=0, stdout="1.36.0\n", stderr=""),
+    )
+    assert rel.npm_latest_version("stock-analyzer-skill") == "1.36.0"
+
+
+def test_npm_latest_version_returns_none_on_failure(monkeypatch):
+    monkeypatch.setattr(rel.shutil, "which", lambda _name: "/usr/bin/npm")
+    monkeypatch.setattr(
+        rel,
+        "run",
+        lambda *a, **k: __import__("types").SimpleNamespace(returncode=1, stdout="", stderr="network error"),
+    )
+    assert rel.npm_latest_version("stock-analyzer-skill") is None

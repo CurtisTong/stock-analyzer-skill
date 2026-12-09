@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -113,9 +114,11 @@ def render_plan(version: str, current: str, date: str, *, skip_gates: bool, no_p
 # ──────────────────────────────────────────────────────────────
 
 
-def run(cmd: list[str], *, check: bool = True, cwd: Path = PKG_ROOT) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], *, check: bool = True, cwd: Path = PKG_ROOT, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
     """执行命令并捕获输出；check=True 时非零退出抛 ReleaseError（带输出尾部）。"""
-    proc = subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False)
+    proc = subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False, timeout=timeout)
     if check and proc.returncode != 0:
         detail = (proc.stdout + proc.stderr).strip()
         tail = "\n".join(detail.splitlines()[-25:])
@@ -170,6 +173,24 @@ def repo_slug() -> str:
     if not match:
         raise ReleaseError(f"无法从 origin URL 解析 owner/repo：{url!r}")
     return match.group("slug")
+
+
+def npm_latest_version(package_name: str) -> str | None:
+    """查询 npm 上的 dist-tag latest；npm 不可用/离线时返回 None（不阻断发版）。"""
+    if shutil.which("npm") is None:
+        return None
+    try:
+        proc = run(["npm", "view", package_name, "dist-tags.latest"], check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
+def npm_latest_blocks_release(target: str, latest: str | None) -> bool:
+    """目标版本不高于 npm latest 时禁止发布：补发旧版本不得让 latest dist-tag 回退。"""
+    return bool(latest) and not is_newer(target, latest or "")
 
 
 # ──────────────────────────────────────────────────────────────
@@ -324,6 +345,15 @@ def preflight(target: str, *, allow_branch: bool) -> list[str]:
         print(f"  ⚠️  无法检查远端 tag {tag}（网络不可用），push 前请自行确认")
     elif remote:
         errors.append(f"远端已存在 tag {tag}，不能重复发版")
+    package_name = read_package_name()
+    latest = npm_latest_version(package_name)
+    if latest is None:
+        print("  ⚠️  无法查询 npm dist-tag latest（npm 未安装/离线），跳过 latest 回退保护")
+    elif npm_latest_blocks_release(target, latest):
+        errors.append(
+            f"npm 上 {package_name} 的 latest 已是 {latest}，目标 {target} 不高于它。"
+            "直接发布会把 latest dist-tag 回退到旧版本；请基于远端最新版本 bump，或确认 npm 上版本状态"
+        )
     changelog = PKG_ROOT / "CHANGELOG.md"
     if not changelog.exists():
         errors.append("CHANGELOG.md 缺失")

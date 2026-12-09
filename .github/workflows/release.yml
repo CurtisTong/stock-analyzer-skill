@@ -144,9 +144,15 @@ jobs:
         run: |
           set -euo pipefail
           PKG_NAME=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('package.json').read_text())['name'])")
+          LATEST=$(npm view "${PKG_NAME}" dist-tags.latest 2>/dev/null || true)
           if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::npm 已有 ${PKG_NAME}@${VERSION}：跳过 publish，仅补建 GitHub Release（可安全重跑）"
+          elif [ -n "$LATEST" ] && [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -1)" = "$LATEST" ] && [ "$LATEST" != "$VERSION" ]; then
+            # 补发旧 tag（如 v1.34.0）时不能把 npm 的 latest dist-tag 从新版本回退到旧版本：
+            # 已发布的新版本留在 latest，旧版本只补 GitHub Release。
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::npm dist-tag latest 已是更高的 ${LATEST}，跳过 ${VERSION} 的发布（避免 latest 回退），只补 GitHub Release"
           else
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           fi
