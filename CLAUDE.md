@@ -146,7 +146,8 @@ scripts/
 - **SKILL.md 版本同步**：`scripts/dev/sync_skill_test_versions.py` 扫描所有 `skills/*/SKILL.md` 的 `version:` 字段，自动构建 `VERSION_OVERRIDES` 同步到 `tests/contracts/test_skill_metadata_sync.py::EXPECTED_SKILLS`；`--check` 模式作为提交前门禁
 - **pre-commit hook**（`.pre-commit-config.yaml`）：`sync-skill-test-versions`（pre-commit stage）自动同步；`check-skill-test-versions`（pre-commit stage）作为提交前验证
 - **GitHub Action**（`.github/actions/setup-test/action.yml`）：CI 测试 job 在 `pip install` 之后跑 `sync_skill_test_versions.py`，确保 release workflow 的 test job 不会因版本漂移而阻塞 publish
-- **版本号同步（8 个目标）**：`scripts/dev/sync_version.py` 以 `package.json` 为单一版本源，同步 `pyproject.toml` + `plugin.json` + `marketplace.json` + `skills/*/SKILL.md` + `methodology.md` + README badge/footer + `docs/product-architecture.md` + 测试常量，另校验 CHANGELOG 最新段（`--check` 门禁，v1.23.1 起）；避免发版时手动多处修改
+- **版本号同步（声明式全目标）**：`scripts/dev/sync_version.py` 以 `package.json` 为单一版本源，同步 `pyproject.toml` + `plugin.json` + `marketplace.json` + `skills/*/SKILL.md` + `methodology.md` + README badge/footer + `docs/product-architecture.md` + `CLAUDE.md` + `docs/INDEX.md` + 测试常量，另校验 CHANGELOG 最新段（`--check` 门禁，v1.23.1 起）；避免发版时手动多处修改
+- **一键发版**：`python3 scripts/dev/release.py X.Y.Z`（`--dry-run` 可预览）串起 bump → 版本/发版日期同步 → 12 条发版门禁 → commit → tag → push；tag push 触发 `.github/workflows/release.yml`（npm OIDC Trusted Publishing + GitHub Release），补发/重跑用 Actions 手动触发同一工作流。详见 [docs/release-process.md](docs/release-process.md)
 - **手动验证**：`python3 scripts/dev/sync_skill_test_versions.py --check`
 
 ## 开发约定

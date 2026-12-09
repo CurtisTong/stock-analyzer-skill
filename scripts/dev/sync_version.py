@@ -3,7 +3,8 @@
 
 单一版本源：package.json 的 version 字段
 自动更新：SKILL.md、plugin.json、marketplace.json、README.md、测试文件、
-  methodology.md、pyproject.toml、docs/product-architecture.md
+  methodology.md、pyproject.toml、docs/product-architecture.md、
+  CLAUDE.md、docs/INDEX.md
 
 重构为声明式结构--update 和 check 共享同一 VERSION_TARGETS 列表，
   每个条目定义 (label, file_spec, patterns)。
@@ -136,6 +137,31 @@ VERSION_TARGETS: list[tuple[str, str, list[tuple[str, str]]]] = [
             (
                 r'(?P<prefix>self\.assertEqual\(data\.get\("version"\), ")' + _VER + r'(?P<suffix>")',
                 r"\g<prefix>{version}\g<suffix>",
+            )
+        ],
+    ),
+    # CLAUDE.md 项目说明头（「版本：vX.Y.Z | 更新日期：YYYY-MM-DD」）：历史上发版靠
+    # 手工改，v1.35.0 发版提交里才被补上；纳入声明式目标后 --check 能直接拦住漏改。
+    # 只同步版本号，日期由 scripts/dev/release.py 的日期同步负责。
+    (
+        "CLAUDE.md",
+        "CLAUDE.md",
+        [
+            (
+                r"(?m)^(?P<prefix>> 版本：v)" + _VER,
+                r"\g<prefix>{version}",
+            )
+        ],
+    ),
+    # docs/INDEX.md 的「适用文档：stock-analyzer-skill vX.Y.Z」：文档索引导航面声明的
+    # 适用版本，v1.35.0 发版时也是手工同步；纳入门禁避免包版本与索引版本漂移。
+    (
+        "docs/INDEX.md",
+        "docs/INDEX.md",
+        [
+            (
+                r"(?m)^(?P<prefix>> 适用文档：stock-analyzer-skill v)" + _VER,
+                r"\g<prefix>{version}",
             )
         ],
     ),

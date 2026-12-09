@@ -3,12 +3,12 @@
 > 🟢 **一句话**：docs/ 目录下分两层 —— **核心指南**（活跃维护）+ **archive/**（历史归档），按"你是谁 / 你想干啥"两条线分类。
 > 🟡 **只想看一份**？
 > 🆕 新用户 → [quick-start.md](quick-start.md) · 📈 投资者 → [product-architecture.md](product-architecture.md) · 🛠️ 开发者 → [developer-guide.md](developer-guide.md) · 🤝 贡献者 → [CONTRIBUTING.md](../CONTRIBUTING.md)
-> ⚫ **文档数（2026-12-03 实测）**：docs/ 共 **89 份** Markdown —— 活跃 **53 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + 上游 issue 草稿 1 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
+> ⚫ **文档数（2026-12-09 实测）**：docs/ 共 **90 份** Markdown —— 活跃 **54 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + 上游 issue 草稿 1 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
 > 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
 
 > 适用文档：stock-analyzer-skill v1.35.0
 > 索引目的：解决 docs/ 目录下"找不到入口"问题
-> 上次核对：2026-12-03（新增 graphify 上游 issue 草稿；计数按实测重算；本索引 **138 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
+> 上次核对：2026-12-09（新增发布流程手册 release-process.md；计数按实测重算；本索引 **141 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
 
 ---
 
@@ -56,6 +56,7 @@
 | 入门 | [developer-guide.md](developer-guide.md) | 项目结构 + BaseFetcher / CircuitBreaker |
 | 入门 | [api-reference.md](api-reference.md) | fetcher 接口 + 数据类型 + 返回格式 |
 | 入门 | [product-architecture.md](product-architecture.md) | 三层架构 + 数据源矩阵 + 行业阈值 |
+| 发布 | [release-process.md](release-process.md) | 发版 / 补发 / npm OIDC / 故障恢复完整手册 |
 | 进阶 | [design/rsi-evidence-loop.md](design/rsi-evidence-loop.md) | RSI 自我迭代闭环：证据快照/打包/决策记录与配置对账 |
 | 进阶 | [archive/reviews/](archive/reviews/) | 历史架构审查（2026-07 系列，含 90+ 技术债修复） |
 
@@ -136,6 +137,7 @@
 | [strategy-validation.md](strategy-validation.md) | 决策（OOS 验证口径 + 一键重跑 + walk-forward 历史截止 `--eval-end-date/--oos-end-date`） | 发版时 |
 | [../methodology.md](../methodology.md) | 决策 | 季度 |
 | [scheduling.md](scheduling.md) | 维护（调度设计） | 季度 |
+| [release-process.md](release-process.md) | 维护（发布与补发：OIDC / NPM_TOKEN 兜底 / 故障恢复 / 回滚） | 发版时 |
 | [graphify-update-shrink-guard.md](graphify-update-shrink-guard.md) | 维护（graphify `--update` 误触缩水保护的上游 issue 草稿，含根因与修法建议） | 一次性 |
 | [persona.md](persona.md) | 审查 | 季度 |
 | [user_expert.md](user_expert.md) | 审查 | 季度 |
@@ -171,6 +173,7 @@
 | 写新策略 | [../scripts/strategies/registry.py](../scripts/strategies/registry.py) 注释 + [../methodology.md](../methodology.md) |
 | 改专家人设 | [../experts/registry.py](../experts/registry.py) + 对应 expert yaml |
 | 看最近改了什么 | [CHANGELOG.md](../CHANGELOG.md) |
+| 要发版 / 补发 | [release-process.md](release-process.md) |
 | 找术语解释 | [../methodology.md §术语表](../methodology.md) |
 | 检查文档质量 | [user_expert.md](user_expert.md) + [visual_expert.md](visual_expert.md) |
 | 翻历史审查报告 | [archive/reviews/](archive/reviews/) |

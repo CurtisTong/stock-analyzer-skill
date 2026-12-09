@@ -69,7 +69,7 @@
 | 不能定位为"选股赚钱工具" | 6 个策略全部未通过外样本验证（2026-12-02 16:39 收盘后经 `oos_refresh.py --official`（K 线+财务预热、串行两池、严格复跑）校验重跑，两池末根统一为 2026-12-02 收盘 bar，复跑指标 delta 全 0、快照指纹与上一轮一致）：balanced 双池 -11.68% / -11.83%（胜率 42.9% / 42.9%，n=54 / 224）；ma_volume_momentum 双池 -14.37% / -22.59%（胜率 28.6% / 35.7%，n=54 / 224）；其余 4 个无 OOS 记录、回落 registry 默认 `in_sample`。均为回测统计量，非收益承诺（`data/strategy_oos_validation.json`） |
 | 门槛不是零 | 运行依赖 Claude Code / ZCode + Python 3.11 + `install.sh` |
 | 真实使用频率在持仓与复盘 | 用户画像的三类核心需求均围绕"今天持仓怎么了"，见 `docs/persona.md` |
-| 差异化在工程而非模型 | 39 fetcher 故障转移（核心链 37）、264 个测试文件（`tests/` 下）、输出模板统一，见 `docs/product-architecture.md` |
+| 差异化在工程而非模型 | 39 fetcher 故障转移（核心链 37）、278 个测试文件（`tests/` 下）、输出模板统一，见 `docs/product-architecture.md` |
 
 ## 七、成功指标
 

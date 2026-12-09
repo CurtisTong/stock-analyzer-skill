@@ -1,22 +1,75 @@
 name: Release
 
+# 发布链路（完整手册见 docs/release-process.md）：
+#   1) 常规发版：python3 scripts/dev/release.py X.Y.Z → bump/门禁/commit/tag/push，
+#      tag push 触发本工作流：validate → test → npm publish → GitHub Release；
+#   2) 补发/重跑：Actions → Release → Run workflow，输入已存在的 tag（如 v1.35.0）。
+#      npm 上已有同版本时自动跳过 publish、只补 GitHub Release；publish 失败可用同一入口重跑；
+#   3) 演练：dry_run=true 只跑门禁 + npm pack + npm publish --dry-run，不发 npm、不建 Release。
+#
+# npm 认证优先走 GitHub OIDC Trusted Publishing（无需 NPM_TOKEN；需在 npmjs.com 包设置里
+# 绑定本仓库 + 本工作流文件名 release.yml），NPM_TOKEN 仅作为兜底（Granular Access Token）。
+# 背景：经典 publish token 自 2025-11 起停用、并已被批量撤销，长期 token 不再是可靠路径。
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（vX.Y.Z，需已存在于远端；用于补发/重跑）"
+        required: true
+        type: string
+      dry_run:
+        description: "演练：只跑门禁与 npm pack --dry-run，不真正发布"
+        required: false
+        default: false
+        type: boolean
 
+# 串行化同一 tag 的发布：重跑/补发不会与进行中的发布并发，避免 npm 重复版本撞车
+concurrency:
+  group: "release-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
+  cancel-in-progress: false
+
+# 最小权限：默认 contents: read；publish job 额外申请 id-token: write（OIDC / provenance），
+# github-release job 额外申请 contents: write（创建 Release）。
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
     name: 验证发布条件
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
       should_publish: ${{ steps.check.outputs.should_publish }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: 解析并校验目标 tag
+        id: version
+        env:
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$DISPATCH_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          # tag 是唯一版本来源：不允许从 package.json 反推版本，否则
+          # 「tag 与 package.json 不一致」这类发版事故会被悄悄放过。
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag「$TAG」格式非法（应为 vX.Y.Z）"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.version.outputs.tag }}
+          fetch-depth: 0
 
       # review 2026-11-27 §4.10（P1）：`validate` 原来只比 package.json 版本 + 查 npm，
       # 不跑版本/契约门禁——即使 CI 是红的、版本文件没同步、CHANGELOG 里还留着旧
@@ -25,14 +78,12 @@ jobs:
       - name: 设置测试环境
         uses: ./.github/actions/setup-test
 
-      - name: 提取版本号
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
       - name: 校验 package.json 版本一致性
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          TAG_VERSION="${{ steps.version.outputs.version }}"
+          set -euo pipefail
+          PKG_VERSION=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('package.json').read_text())['version'])")
           if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
             echo "::error::package.json version ($PKG_VERSION) does not match tag ($TAG_VERSION)"
             exit 1
@@ -40,8 +91,8 @@ jobs:
 
       - name: 发版前门禁：版本文件一致性
         run: |
-          # 8 个版本目标（pyproject/plugin.json/marketplace.json/SKILL.md/README/
-          # methodology/product-architecture/测试常量）任一漂移都不得发版。
+          # 版本目标（pyproject/plugin.json/marketplace.json/SKILL.md/README/
+          # methodology/product-architecture/CLAUDE.md/INDEX/测试常量）任一漂移都不得发版。
           python3 scripts/dev/sync_version.py --check
 
       - name: 发版前门禁：contracts schema 校验
@@ -88,12 +139,14 @@ jobs:
 
       - name: 检查 npm 是否已发布
         id: check
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          # 检查 npm 上是否已有该版本
-          if npm view stock-analyzer-skill@$VERSION version 2>/dev/null; then
+          set -euo pipefail
+          PKG_NAME=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('package.json').read_text())['name'])")
+          if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Version $VERSION already exists on npm, skipping publish"
+            echo "::notice::npm 已有 ${PKG_NAME}@${VERSION}：跳过 publish，仅补建 GitHub Release（可安全重跑）"
           else
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           fi
@@ -115,47 +168,158 @@ jobs:
   publish:
     name: 发布到 npm
     needs: [validate, test]
-    if: needs.validate.outputs.should_publish == 'true'
+    # dry_run 演练也走 publish job（只跑 npm publish --dry-run），便于验证配置；
+    # 正常发布只在 npm 上还没有该版本时执行。
+    if: >-
+      needs.validate.outputs.should_publish == 'true' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # npm Trusted Publishing（OIDC 换短期凭证）与 --provenance 都需要 id-token: write
+      id-token: write
+
+    env:
+      # 兜底 token：为空时完全走 OIDC；注意不要写进 .npmrc，否则 npm 解析
+      # ${NODE_AUTH_TOKEN} 空引用会直接报 "Failed to replace env in config"，
+      # 反而挡掉 OIDC 路径（本 job 的 setup-node 因此不配 registry-url）。
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      PKG_VERSION: ${{ needs.validate.outputs.version }}
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
         with:
-          node-version: 20
-          registry-url: https://registry.npmjs.org
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: 升级 npm（Trusted Publishing 要求 npm >= 11.5.1，Node 22 自带 npm 10）
+        run: |
+          set -euo pipefail
+          npm install -g npm@^11.5.1
+          echo "npm $(npm -v) / node $(node -v)"
 
       - name: 检查包内容
-        run: npm pack --dry-run
+        run: |
+          set -euo pipefail
+          npm pack --dry-run > pack-dryrun.out 2>&1
+          tail -20 pack-dryrun.out
+
+      - name: 判定发布认证方式
+        id: auth
+        run: |
+          set -euo pipefail
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            echo "mode=oidc_with_token_fallback" >> "$GITHUB_OUTPUT"
+            echo "::notice::检测到 NPM_TOKEN：优先 OIDC 可信发布，失败时回退到 token"
+          else
+            echo "mode=oidc" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 NPM_TOKEN：使用 GitHub OIDC Trusted Publishing（无需 token）"
+          fi
+
+      - name: 发布到 npm（dry-run）
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        run: npm publish --dry-run --access public
 
       - name: 发布到 npm
-        run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true'
+        run: |
+          set -uo pipefail
+          PKG_NAME=$(node -p "require('./package.json').name")
+          publish_ok=0
+
+          # 1) OIDC 优先：trusted publishing 配置好后无需任何长期 token。
+          #    npm CLI 检测到 ACTIONS_ID_TOKEN_REQUEST_URL 时自动走 OIDC。
+          if npm publish --access public --provenance > oidc-publish.out 2>&1; then
+            publish_ok=1
+            echo "::notice::OIDC 可信发布成功：${PKG_NAME}@${PKG_VERSION}"
+          else
+            rc=$?
+            echo "::warning::OIDC 可信发布失败（rc=${rc}），输出尾部："
+            tail -c 1500 oidc-publish.out || true
+
+            # 2) token 兜底：OIDC 未配置/不可用时用 NPM_TOKEN（Granular Access Token）。
+            if [ -n "${NPM_TOKEN:-}" ]; then
+              echo "::notice::回退到 NPM_TOKEN 发布"
+              npm config set "//registry.npmjs.org/:_authToken" "$NPM_TOKEN" --location=user
+              if npm publish --access public --provenance > token-publish.out 2>&1; then
+                publish_ok=1
+                echo "::notice::NPM_TOKEN 发布成功：${PKG_NAME}@${PKG_VERSION}"
+              else
+                echo "::error::NPM_TOKEN 发布失败，输出尾部："
+                tail -c 1500 token-publish.out || true
+              fi
+            fi
+          fi
+
+          # 3) 幂等兜底：请求可能已在服务端落库但 CLI 报错（网络抖动/响应丢失）。
+          if [ "$publish_ok" -ne 1 ]; then
+            if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+              echo "::warning::${PKG_NAME}@${PKG_VERSION} 已在 registry 上，按发布成功处理"
+              publish_ok=1
+            fi
+          fi
+
+          if [ "$publish_ok" -ne 1 ]; then
+            echo "::error::npm 发布失败。修复方式二选一："
+            echo "::error::①（推荐）npmjs.com → 包 Settings → Trusted publishing 绑定 GitHub Actions（仓库 + 工作流文件名 release.yml）"
+            echo "::error::② 更新仓库 Secret NPM_TOKEN（Granular Access Token，含 publish 权限）"
+            echo "::error::完整步骤见 docs/release-process.md"
+            exit 1
+          fi
+
+      - name: 校验 npm 上的版本与 provenance
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true'
+        run: |
+          set -uo pipefail
+          PKG_NAME=$(node -p "require('./package.json').name")
+          for i in 1 2 3 4 5; do
+            if npm view "${PKG_NAME}@${PKG_VERSION}" version; then break; fi
+            sleep $((i * 5))
+          done
+          npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null
+          if npm view "${PKG_NAME}@${PKG_VERSION}" dist.attestations --json 2>/dev/null | grep -q '"provenance"'; then
+            echo "::notice::provenance attestation 已生成（npm audit signatures 可校验）"
+          else
+            echo "::warning::未在 registry 上找到 provenance attestation（检查 id-token: write）"
+          fi
 
   github-release:
     name: 创建 GitHub Release
     needs: [validate, test, publish]
-    # review 2026-11-27 §4.10（P1）：原条件要求 publish.result == 'success'，
+    # legacy review 2026-11-27 §4.10（P1）：原条件要求 publish.result == 'success'，
     # 但 publish 在 npm 已有同版本时会 `skipped`（重跑 workflow / 手工补 tag 的
     # 常见场景），于是 GitHub Release **永不创建且没有任何失败信号**。
-    # 修正：只要 validate/test 成功，且「publish 成功」或「本该不发 npm、因此被
+    # 现在：只要 validate/test 成功，且「publish 成功」或「本该不发 npm、因此被
     # 合法跳过」就建 Release；publish 失败（result == 'failure'）仍必须拦住。
     if: >-
       always() && needs.validate.result == 'success' &&
       needs.test.result == 'success' && (needs.publish.result == 'success' ||
-      (needs.publish.result == 'skipped' && needs.validate.outputs.should_publish == 'false'))
+      (needs.publish.result == 'skipped' && needs.validate.outputs.should_publish == 'false')) &&
+      !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
+          ref: ${{ needs.validate.outputs.tag }}
           fetch-depth: 0
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
       - name: 提取当前版本 CHANGELOG
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          VERSION="${{ needs.validate.outputs.version }}"
+          set -euo pipefail
           awk -v ver="$VERSION" '
             /^## \[/ {
               if (found) exit
@@ -167,11 +331,26 @@ jobs:
           if [ ! -s release_notes.md ]; then
             echo "See [CHANGELOG.md](CHANGELOG.md) for details." > release_notes.md
           fi
+          PKG_NAME=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('package.json').read_text())['name'])")
+          {
+            printf '\n---\n\n'
+            printf -- '- npm: https://www.npmjs.com/package/%s/v/%s\n' "$PKG_NAME" "$VERSION"
+            printf -- '- 源码: https://github.com/%s/tree/%s\n' "$GITHUB_REPOSITORY" "${{ needs.validate.outputs.tag }}"
+          } >> release_notes.md
+
+      - name: 打包 npm tarball（npm 不可用时可离线安装 Release 附件）
+        id: pack
+        run: |
+          set -euo pipefail
+          TARBALL=$(npm pack --silent | tail -1)
+          test -f "$TARBALL"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
 
       - name: 创建 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: ${{ needs.validate.outputs.tag }}
           body_path: release_notes.md
           generate_release_notes: false
+          files: ${{ steps.pack.outputs.tarball }}

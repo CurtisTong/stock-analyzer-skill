@@ -812,24 +812,17 @@ Issue / PR / 建议 → [GitHub Repo](https://github.com/CurtisTong/stock-analyz
 ### 发版流程
 
 ```bash
-# 1. bump 版本
-python3 scripts/dev/sync_version.py --version 1.33.1
-
-# 2. 同步测试常量（关键！防止 release CI 阻塞）
-python3 scripts/dev/sync_skill_test_versions.py
-
-# 3. 验证
-python3 scripts/dev/sync_skill_test_versions.py --check
-
-# 4. 提交 + 打 tag + push
-git add -A
-git commit -m "release: v1.33.1 — 定位收敛与可复核性加固"
-git tag -a v1.33.1 -m "Release v1.33.1"
-git push origin main --tags
+# 1. 整理 CHANGELOG：把 [Unreleased] 段改成 `## [X.Y.Z] - YYYY-MM-DD` 并提交
+# 2. 一键发版（bump → 版本/日期同步 → 12 条门禁 → commit → tag → push）
+python3 scripts/dev/release.py 1.36.0 --dry-run   # 先演练
+python3 scripts/dev/release.py 1.36.0             # 正式发版
 ```
 
-> ⚠️ `sync_skill_test_versions.py` 也会被 pre-commit hook 和 release CI 自动调用，
-> 但本地手动跑一次能更早发现问题。
+push tag 后 GitHub Actions 自动执行：门禁 → Py3.11/3.12/3.13 全量测试 → npm 发布（OIDC Trusted Publishing，无需长期 token）→ 创建 GitHub Release（附 `.tgz` 离线安装包）。
+
+补发/重跑**不要重新打 tag**：Actions → `Release` → `Run workflow`，输入已存在的 tag 即可（npm 已有同版本时自动跳过 publish、只补 Release）。
+
+> 完整手册（OIDC 一次性配置 / NPM_TOKEN 兜底 / 故障恢复矩阵 / 回滚策略）：[docs/release-process.md](docs/release-process.md)。
 
 ---
 
