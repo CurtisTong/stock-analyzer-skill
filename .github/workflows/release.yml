@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的 tag（vX.Y.Z，需已存在于远端；用于补发/重跑）"
+        description: "要发布的 tag（如 v1.35.0；v 前缀可省略；需已存在于远端）"
         required: true
         type: string
       dry_run:
@@ -57,10 +57,16 @@ jobs:
           else
             TAG="$GITHUB_REF_NAME"
           fi
-          # tag 是唯一版本来源：不允许从 package.json 反推版本，否则
-          # 「tag 与 package.json 不一致」这类发版事故会被悄悄放过。
+          # 手动补发时允许输入 1.35.0（省 v 前缀）并自动补全；tag 仍是唯一版本来源，
+          # 不允许从 package.json 反推版本，否则「tag 与 package.json 不一致」这类
+          # 发版事故会被悄悄放过。
+          TAG="$(printf '%s' "$TAG" | tr -d '[:space:]')"
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::tag「$TAG」格式非法（应为 vX.Y.Z）"
+            echo "::error::tag「$TAG」格式非法（应为 vX.Y.Z，可省略 v 前缀）"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"

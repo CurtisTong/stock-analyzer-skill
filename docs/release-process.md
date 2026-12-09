@@ -154,7 +154,7 @@ git push origin main --tags                            # 触发 Release workflow
 **任何「tag 已存在但发布不完整」的场景都不要再打新 tag**，用 Actions 手动触发同一个工作流：
 
 > GitHub → Actions → `Release` → `Run workflow` →
-> - `tag`：输入已存在的 tag（如 `v1.35.0`）
+> - `tag`：输入已存在的 tag（如 `v1.35.0`；也可省略 `v` 写 `1.35.0`，工作流会自动补全）
 > - `dry_run`：可选，勾选后只跑门禁 + `npm pack` + `npm publish --dry-run`
 >
 > ⚠️ `dry_run` 只能验证**包内容与版本顺序**，验证不了 OIDC/Trusted Publishing 是否配对：

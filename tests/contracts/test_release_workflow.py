@@ -243,6 +243,40 @@ def test_github_release_uses_maintained_action_and_json_pack():
     assert release_steps and str(release_steps[0]["uses"]).endswith("@v3"), "action-gh-release v2 已停止维护，应升 v3"
 
 
+def test_dispatch_tag_input_normalizes_missing_v_prefix(tmp_path):
+    """手动补发时 `1.35.0` 应自动补全为 `v1.35.0`（首次真实补发就踩过这个坑）。"""
+    data = _load()
+    step = next(s for s in _steps(data["jobs"]["validate"]) if s.get("name") == "解析并校验目标 tag")
+    script = tmp_path / "resolve.sh"
+    script.write_text(str(step["run"]), encoding="utf-8")
+
+    def run_case(ref_name: str, dispatch_tag: str, event: str) -> tuple[int, str]:
+        output = tmp_path / "out"
+        output.write_text("", encoding="utf-8")
+        env = dict(
+            os.environ,
+            GITHUB_EVENT_NAME=event,
+            GITHUB_REF_NAME=ref_name,
+            DISPATCH_TAG=dispatch_tag,
+            GITHUB_OUTPUT=str(output),
+        )
+        proc = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env, text=True, capture_output=True)
+        return proc.returncode, output.read_text(encoding="utf-8")
+
+    # dispatch 输入省略 v → 自动补全
+    rc, out = run_case("main", "1.35.0", "workflow_dispatch")
+    assert rc == 0 and "tag=v1.35.0" in out and "version=1.35.0" in out
+    # dispatch 输入带 v / 前后空格 → 原样归一化
+    rc, out = run_case("main", " v1.35.0 ", "workflow_dispatch")
+    assert rc == 0 and "tag=v1.35.0" in out
+    # tag push 事件用 GITHUB_REF_NAME，不受 DISPATCH_TAG 影响
+    rc, out = run_case("v1.35.0", "", "push")
+    assert rc == 0 and "tag=v1.35.0" in out and "version=1.35.0" in out
+    # 非法输入仍要拦住
+    rc, _ = run_case("main", "release-1.35.0", "workflow_dispatch")
+    assert rc != 0
+
+
 def test_npm_latest_guard_shell_truth_table(tmp_path):
     """抽真值表执行 validate 的 latest 判定脚本（防「永远 should_publish=false」假实现）。"""
     data = _load()
