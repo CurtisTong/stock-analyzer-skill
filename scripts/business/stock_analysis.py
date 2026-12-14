@@ -58,6 +58,7 @@ def _attach_fallback_details(result: dict, domain: str, code: str | None = None)
 
 # 缠论分析最少需要 30 根 K 线
 _MIN_KLINE_DAYS = 30
+MIN_TECHNICAL_BARS = 10
 
 
 class StockAnalysisService:
@@ -174,7 +175,9 @@ def _analyze(
         # (2026-07-21): get_finance 返回 (records, FinanceMeta) tuple
         finance_result = f_finance.result(timeout=45) if f_finance else None
         if isinstance(finance_result, tuple) and len(finance_result) == 2:
-            finance, _finance_meta = finance_result
+            finance, finance_meta = finance_result
+            if getattr(finance_meta, "is_degraded", False) or getattr(finance_meta, "is_stale", False):
+                result["finance_degraded"] = True
         else:
             finance = finance_result or []
     except Exception as e:
@@ -206,6 +209,8 @@ def _analyze(
     # 2. 行情和画像
     if quote:
         result["name"] = quote.name
+        if getattr(quote, "is_minimal", False):
+            result["is_minimal"] = True
         result["price"] = quote.price
         result["change_pct"] = quote.change_pct
         result["profile"] = profile_stock(
@@ -214,18 +219,20 @@ def _analyze(
         )
 
     # 3. K线分析
-    if not kline or len(kline) < 10:
+    kline = _valid_kline_bars(kline or [])
+    if len(kline) < MIN_TECHNICAL_BARS:
         logger.warning(f"K线数据不足: {code}")
         result["warning"] = "K线数据不足"
-        result["data_warnings"].append(f"⚠ K线数据不足（{len(kline) if kline else 0}根，需≥10根），技术面分析将跳过")
+        result["data_warnings"].append(
+            f"⚠ K线数据不足（有效{len(kline)}根，需≥{MIN_TECHNICAL_BARS}根），技术面分析将跳过"
+        )
     else:
         result["kline_count"] = len(kline)
 
         if include_technical:
             result["technical"] = _analyze_technical(kline)
             if result["technical"].get("_technical_error"):
-                # K 线临界（10-59 根）技术面整体失败：标注降级，评分走中性
-                result["data_warnings"].append("⚠ 技术面分析失败（K线数据不足），技术评分按中性处理")
+                result["data_warnings"].append("⚠ 技术面分析失败，暂停综合评分")
 
         if include_chan and len(kline) >= _MIN_KLINE_DAYS:
             result["chan"] = _analyze_chan([b.to_dict() for b in kline])
@@ -237,7 +244,7 @@ def _analyze(
         result["data_warnings"].append("⚠ 财务数据不可用，基本面分析将跳过")
 
     # 5. 综合评分
-    if "technical" in result and "profile" in result:
+    if "technical" in result and not result["technical"].get("_technical_error") and "profile" in result:
         quote_dict = quote.to_dict() if quote else {}
         # 传入真实大盘指数行情（sh000001），而非个股 quote
         result["score"] = _calculate_composite_score(result, quote_dict, index_quote=index_quote)
@@ -379,17 +386,6 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
     tech = result.get("technical", {})
     profile = result.get("profile", {})
     fin = result.get("finance", {})
-
-    # 技术面整体失败（K 线 10-59 根临界）：不产出误导性看空评分
-    if tech.get("_technical_error"):
-        return {
-            "score": 50.0,
-            "grade": "中性",
-            "buy_signals": [],
-            "sell_signals": [],
-            "structured_signals": {},
-            "note": f"技术面数据不足，评分按中性处理（{tech.get('_technical_error')}）",
-        }
 
     features = {
         "ma_system": {"alignment": tech.get("ma", "数据不足")},

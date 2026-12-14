@@ -34,19 +34,19 @@ done
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
-| `python3 scripts/announcements.py` | 东方财富公告 + 研报 | -j、--json、--sources、--no-cache、--debug |
+| `python3 scripts/announcements.py` | 东方财富公告 + 研报 | -j、--json-envelope、--json、--sources、--no-cache |
 | `python3 scripts/backtest.py` | 多因子选股策略回测（thin wrapper） | -v、-h、-j、--version、--help |
 | `python3 scripts/block_trade.py` | 大宗交易查询 | -j、--days、--json、--sources、--no-cache |
 | `python3 scripts/calibration.py` | 专家校准数据管理 CLI | -j、--stock、--direction、--scores、--composite |
 | `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -v、-j、--days、--no-price、--verbose |
 | `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | -j、--pull、--push、--auto、--status |
 | `python3 scripts/cb.py` | 可转债行情查询 | -j、--top、--json、--sources、--no-cache |
-| `python3 scripts/chan.py` | 缠中说禅理论（缠论）实现 | — |
+| `python3 scripts/chan.py` | （无描述） | — |
 | `python3 scripts/chip.py` | 资金面分析 CLI 入口 | -j、--margin、--holders、--top-holders、--chip |
 | `python3 scripts/chip_dist.py` | 成本分布（筹码分布）分析——获利盘/套牢盘、平均成本、主密集区、上方抛压 | -j、--codes、--pool、--window、--bins |
 | `python3 scripts/classifier.py` | A 股个股类型分类器 | — |
 | `python3 scripts/concept.py` | 题材概念板块数据层 | -j、--top、--board、--arbitrage、--scan |
-| `python3 scripts/events.py` | 个股事件日历查询 | -j、--days、--json、--sources、--no-cache |
+| `python3 scripts/events.py` | 个股事件日历查询 | -j、--days、--json-envelope、--json、--sources |
 | `python3 scripts/factor_ic.py` | 因子 IC 评估 CLI（v1.26 阶段 2） | -j、--strategy、--days、--rounds、--top |
 | `python3 scripts/finance.py` | 财务数据查询（多数据源自动切换） | -c、-j、--codes、--periods、--json |
 | `python3 scripts/hot_rank.py` | 热度榜（活跃 Top N） | -v、-j、--version、--top、--days |
@@ -54,17 +54,17 @@ done
 | `python3 scripts/industry_beta.py` | 个股 beta 系数计算（v2.6.0 新增） | -j、--index、--window、--json、--sources |
 | `python3 scripts/init_pool.py` | 首次安装初始化脚本 — 为每个板块拉取前 20 只股票 | -f、-n、-d、-j、--force |
 | `python3 scripts/ipo_calendar.py` | 新股/新债日历查询 | -j、--days、--json、--sources、--no-cache |
-| `python3 scripts/kline.py` | K 线数据查询（多数据源自动切换） | -j、--days、--json、--sources、--no-cache |
+| `python3 scripts/kline.py` | K 线数据查询（多数据源自动切换） | -j、--days、--json-envelope、--json、--sources |
 | `python3 scripts/limit_up.py` | 涨停池与涨停原因归因查询 | -j、--date、--json、--sources、--no-cache |
 | `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | -j、--json、--sources、--no-cache、--debug |
 | `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | -j、--no-sector、--no-portfolio、--no-rotation、--no-northbound |
 | `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | --json |
 | `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | --cache、--sources、--cleanup、--json、--log-json |
-| `python3 scripts/multi_stock_backtest.py` | 外样本多股票回测 + 基准对比（PR-G：解决 71.4% CLAIM 单股过拟合问题） | -j、--codes、--top、--holding-days、--total-days |
+| `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
-| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json、--sources、--no-cache、--debug |
+| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json-envelope、--json、--sources、--no-cache |
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |
 | `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |
 | `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | -j、--list、--json、--sources、--no-cache |

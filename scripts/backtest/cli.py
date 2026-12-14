@@ -139,6 +139,10 @@ def _print_validation_line(report: dict) -> None:
 
 def _print_factor_disclosure(report: dict) -> None:
     """P1-14 / P2：文本模式披露因子降维与幸存者偏差（JSON 已含同名字段）。"""
+    if report.get("ranking_disclosure"):
+        print(report["ranking_disclosure"])
+    if report.get("open_positions"):
+        print(f"期末仍有 {report['open_positions']} 个持仓无法卖出，按最后可用收盘价估值，未扣卖出费用。")
     degraded = report.get("factor_degradation") or []
     if degraded:
         print(f"⚠️  因子降维: {', '.join(degraded)} 无法从回测数据可靠推导，相关因子按缺失口径参与打分")
@@ -659,6 +663,9 @@ def main():
                         )
                         line += f" {scenario_str[:30]:>30}"
                     print(line)
+            disclosure = next((r["ranking_disclosure"] for r in results.values() if r.get("ranking_disclosure")), None)
+            if disclosure:
+                print(disclosure)
             # 基准对比行（多基准每个一行）
             if benchmarks:
                 print("-" * (len(header) + 10))

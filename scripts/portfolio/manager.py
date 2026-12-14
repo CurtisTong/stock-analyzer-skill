@@ -44,18 +44,20 @@ def _example_path() -> Path:
 
 
 # 向后兼容别名
-_data_dir = data_dir
+def _data_dir() -> Path:
+    return data_dir()
+
+
 _file_lock = file_lock
 _raw_write = raw_write
 _atomic_write = atomic_write
 
 
 def _atomic_read(path: Path) -> dict:
-    """原子读取 JSON 文件（已加锁保护）。"""
-    with _file_lock(path, timeout=5.0):
-        if not path.exists():
-            return {}
-        return json.loads(path.read_text(encoding="utf-8"))
+    """读取由原子替换发布的快照。"""
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # 哨兵值：区分"健康报告未传 quotes（自动拉行情）"与"显式传 None（走降级）"
@@ -228,48 +230,57 @@ class PortfolioManager:
     }
 
     def __init__(self, path: Optional[str] = None, virtual: bool = False):
-        if path:
-            self._path = Path(path)
-        elif virtual:
-            self._path = _data_dir() / "portfolio_virtual.json"
-        else:
-            self._path = _portfolio_path()
+        self._path = Path(path) if path else (_data_dir() / "portfolio_virtual.json" if virtual else _portfolio_path())
+        if virtual and self._path.name == "portfolio.json":
+            self._path = self._path.with_name("portfolio_virtual.json")
+        self._is_virtual = virtual or self._path.name == "portfolio_virtual.json"
         self._is_example = False
-        self._is_virtual = virtual
         self._data = self._load()
 
-    def _load(self, acquire_lock: bool = True) -> dict:
-        """加载持仓文件，自动兼容 v1 格式。
+    @property
+    def account_dir(self) -> Path:
+        """实盘沿用原目录，模拟盘和自定义文件按完整文件名隔离附属数据。"""
+        if self._path.name == "portfolio.json":
+            return self._path.parent
+        return self._path.parent / ".portfolio-accounts" / self._path.name
 
-        Args:
-            acquire_lock: 是否获取文件锁。调用方已持锁时传 False 避免死锁。
-        """
+    def trade_log(self):
+        from portfolio.trade_log import TradeLog
 
-        def _do_load() -> dict:
-            if not self._path.exists():
-                # 回退到示例文件
-                ex = _example_path()
-                if ex.exists():
-                    data = json.loads(ex.read_text(encoding="utf-8"))
-                    self._is_example = True
-                else:
-                    # 全新空 portfolio（非示例数据），避免误标 is_example
-                    data = {"version": 2, "positions": [], "watchlist": []}
-                    self._is_example = False
+        return TradeLog(self.account_dir / "trade_log.json")
+
+    def _oplog(self):
+        from portfolio.oplog import OpLog
+
+        return OpLog(self.account_dir / "portfolio_oplog.json")
+
+    @property
+    def guardrails_path(self) -> Path:
+        from portfolio.guardrails import STATE_FILE
+
+        return self.account_dir / STATE_FILE
+
+    def _load(self) -> dict:
+        """写入以原子替换发布，查询直接读取快照，避免生成或改写锁文件。"""
+        if not self._path.exists():
+            # 回退到示例文件
+            ex = _example_path()
+            if ex.exists():
+                data = json.loads(ex.read_text(encoding="utf-8"))
+                self._is_example = True
             else:
-                data = json.loads(self._path.read_text(encoding="utf-8"))
+                # 全新空 portfolio（非示例数据），避免误标 is_example
+                data = {"version": 2, "positions": [], "watchlist": []}
                 self._is_example = False
+        else:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            self._is_example = False
 
-            # v1 向后兼容：只有 codes 列表
-            if data.get("version", 1) == 1 and "codes" in data:
-                data = self._migrate_v1(data)
+        # v1 向后兼容：只有 codes 列表
+        if data.get("version", 1) == 1 and "codes" in data:
+            data = self._migrate_v1(data)
 
-            return data
-
-        if acquire_lock:
-            with _file_lock(self._path, timeout=5.0):
-                return _do_load()
-        return _do_load()
+        return data
 
     def _migrate_v1(self, data: dict) -> dict:
         """将 v1 格式迁移为 v2。"""
@@ -297,8 +308,7 @@ class PortfolioManager:
 
     def reload(self) -> None:
         """重新从磁盘加载数据（用于外部修改后的同步）。"""
-        with _file_lock(self._path, timeout=5.0):
-            self._data = self._load(acquire_lock=False)
+        self._data = self._load()
 
     @property
     def is_virtual(self) -> bool:
@@ -336,7 +346,7 @@ class PortfolioManager:
         """
         with _file_lock(self._path):
             # 重新加载最新数据（_load 内部不获取锁，避免死锁）
-            self._data = self._load(acquire_lock=False)
+            self._data = self._load()
             # 示例回退数据只读：目标文件不存在时从空仓起步，
             # 防止首条写操作把 portfolio_example.json 的示例持仓带进真实文件
             if self._is_example and not self._path.exists():
@@ -350,9 +360,7 @@ class PortfolioManager:
     def _push_oplog(self, op: str, code: str = "", **extra) -> None:
         """操作前推入快照到 OpLog（异常隔离，不影响主操作）。"""
         try:
-            from portfolio.oplog import OpLog
-
-            ol = OpLog()
+            ol = self._oplog()
             snapshot = dict(self._data)
             if self._is_example and not self._path.exists():
                 # 示例回退状态不可作为恢复点：否则 undo 会把示例快照写进真实持仓文件
@@ -364,9 +372,7 @@ class PortfolioManager:
     def _oplog_backfill(self, op: str, **fields) -> None:
         """操作完成后回填最近一条 oplog 的 detail 字段（异常隔离）。"""
         try:
-            from portfolio.oplog import OpLog
-
-            OpLog().update_last(op=op, **fields)
+            self._oplog().update_last(op=op, **fields)
         except Exception as e:
             logger.debug("操作日志回填失败: %s", e)
 
@@ -379,9 +385,7 @@ class PortfolioManager:
             被回滚的操作记录，无记录时返回 None
         """
         try:
-            from portfolio.oplog import OpLog
-
-            ol = OpLog()
+            ol = self._oplog()
             snapshot = ol.undo()
             if snapshot is None:
                 return None
@@ -397,9 +401,7 @@ class PortfolioManager:
     def oplog_history(self, limit: int = 20) -> list:
         """查看操作历史。"""
         try:
-            from portfolio.oplog import OpLog
-
-            ol = OpLog()
+            ol = self._oplog()
             return ol.history(limit)
         except Exception as e:
             # v1.16.0 MEDIUM
@@ -474,7 +476,9 @@ class PortfolioManager:
         """
         rows = self.get_positions_with_pnl(price_lookup)
         position_cost = round(sum(float(p.get("cost_total", 0) or 0) for p in rows), 2)
-        total_assets = self._data.get("total_assets")
+        from portfolio.guardrails import positive_amount
+
+        total_assets = positive_amount(self._data.get("total_assets"))
         if not total_assets:
             return {
                 "total_assets": None,
@@ -484,11 +488,10 @@ class PortfolioManager:
                 "position_ratio_mv": None,
                 "warning": "portfolio.json 未配置 total_assets（元），无法计算实际总仓位",
             }
-        total_assets = float(total_assets)
         ratio_cost = round(position_cost / total_assets * 100, 2) if total_assets else 0.0
         position_mv = None
         ratio_mv = None
-        if price_lookup and rows:
+        if price_lookup and rows and all(p.get("current_price", 0) > 0 for p in rows):
             mv_total = sum(float(p.get("current_price", 0) or 0) * float(p.get("quantity", 0) or 0) for p in rows)
             if mv_total:
                 position_mv = round(mv_total, 2)

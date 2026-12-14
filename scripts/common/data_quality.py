@@ -40,6 +40,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -59,6 +60,8 @@ def _now() -> str:
 
 def _winner_provider(domain: str, code: str | None) -> str | None:
     """本域最近一次成功供数的 provider；不可得返回 None（不臆测）。"""
+    if not code:
+        return None
     try:
         from data import get_last_success_provider
 
@@ -69,6 +72,9 @@ def _winner_provider(domain: str, code: str | None) -> str | None:
 
 def _chain_providers(domain: str, code: str | None) -> list[str]:
     """只读消费现有降级链，拿"试过哪些源"。取不到就当没有（不臆测）。"""
+    # 未指定标的时，管理器返回任意标的的最近一次记录，不能归给本次结果。
+    if not code:
+        return []
     try:
         from data import get_last_fallback_chain
 
@@ -127,7 +133,7 @@ def envelope(
     field_map = field_map or {}
     data: dict[str, Any] = dict(payload)
     missing: list[str] = []
-    degraded: list[str] = [domain for domain in degraded if domain in required]
+    degraded = [domain for domain in degraded if domain in required]
     # P1-7：顶层行情若标记为最小源（THS K 线端点），即使有价也判 quote 域降级，
     # 并把 0 占位估值字段置 None；下游 scoring 不再把 0 当真实估值。
     if data.get("is_minimal") and "quote" in required and "quote" not in failed:
@@ -206,9 +212,7 @@ def envelope(
         "degraded": [_entry(d) for d in degraded],
         "missing_domains": list(missing),
         "degraded_domains": list(degraded),
-        "row_counts": {
-            d: {"missing_rows": int(m), "total_rows": int(t)} for d, (m, t) in stats.items() if t
-        },
+        "row_counts": {d: {"missing_rows": int(m), "total_rows": int(t)} for d, (m, t) in stats.items() if t},
         "degraded_fields": degraded_fields,
         "sources": sources,
         "winners": winners,
@@ -220,11 +224,12 @@ def envelope(
 
 def usable_price(value: Any) -> bool:
     """价格是否可用：None / 非数字 / <=0 都算"没有报价"（0 是占位，不是行情）。"""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return False
     try:
-        return float(value) > 0
-    except (TypeError, ValueError):
+        price = float(value)
+        return isfinite(price) and price > 0
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -289,24 +294,47 @@ def envelope_rows(
     price_key: str = "price",
     extra: Mapping[str, Any] | None = None,
     checked_at: str | None = None,
+    expected_codes: Sequence[str] | None = None,
 ) -> dict:
-    """把 rows 包成 {rows, data_quality}，行情域按 quote_flags() 判级。"""
-    # P1-7：先把最小源的 0 占位估值置 None，再判级/输出，避免下游误用。
+    """行情查询按请求代码去重计数。筛选未指定预期集合时允许正常空结果。"""
+    from common.utils import normalize_quote_code
+
     row_list = neutralize_minimal_quotes(rows)
-    failed, degraded = quote_flags(row_list, price_key=price_key)
-    dict_rows = [row for row in row_list if isinstance(row, Mapping)]
-    bad = sum(1 for row in dict_rows if not usable_price(row.get(price_key)))
-    payload: dict[str, Any] = dict(extra or {})
-    payload["rows"] = row_list
-    return envelope(
-        payload,
+    records = [row for row in row_list if isinstance(row, Mapping)]
+    missing_codes = []
+    providers = []
+    if expected_codes is not None:
+        expected = dict.fromkeys(normalize_quote_code(c) for c in expected_codes)
+        valid = set()
+        for row in records:
+            code = normalize_quote_code(str(row.get("code") or ""))
+            if code in expected and usable_price(row.get(price_key)):
+                valid.add(code)
+        missing_codes = [c for c in expected if c not in valid]
+        bad, total = len(missing_codes), len(expected)
+        providers = list(dict.fromkeys(p for c in expected for p in _chain_providers("quote", c)))
+    else:
+        bad = sum(not usable_price(row.get(price_key)) for row in records)
+        total = len(records)
+
+    failed = bad == total and (expected_codes is not None or total > 0)
+    degraded = bad > 0 or any(_is_minimal_quote(row) for row in records)
+    out = envelope(
+        {**(extra or {}), "rows": row_list},
         required=("quote",),
-        field_map={"quote": ()},
-        failed=failed,
-        degraded=degraded,
-        row_stats={"quote": (bad, len(dict_rows))} if dict_rows else None,
+        failed=("quote",) if failed else (),
+        degraded=("quote",) if degraded else (),
+        events={"quote": providers},
+        row_stats={"quote": (bad, total)} if total else None,
         checked_at=checked_at,
     )
+    quality = out["data_quality"]
+    if expected_codes is not None:
+        quality["missing_codes"] = missing_codes
+    sources = dict.fromkeys(str(r["source"]) for r in records if r.get("source") and usable_price(r.get(price_key)))
+    if sources:
+        quality["winners"]["quote"] = " / ".join(sources)
+    return out
 
 
 def render_header(data_quality: Mapping[str, Any] | None) -> str:
@@ -332,6 +360,7 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     miss_rows, total_rows = _rows_of(missing)
     deg_rows, deg_total = _rows_of(degraded)
     row_counts = dq.get("row_counts") or {}
+    unit, label = ("根", "根K线") if required == ["kline"] else ("只", "只报价")
     if row_counts:
         total_rows = sum(int(v.get("total_rows", 0)) for v in row_counts.values())
         miss_rows = sum(int(v.get("missing_rows", 0)) for v in row_counts.values())
@@ -343,7 +372,7 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
         src = " / ".join(dict.fromkeys(winners.values())) or " / ".join(
             dict.fromkeys(p for providers in sources.values() for p in providers)
         )
-        count = f"{total_rows - miss_rows}/{total_rows} 只报价" if total_rows else f"{total}/{total}"
+        count = f"{total_rows - miss_rows}/{total_rows} {label}" if total_rows else f"{total}/{total}"
         if not src:
             return f"> 数据完整性：{STATUS_OK} {count} · 数据源 未记录 · {checked}"
         return f"> 数据完整性：{STATUS_OK} {count} · 数据源 {src} · {checked}"
@@ -352,7 +381,7 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     for item in missing:
         domain = item.get("domain") if isinstance(item, Mapping) else str(item)
         if isinstance(item, Mapping) and item.get("total_rows"):
-            bits.append(f"{domain}（缺失 {item['total_rows']} 只）")
+            bits.append(f"{domain}（缺失 {item['total_rows']} {unit}）")
         else:
             bits.append(f"{domain}（缺失）")
     for item in degraded:
@@ -361,7 +390,11 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             providers = sources.get(domain) or []
             suffix = f"{' → '.join(providers)}" if providers else "降级源"
             if item.get("total_rows"):
-                bits.append(f"{domain}（{suffix}，缺 {item.get('missing_rows', 0)} 只）")
+                missing_count = item.get("missing_rows", 0)
+                if missing_count and not providers:
+                    bits.append(f"{domain}（缺 {missing_count} {unit}）")
+                else:
+                    bits.append(f"{domain}（{suffix}，缺 {missing_count} {unit}）")
             else:
                 bits.append(f"{domain}（{suffix}）")
         else:
@@ -370,9 +403,9 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             bits.append(f"{domain}（{' → '.join(providers) if providers else '降级源'}）")
     detail = "、".join(bits) if bits else "见 degraded_fields"
     allowed = dq.get("conclusions_allowed")
-    tail = "结论仅供参考" if allowed is False else ""
+    tail = "仅列事实和待核项，暂停方向与仓位判断" if allowed is False else ""
     if total_rows:
-        head_count = f"{total_rows - miss_rows}/{total_rows} 只报价"
+        head_count = f"{total_rows - miss_rows}/{total_rows} {label}"
     elif deg_total:
         head_count = f"{deg_total - deg_rows}/{deg_total} 只报价"
     else:

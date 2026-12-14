@@ -46,7 +46,7 @@ class OpLog:
     }
     """
 
-    def __init__(self, path: Optional[str] = None):
+    def __init__(self, path: str | Path | None = None):
         self._path = Path(path) if path else _oplog_path()
         self._data = self._load()
 

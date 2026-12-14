@@ -52,7 +52,10 @@ def run_backtest(
     Returns:
         回测报告 dict
     """
-    holding_days = holding_days or max(1, days // rounds)
+    if holding_days is None:
+        if rounds <= 0:
+            return {"error": "回测轮数必须为正", "effective_universe_codes": [], "effective_universe_size": 0}
+        holding_days = max(1, days // rounds)
     result = simulate_strategy(
         SimContext(
             strategy_name=strategy_name,
@@ -72,7 +75,7 @@ def run_backtest(
     )
 
     if "error" in result:
-        return {"error": result["error"]}
+        return result
 
     all_returns = result["returns"]
     all_daily_returns = result.get("daily_returns", [])
@@ -164,7 +167,8 @@ def run_backtest(
 
     # 卡玛比率 = 年化收益率 / 最大回撤
     # v1.22.1: 年化改为复利（原线性 total_return×(252/days) 低估正收益年化）
-    annualized_return = ((1 + total_return / 100) ** (252 / days) - 1) * 100 if days > 0 else 0
+    evaluated_days = len(all_daily_returns) or days
+    annualized_return = ((1 + total_return / 100) ** (252 / evaluated_days) - 1) * 100 if evaluated_days > 0 else 0
     calmar_ratio = round(annualized_return / (max_drawdown * 100), 2) if max_drawdown > 0 else 0
 
     # 盈亏比 = 平均盈利 / 平均亏损
@@ -177,7 +181,7 @@ def run_backtest(
     # Sortino 比率 = 年化超额收益 / 下行波动率（仅负收益的 stdev）
     sortino_ratio = _calc_sortino(all_daily_returns, annual_risk_free)
 
-    total_trades = top_n * total_periods
+    total_trades = result.get("total_trades", top_n * total_periods)
 
     # 信息比率（多基准：基于 benchmark_period_returns_map 循环计算）
     # 修复：原实现用 all_daily_returns（多期拼接、不连续）与 benchmark_returns
@@ -190,7 +194,13 @@ def run_backtest(
     alphas: dict[str, float] = {}
     betas: dict[str, float] = {}
     excess_sharpes: dict[str, float] = {}
-    periods_per_year = 252 / holding_days if holding_days > 0 else 0
+    # 基准与策略使用相同持有区间，顺延成交会改变实际平均持有期。
+    mean_days = (
+        sum(p.get("holding_days") or holding_days for p in period_dates) / len(period_dates)
+        if period_dates
+        else holding_days
+    )
+    periods_per_year = 252 / mean_days if mean_days > 0 else 0
     annual_risk_free = 0.03  # 与本文件 Sharpe 口径一致
     for bm, bp in benchmark_period_returns_map.items():
         n_periods = min(len(all_returns), len(bp))
@@ -236,7 +246,7 @@ def run_backtest(
     excess_sharpe_value = next(iter(excess_sharpes.values()), None)
 
     # 换手率估算
-    annual_turnover = (252 / holding_days) * top_n if holding_days > 0 else 0
+    annual_turnover = 252 * total_trades / evaluated_days if evaluated_days > 0 else 0
 
     # 分位置胜率
     round_results = [result]
@@ -266,6 +276,9 @@ def run_backtest(
         "calmar_ratio": calmar_ratio,
         "profit_loss_ratio": profit_loss_ratio,
         "total_trades": total_trades,
+        "evaluated_days": evaluated_days,
+        "open_positions": result.get("open_positions", 0),
+        "ranking_disclosure": result.get("ranking_disclosure"),
         "annual_turnover": round(annual_turnover),
         "win_by_position": win_by_position,
         "benchmark": (benchmark if isinstance(benchmark, list) else (benchmark or "none")),
@@ -280,6 +293,7 @@ def run_backtest(
         "survivorship_bias_disclosure": result.get("survivorship_bias_disclosure"),
         # P1-15 联动：真实入池股票数（引擎原始结果同时保留在 round_details[0]）
         "effective_universe_size": result.get("effective_universe_size"),
+        "effective_universe_codes": result.get("effective_universe_codes", []),
         "meta": {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "data_sources": result.get("data_sources", []),
@@ -363,7 +377,7 @@ def _slice_benchmark_by_period(
         fallback_holding_days: 无日期信息时的回退持有期
 
     Returns:
-        与 period_dates 等长的基准期收益列表（%）
+        与 period_dates 等长的基准期收益列表（%）。任一期不能完整对齐时返回空列表。
     """
     if not bm_dates or not period_dates:
         return []
@@ -373,23 +387,20 @@ def _slice_benchmark_by_period(
         start = period.get("start")
         hold = period.get("holding_days") or fallback_holding_days
         if not start:
-            out.append(0.0)
-            continue
+            return []
         idx = date_index.get(str(start))
         if idx is None:
-            # 该期的选股日不在基准序列里（基准数据不足/停牌）——跳过该期，
-            # 而不是拿别的期的收益来充数（那会制造错位）
-            out.append(0.0)
-            continue
+            # 缺少同期基准时放弃该基准的相对指标，避免补零或跨期错配。
+            return []
         # 策略在**选股日收盘**入场（entry_price = bars[start].close），
         # 持有 hold 天 → 覆盖选股日**次日**起的 hold 个日收益。
         # bm_returns[idx] 是选股日当天的收益（发生在入场之前），必须跳过，
         # 否则基准期整体前移一天（实测单期偏差可达 3pp、方向可翻转），
         # 污染 IR/alpha/beta/超额夏普。
-        seg = bm_returns[idx + 1 : idx + 1 + hold]
-        if not seg:
-            out.append(0.0)
-            continue
+        end = date_index.get(period["end"]) if "end" in period else idx + hold
+        if end is None or end <= idx or end >= len(bm_returns):
+            return []
+        seg = bm_returns[idx + 1 : end + 1]
         cum = 1.0
         for dr in seg:
             cum *= 1 + dr

@@ -27,18 +27,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _initial_capital(manager: "PortfolioManager") -> Optional[float]:
-    """取账户初始资金（portfolio.json 的 total_assets），供权益口径回撤使用。
-
-    缺失或非正数时返回 None——调用方退化为历史行为（累计利润口径）。
-    """
-    try:
-        value = manager._data.get("total_assets")
-        return float(value) if value and float(value) > 0 else None
-    except Exception:
-        return None
-
-
 def _resolve_sell_price(
     manager: "PortfolioManager", code: str, cost: float, sell_price: Optional[float]
 ) -> tuple[float, str]:
@@ -88,9 +76,7 @@ def _record_trade_log(
 ) -> None:
     """记录交易日志（异常隔离，不影响持仓操作）。"""
     try:
-        from portfolio.trade_log import TradeLog
-
-        tl = TradeLog()
+        tl = manager.trade_log()
         tl.record(
             code=code,
             name=name,
@@ -104,21 +90,17 @@ def _record_trade_log(
         # 连亏/回撤熔断只在真实成交发生时才可能触发。显式写在落账层
         # 而非检查函数里（检查必须保持纯读、可重入）。
         try:
-            from portfolio.guardrails import sync_breakers
+            from portfolio.guardrails import account_initial_capital, sync_breakers
 
-            # 回撤必须按权益口径（初始资金 + 累计清仓利润）计算。
-            # 不传 initial_capital 时退化为"累计利润"口径：峰值利润很小时
-            # 回撤百分比会被放大到荒谬量级（实测累计利润峰值 +1,100、谷值
-            # -9,559 → 回撤 969%，而真实权益回撤仅 1.5%），产生假熔断并
-            # 硬阻止后续加仓。initial_capital 取 portfolio.json 的 total_assets。
-            sync_breakers(tl.query(), initial_capital=_initial_capital(manager))
+            capital, _ = account_initial_capital(manager._data)
+            sync_breakers(tl.query(limit=None), initial_capital=capital, state_path=manager.guardrails_path)
         except Exception as e:
             logger.debug("熔断状态同步失败: %s", e)
     except Exception as e:
         logger.debug("交易日志记录失败: %s", e)  # 交易日志失败不阻塞持仓操作
 
 
-def _enforce_trading_allowed(code: str) -> None:
+def _enforce_trading_allowed(manager: "PortfolioManager", code: str) -> None:
     """保护机制硬阻止（v1.31 接线）：熔断/冷却期内拒绝加仓。
 
     任何失败（guardrails 不可用、状态文件异常）都放行——保护机制
@@ -127,7 +109,7 @@ def _enforce_trading_allowed(code: str) -> None:
     try:
         from portfolio.guardrails import is_trading_allowed
 
-        allowed, reason = is_trading_allowed(code, cooldown_codes=[code])
+        allowed, reason = is_trading_allowed(code, cooldown_codes=[code], state_path=manager.guardrails_path)
         if not allowed:
             raise ValueError(f"保护机制硬阻止：{reason}；确认知情后可加 force=True 越过")
     except ValueError:
@@ -173,7 +155,7 @@ def add_position(
     if not force:
         # v1.31 接线：is_trading_allowed 此前面世即孤儿（仅测试调用），
         # 熔断/冷却状态落了盘却拦不住任何一次真实加仓（审查 P1）
-        _enforce_trading_allowed(code)
+        _enforce_trading_allowed(manager, code)
     cost_before = _position_cost(manager, code)
     manager._push_oplog("add_position", code=code, cost_before=cost_before, cost_source=cost_source)
     result_holder: dict[str, Any] = {}

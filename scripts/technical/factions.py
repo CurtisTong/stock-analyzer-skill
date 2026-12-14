@@ -28,12 +28,17 @@ _FACTION_ORDER = [
 ]
 
 
+def support_broken(level, price):
+    """按原始价位判断支撑失效，百分比舍入只用于展示。"""
+    return bool(level and price and price > 0 and level >= price)
+
+
 def _status_for_level(level, price, kind="support"):
     """按价位与现价关系判定状态。"""
     if level is None or price is None or price <= 0:
         return "缺失"
     if kind == "support":
-        return "已跌破" if level >= price - _EPS else "待验证"
+        return "已跌破" if support_broken(level, price) else "待验证"
     # 阻力
     return "已突破" if level <= price + _EPS else "待验证"
 

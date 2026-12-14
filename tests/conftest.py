@@ -37,6 +37,19 @@ def _reload_config_loader():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_market_sources(monkeypatch):
+    """隔离上一个用例对同一证券留下的降级链、成功来源和熔断状态。"""
+    import data
+    import fetchers
+
+    monkeypatch.setattr(fetchers, "_managers", {})
+    monkeypatch.setattr(fetchers, "_fetcher_cache", {})
+    data._reset_fetchers()
+    yield
+    data._reset_fetchers()
+
+
+@pytest.fixture(autouse=True)
 def _reset_expert_registry():
     """每个测试前重置 EXPERT_REGISTRY，确保专家注册表隔离。
 

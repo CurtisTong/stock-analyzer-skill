@@ -37,14 +37,14 @@ def macd_full(closes):
 
     # 金叉死叉检测（使用 epsilon 避免浮点噪声；前值门控保持不变）
     signal = 0
-    if has_prev_dea:
+    if prev_dea is not None:
         if prev_dif < prev_dea - _EPS and dif > dea + _EPS:
             signal = 1
         elif prev_dif > prev_dea + _EPS and dif < dea - _EPS:
             signal = -1
 
     # 柱状图趋势：无前值 DEA 时只降级描述字段，不伪造 prev_bar；返回键保持不变
-    if not has_prev_dea:
+    if prev_dea is None:
         bar_trend = "数据不足"
     else:
         prev_bar = (prev_dif - prev_dea) * 2

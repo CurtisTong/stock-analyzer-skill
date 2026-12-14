@@ -52,7 +52,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 
 先查 `scripts/data/sector_stocks.json` 和 `scripts/data/sector_etf.csv`，再按 `../_shared/references/script-catalog.md` 获取核心标的行情+财务+K 线（脚本支持 `-j` JSON 排序）。
 
-**数据完整性字段（P0-4b）**：`sector.py -j` 的板块明细顶层带 `data_quality`（`status/missing/degraded/degraded_fields/sources/conclusions_allowed`）；成分股报价全缺 → `failed`、部分缺 → `degraded`，此时 `conclusions_allowed=false`，不得据此给仓位建议或"可以买/加仓"类结论。`technical.py -j` 同理：K 线/特征不可用时 `kline` 域降级。缺失字段一律 `null`，不得用 0 占位。
+`sector.py -j` 按查询范围去重成分，顶层 `data_quality` 报告总覆盖率，按代码查询时各板块另有自己的 `data_quality`。核对 `missing_codes` 和 `row_counts`。报价全缺为 `failed`，部分缺为 `degraded`。`conclusions_allowed=false` 时只报告事实、影响与待核项。报价完整仍需单独检查财务覆盖率。`technical.py -j` 的 K 线或特征缺失时按其完整性标记降级，缺失字段不得用 0 占位。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 

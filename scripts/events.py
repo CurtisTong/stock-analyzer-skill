@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """个股事件日历查询。
 
-查询指定股票的近期事件（财报披露、解禁、分红、增减持、违规），用于 stock 分析时附加事件提醒。
+查询指定股票的近期事件（财报披露、解禁、分红、增减持、违规、业绩预告），用于 stock 分析时附加事件提醒。
 
 用法：
   python3 scripts/events.py sh600519              # 查询近 30 日事件
@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from data.event import get_events
-from common.cli_base import create_parser, handle_errors
+from data.event import EVENT_REASONS, EVENT_TYPES, get_events
+from common.cli_base import create_parser
 from common import normalize_quote_code
 
 
@@ -83,37 +83,21 @@ def format_events_text(events: dict) -> str:
                 lines.append(f"    {content[:80]}")
         lines.append("")
 
-    has_events = any(
-        events.get(k)
-        for k in [
-            "earnings",
-            "lockup",
-            "dividend",
-            "shareholder",
-            "violation",
-            "forecast",
-        ]
-    )
-    if not has_events:
-        lines.append(f"近 {events['query_days']} 日无重大事件")
-
     lines.append(f"\n🎯 {events['summary']}")
     return "\n".join(lines)
-
-
-# 上次取数是否降级（P0-4b：空结果 ≠ 降级，解析/网络失败才算）
-_LAST_DEGRADED: dict = {"reason": None}
 
 
 def _data_quality_payload(events: dict) -> dict:
     from common import data_quality as dq
 
-    reason = _LAST_DEGRADED.get("reason")
+    statuses = events.get("event_status", {})
+    failed = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") not in ("ok", "empty", "partial")]
+    degraded = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") == "partial"]
     return dq.envelope(
         {"events": events},
-        required=("event",),
-        field_map={"event": ()},
-        failed=("event",) if reason else (),
+        required=tuple(EVENT_TYPES),
+        failed=failed,
+        degraded=degraded,
     )
 
 
@@ -124,12 +108,11 @@ def main():
     parser.add_argument(
         "--json-envelope",
         action="store_true",
-        help="JSON 输出加 {data_quality} 信封（默认裸对象，向后兼容）",
+        help="将事件对象放入 events 字段，与 data_quality 并列",
     )
     args = parser.parse_args()
     args.code = normalize_quote_code(args.code)
 
-    _LAST_DEGRADED["reason"] = None
     events = get_events(args.code, args.days)
 
     from common import data_quality as dq
@@ -139,9 +122,15 @@ def main():
         if args.json_envelope:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            print(json.dumps(events, ensure_ascii=False, indent=2))
+            print(json.dumps({**events, "data_quality": payload["data_quality"]}, ensure_ascii=False, indent=2))
     else:
-        print(dq.render_header(payload["data_quality"]))
+        header = dq.render_header(payload["data_quality"])
+        reasons = dict.fromkeys(
+            EVENT_REASONS.get(info["reason"], "未获取")
+            for info in events.get("event_status", {}).values()
+            if "reason" in info
+        )
+        print(f"{header} · {'、'.join(reasons)}" if reasons else header)
         print(format_events_text(events))
 
 

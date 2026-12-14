@@ -48,7 +48,7 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 
 ## Workflow Coordination
 
-- 上游来自 `screener`：验证选股策略的实际表现。
+- 上游来自 `screener` 时，先核实股票池、筛选时点与持有期。按 `ranking_disclosure` 解释历史可见数据、事件因子和实时筛选的差异。
 - 上游来自 `market`：选择"适用市场"匹配的策略进行回测。
 - 下游到 `stock`：对回测表现最好的策略 Top 1-3 候选做五层验证。
 - 下游到 `portfolio`：根据回测结果决定调仓。
@@ -103,8 +103,9 @@ quality_value         +15.20   2.10    2.60    0.55    -7.50   61.9
 - 回测收益不代表未来表现，仅供参考。
 - 默认使用股票池中的股票，可通过 `--codes` 指定。
 - `--optimize` 可能过拟合历史数据，建议 cross-validate 后再用于实盘。
-- 数据源失败时返回低置信度结论，不臆造历史价格。
-- 单次回测结果请至少对比 3 个市场环境（牛/震/熊）下表现再下结论。
+- 数据源失败时报告缺口，不臆造历史价格。`conclusions_allowed=false` 时仅列事实和待核项。
+- 收益与回撤按含费用的每日净值解释。提前退出按现金计，延迟成交可能推迟组合调仓。注明期末未平仓估值、交易假设及基准口径，失败结果不能当作零收益。
+- `cross_pool_verified` 表示股票池成员和表现通过跨池检查。两池重合度按实际名单交并比计算，达到 80% 即不通过。多股票脚本始终保留 `in_sample`，没有独立时间样本外证据。滚动验证单列有效窗口与失效情景，详见[策略验证](../../docs/strategy-validation.md)。
 
 ## 辅助专家引用
 

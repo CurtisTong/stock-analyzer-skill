@@ -1,7 +1,8 @@
 """
 报告渲染。
-无内部依赖。
 """
+
+from .factions import support_broken
 
 
 def _fmt(val, default="-"):
@@ -20,7 +21,14 @@ def _render_header(meta):
     return lines
 
 
-def _render_score_section(features, score):
+def _support_label(sr, meta):
+    level = sr.get("nearest_support")
+    if support_broken(level, meta.get("price_num")):
+        return f"{level}（已破位，转为阻力）"
+    return _fmt(level)
+
+
+def _render_score_section(features, score, meta):
     """渲染综合评分段落。"""
     sr = features.get("support_resistance") or {}
     lines = []
@@ -30,7 +38,7 @@ def _render_score_section(features, score):
     if score["sell_signals"]:
         lines.append(f"  卖出信号: {', '.join(score['sell_signals'])}")
     if sr.get("nearest_support"):
-        lines.append(f"  关键支撑: {sr['nearest_support']}  关键阻力: {sr.get('nearest_resistance', '-')}")
+        lines.append(f"  关键支撑: {_support_label(sr, meta)}  关键阻力: {sr.get('nearest_resistance', '-')}")
     return lines
 
 
@@ -219,13 +227,14 @@ def _render_market_env_section(features):
     return lines
 
 
-def _render_support_resistance_section(sr):
+def _render_support_resistance_section(sr, meta):
     """渲染支撑与阻力段落。"""
     lines = []
     lines.append("\n## 支撑与阻力")
     lines.append(f"  {'支撑位':<10} {'来源':<8} {'强度'}")
     for s in sr.get("supports", []):
-        lines.append(f"  {s['level']:<10} {s['source']:<8} {s['strength']}")
+        status = "（已破位，转为阻力）" if support_broken(s["level"], meta.get("price_num")) else ""
+        lines.append(f"  {s['level']:<10} {s['source']:<8} {s['strength']}{status}")
     lines.append(f"  {'阻力位':<10} {'来源':<8} {'强度'}")
     for r in sr.get("resistances", []):
         lines.append(f"  {r['level']:<10} {r['source']:<8} {r['strength']}")
@@ -246,9 +255,7 @@ def _render_factions_section(features):
     lines.append(f"  {'派别':<8} {'点位':<10} {'方向':<6} {'状态':<8} {'来源'}")
     for e in entries:
         kind = "支撑" if e.get("kind") == "support" else "阻力"
-        lines.append(
-            f"  {e['faction']:<8} {e['level']:<10} {kind:<6} {e['status']:<8} {e.get('source', '')}"
-        )
+        lines.append(f"  {e['faction']:<8} {e['level']:<10} {kind:<6} {e['status']:<8} {e.get('source', '')}")
     fallen = fac.get("fallen_count", 0)
     if fallen:
         lines.append(f"  已跌破支撑 {fallen} 档（段子口径：已阵亡）")
@@ -337,14 +344,15 @@ def _render_risk_section(features, meta):
     nearest_support = sr.get("nearest_support")
     if nearest_support and price_num > 0:
         stop_pct = round((price_num - nearest_support) / price_num * 100, 1)
-        if stop_pct < 0:
-            # 止损价高于现价 = 已跌破该支撑 = 破位，止损位已失效
-            lines.append(
-                f"  ⚠️ 破位警示: 现价 {price_num} 已跌破支撑 {nearest_support}"
-                f"（支撑在现价上方 {abs(stop_pct)}%，已转为阻力，原止损位失效）"
-            )
+        if support_broken(nearest_support, price_num):
+            if nearest_support == price_num:
+                warning = f"现价 {price_num} 触及支撑 {nearest_support}，按破位处理"
+            else:
+                distance = abs(stop_pct) if stop_pct else "不足 0.1"
+                warning = f"现价 {price_num} 已跌破支撑 {nearest_support}（支撑在现价上方 {distance}%）"
+            lines.append(f"  ⚠️ 破位警示: {warning}，已转为阻力，原止损位失效")
             # 破位时尝试寻找下一档更低支撑作为新止损参考
-            lower_supports = [s for s in supports if s["level"] < price_num]
+            lower_supports = [s for s in supports if 0 < s["level"] < price_num]
             if lower_supports:
                 next_support = max(lower_supports, key=lambda x: x["level"])
                 next_pct = round((price_num - next_support["level"]) / price_num * 100, 1)
@@ -396,7 +404,7 @@ def render_report(features, score, signals, meta):
     lines.extend(_render_header(meta))
 
     # 综合评分
-    lines.extend(_render_score_section(features, score))
+    lines.extend(_render_score_section(features, score, meta))
 
     # 各技术指标段落（列表驱动，便于调整顺序）
     sections = [
@@ -411,7 +419,7 @@ def render_report(features, score, signals, meta):
         lambda: _render_chan_section(features),
         lambda: _render_local_patterns_section(features),
         lambda: _render_market_env_section(features),
-        lambda: _render_support_resistance_section(sr),
+        lambda: _render_support_resistance_section(sr, meta),
         lambda: _render_factions_section(features),
         lambda: _render_trend_section(features),
         lambda: _render_limit_section(features),
@@ -448,7 +456,7 @@ def render_quick(features, score, meta):
     if macd.get("divergence"):
         lines.append(f"  ⚠ {macd['divergence']}")
     lines.append(f"量能: {vol.get('volume_ratio_desc', '-')} | {vol.get('volume_price', '-')}")
-    lines.append(f"支撑: {sr.get('nearest_support', '-')} | 阻力: {sr.get('nearest_resistance', '-')}")
+    lines.append(f"支撑: {_support_label(sr, meta)} | 阻力: {sr.get('nearest_resistance', '-')}")
     if limit_data and limit_data.get("limit_streak", 0) > 0:
         lines.append(f"连板: {limit_data['limit_streak']}板 ({limit_data.get('board_status')})")
     if score["buy_signals"]:

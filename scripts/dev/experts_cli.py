@@ -316,6 +316,16 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
     from experts.decide import run_debate
 
     stock_data, raw_meta = build_stock_data(code)
+    # 技术入口已拦截的信号不能用默认 RSI 和趋势重新投票或记录。
+    tech = raw_meta.get("tech") or {}
+    quality = tech.get("data_quality") or {}
+    if tech.get("error") or quality.get("conclusions_allowed") is False:
+        return {
+            "code": code.upper(),
+            "error": tech.get("error") or "技术数据降级，暂停圆桌裁决",
+            "data_quality": quality,
+            "_pred_id": None,
+        }
     profiles = list_active_experts()
     if group_filter == "long":
         profiles = [p for p in profiles if p.group == "long_term"]
@@ -358,6 +368,7 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
         market_state=market_state,
         stock_data=stock_data,
         record=record,
+        group=f"{group_filter}_term" if group_filter else None,
     )
     result["code"] = code.upper()
     result["stock_data"] = stock_data
@@ -424,7 +435,7 @@ def main() -> int:
 
     # debate 模式：走 run_debate 编排器，闭合校准回路
     if args.debate:
-        from experts.formatter import format_debate_output
+        from experts.formatter import format_debate_output, format_group_output
 
         out = []
         for code in args.codes:
@@ -443,7 +454,7 @@ def main() -> int:
                 print(f"\n# {r['code']} 失败: {r['error']}")
                 continue
             print(f"\n{'=' * 60}\n# {r['code']}")
-            print(format_debate_output(r))
+            print(format_group_output(r) if r.get("group") else format_debate_output(r))
         return 0
 
     out = []

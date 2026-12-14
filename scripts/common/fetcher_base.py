@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
+from typing import Protocol
 
 from common.circuit_breaker import get_circuit_breaker
 
@@ -152,7 +153,16 @@ class BaseFetcher(ABC):
         self.circuit_breaker.record_failure()
 
 
-def fetch_with_breaker(fetcher: BaseFetcher, *args, **kwargs):
+class _BreakerFetcher(Protocol):
+    provider: str
+
+    def is_available(self) -> bool: ...
+    def fetch(self, code: str, **kwargs: object) -> object: ...
+    def on_success(self) -> None: ...
+    def on_failure(self) -> None: ...
+
+
+def fetch_with_breaker(fetcher: _BreakerFetcher, *args, **kwargs):
     """带熔断器+限流器保护的 fetch 调用。
 
     用于不走 DataFetcherManager 的数据域（chip/event/flow/lhb，
@@ -259,6 +269,8 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
 
 class DataFetcherManager:
     """数据源策略管理器：按优先级尝试，自动故障切换。"""
+
+    source_config_applied: bool
 
     def __init__(
         self,

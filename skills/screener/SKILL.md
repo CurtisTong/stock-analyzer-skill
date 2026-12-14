@@ -198,7 +198,9 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 
 - 任何含"买/卖/止损/仓位/介入/规避"结论的输出，最末行**必须**附带免责声明：「本工具为量化研判参考，不构成投资建议，据此操作风险自负」——与 output-template.md 的"卡片下斜体 + 护栏条 + 页脚"三处冗余保持同一措辞。
 
-### 数据完整性字段（P0-4a）
+### 策略证据与数据完整性
+
+候选排名用于确定研究顺序。跨池达标只说明已记录股票池的表现和成分重合度达到门槛，不代表时间样本外验证通过。需要验证时交给 `/backtest`，交接股票池、交易日、策略、过滤条件和可用因子。区分没有股票满足筛选条件与行情获取失败。
 
 `--json` 默认仍是**裸数组**（向后兼容，`jq '.[]'` 不变）；加 `--json-envelope` 才输出 `{"data_quality": {...}, "rows": [...]}`。行情域按 rows 里 `price` 为 `None`/`≤0` 的比例判定：全部缺失 = `failed`，部分缺失 = `degraded`，都置 `conclusions_allowed=false`。每行仍带 `_validation_status` / `_validation_note`。
 

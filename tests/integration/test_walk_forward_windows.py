@@ -36,6 +36,8 @@ class TestWalkForwardWindows:
         import backtest
         from datetime import datetime, timedelta
 
+        monkeypatch.setattr(backtest.engine, "_detect_st_codes", lambda codes: set())
+        monkeypatch.setattr(backtest.engine, "_chip_score", lambda code, trade_day=None: 50.0)
         finance_obj = _make_finance_obj()
         monkeypatch.setattr(backtest.engine, "get_finance", lambda code: ([finance_obj], None))
         today = datetime.now()

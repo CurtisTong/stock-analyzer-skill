@@ -135,7 +135,9 @@ print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（�
 - 下游到 `screener`：组合需要补行业、降集中度或替换弱势股时，生成候选池。
 - 下游到 `stock`：对拟买入或拟替换标的做最终五层确认。
 
-输出必须包含仓位计划（`position_plan` 语义：方向 + 仓位比例，按 `score.score/grade` 推导，见 `../_shared/references/five-layer.md`）、行业集中度、需要处理的持仓、替代候选需求。
+先核对账户类型、报价覆盖和行业集中度。只有用户要求且数据允许时才讨论仓位情景与替代候选，不能从单股评分直接推导账户仓位。`conclusions_allowed=false` 时只列事实、影响和待核项。
+
+权益回撤从 `initial_capital` 起算，计入已实现盈亏和有效报价对应的浮盈亏金额。旧账户以 `total_assets` 作为兼容估算，缺少资金依据时不报权益回撤。区分当前回撤与历史最大回撤，说明交易记录无法还原盘中峰值和外部出入金。模拟账户独立记录交易、撤销和保护状态，历史共享日志不会自动拆分。
 
 ## Output Format
 

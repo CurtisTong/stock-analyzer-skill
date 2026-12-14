@@ -104,7 +104,8 @@
 
 - 字段拉取失败 → 标注 ⚠️降级，不静默省略
 - 板块数据失败 → RPS vs 块对比不可用，不渲染空表
-- 大盘失败 → regime 默认 `defensive`，标注降级原因
+- 市场宽度或涨跌停缺失时，按 `regime_confidence` 和实际可用的量价证据说明判断。缺失不按零计算，无法判定时才说明 `defensive` 兜底。
+- 行情、K 线和事件需要结构化核验时使用 `-j --json-envelope`。报价以去重请求数为分母，行业按实际成分集合核对 `missing_codes`。空 K 线不能支撑趋势判断。事件通过 `event_status` 区分成功空结果、失败和截断。
 - yfinance 失败 → fixture fallback，时点标注
 - 任一字段失败不阻塞主流程，但不可向下游隐藏失败
 

@@ -242,24 +242,16 @@ def _format_notify(action: str, result: dict, body: dict) -> tuple:
     return (f"📦 持仓操作: {action} {code}", str(data)[:100])
 
 
-def _collect_code_name_map() -> list:
-    """扫 portfolio.json + portfolio_example.json + sector_stocks.json。"""
+def _collect_code_name_map(pm=None) -> list:
+    """只从当前账户和公共板块列表生成候选，模拟盘不读取实盘。"""
     scripts_data = Path(__file__).parent.parent.parent / "data"
     seen = {}
-
-    for fname in ("portfolio.json", "portfolio_example.json"):
-        p = scripts_data / fname
-        if not p.exists():
-            continue
-        try:
-            data = loads_json(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for entry in data.get("positions", []) + data.get("watchlist", []):
+    with _lock:
+        pm = pm if pm is not None else _get_pm()
+        for entry in pm.get_positions() + pm.get_watchlist():
             code = (entry.get("code") or "").lower()
-            name = entry.get("name") or ""
             if code and code not in seen:
-                seen[code] = name
+                seen[code] = entry.get("name") or ""
 
     p = scripts_data / "sector_stocks.json"
     if p.exists():

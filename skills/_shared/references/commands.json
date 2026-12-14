@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-11-21T14:47:24Z",
+    "generated_at": "2026-12-14T06:57:57Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 42,
     "version": "2",
@@ -1074,7 +1074,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 输出加 {data_quality} 信封（默认裸对象，向后兼容）"
+          "help": "将事件对象放入 events 字段，与 data_quality 并列"
         },
         {
           "flags": [
@@ -2010,7 +2010,7 @@
     {
       "name": "multi_stock_backtest",
       "path": "scripts/multi_stock_backtest.py",
-      "description": "外样本多股票回测 + 基准对比（PR-G：解决 71.4% CLAIM 单股过拟合问题）",
+      "description": "多股票回测与基准对比。跨股票池复核不包含时间样本外验证",
       "cli": true,
       "flags": [
         "--codes",
@@ -2034,7 +2034,7 @@
             "--codes"
           ],
           "required": false,
-          "help": "逗号分隔股票代码列表（默认 50 只跨板块）"
+          "help": "逗号分隔股票代码列表（默认使用行业池）"
         },
         {
           "flags": [
@@ -2082,7 +2082,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "跑完后自动把结果写进 data/strategy_oos_validation.json，覆盖 STRATEGY_VALIDATION 默认 in_sample 状态"
+          "help": "将有效结果写入跨池验证历史，未做时间样本外验证"
         },
         {
           "flags": [
@@ -2102,7 +2102,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "（v1.23.1 起为默认行为，本标志仅保留兼容）多池联合判定：读取 JSON 中已有的全部池结果，所有池都达标才升级 oos_verified"
+          "help": "（v1.23.1 起为默认行为，本标志仅保留兼容）多池联合判定：所有池指标达标且实际名单通过重合度核验才算跨池通过"
         },
         {
           "flags": [

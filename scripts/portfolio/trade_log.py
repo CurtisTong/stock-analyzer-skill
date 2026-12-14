@@ -52,7 +52,7 @@ class TradeLog:
     数据文件格式向后兼容，自动处理缺失字段。
     """
 
-    def __init__(self, path: Optional[str] = None):
+    def __init__(self, path: str | Path | None = None):
         """初始化交易日志。
 
         Args:
@@ -186,7 +186,7 @@ class TradeLog:
         code: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        limit: int = 100,
+        limit: Optional[int] = 100,
     ) -> list:
         """查询历史交易记录。
 
@@ -194,7 +194,7 @@ class TradeLog:
             code: 按股票代码过滤
             start_date: 按卖出日期范围过滤（起始，含）
             end_date: 按卖出日期范围过滤（结束，含）
-            limit: 返回记录数上限
+            limit: 返回记录数上限，风控取 None 使用完整历史
 
         Returns:
             交易记录列表（按卖出日期降序）
@@ -213,7 +213,8 @@ class TradeLog:
             records = [r for r in records if r.get("sell_date", "") <= end_date]
 
         # 按卖出日期降序排序
-        records.sort(key=lambda r: r.get("sell_date", ""), reverse=True)
+        # 同日交易以日志追加顺序为准，不重排内存中的原始流水。
+        records = sorted(reversed(records), key=lambda r: r.get("sell_date", ""), reverse=True)
 
         return records[:limit]
 

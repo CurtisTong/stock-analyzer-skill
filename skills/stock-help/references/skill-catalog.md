@@ -4,11 +4,11 @@
 
 ## 1. 单股分析 - `/stock`
 
-快速分析个股，支持三种模式：
+默认给快评。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
 
 ```text
 /stock <股票名称或代码>              # 快速分析（默认）
-/stock <股票名称或代码> quick        # 3 分钟快评
+/stock <股票名称或代码> quick        # 单股快评
 /stock <股票名称或代码> full         # 五层完整分析
 /stock <股票名称或代码> debate       # 8 人专家圆桌辩论（5 长线 + 3 短线）
 /stock <股票名称或代码> debate 长线  # 仅长线 5 人专家
@@ -33,10 +33,10 @@
 ```text
 /sector <板块名称>              # 板块全景
 /sector <板块名称> compare      # 核心标的对比
-/sector <板块名称> stock        # 板块内个股筛选
+/sector <板块名称> stock <个股>  # 深入分析指定个股并与同业比较
 ```
 
-**示例**：`/sector 半导体` / `/sector 新能源 compare`
+例如 `/sector 医药 stock 恒瑞医药` 分析指定个股。想按条件筛候选时用 `/screener --sector 医药`。
 
 ## 4. 选股策略 - `/screener`
 
@@ -96,9 +96,9 @@
 ## 9. Web 录入 - `/portfolio-web`
 
 ```text
-/portfolio-web                     # 启动 Web 服务（默认 127.0.0.1:8765）
-/portfolio-web --port 9000         # 指定端口
-/portfolio-web --virtual           # 虚拟持仓模式
+/portfolio-web                       # 默认实盘持仓，监听 127.0.0.1:8765
+/portfolio-web --port 9000           # 指定端口
+/portfolio-web --virtual --no-notify # 模拟盘练习，关闭通知
 ```
 
 API 需 Bearer token（`~/.config/stock-analyzer/portfolio_web.token`），详见其 SKILL.md。

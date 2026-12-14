@@ -1,199 +1,65 @@
 # 策略验证方法论
 
-本文档定义 stock-analyzer-skill 项目策略胜率与回测结果的**验证等级**、**升级条件**与**重新校准时机**。CLAIM 与证据分离是项目长期未明示的承诺问题（ma_volume_momentum 71.4% 胜率一度被当作对外 CLAIM，但实际上是 5 只股票样本内拟合；CLAUDE.md 与 `scripts/strategies/registry.py:STRATEGY_VALIDATION` 均已标注警告），本文确立分层验证体系。
+回测回答给定区间和交易假设下发生了什么。要判断表现能否外推，还需要检查数据在当时是否可见、交易是否可成交、股票池是否高度重合，以及评估区间是否参与过调参。
 
-> 数据字段映射类（旧 `docs/archive/designs/methodology.md`）已归档——v2.0.0 重构后字段定义不再适用，本文件专注验证逻辑。
+## 如何读验证结果
 
-## 验证等级（status 状态机）
-
-`scripts/strategies/registry.py` 的 `STRATEGY_VALIDATION` 定义三类状态：
-
-| 状态 | 含义 | 适用场景 |
+| 字段 | 能支持的结论 | 限制 |
 | --- | --- | --- |
-| `in_sample` | 仅在样本内拟合过，未做外样本验证 | 默认状态——立场默认怀疑 |
-| `oos_verified` | 已通过 `multi_stock_backtest.py` 外样本验证 | 满足升级阈值（见下） |
-| `unknown` | 未在 registry 注册的策略 | `get_validation()` 返回占位 |
+| `validation_status=in_sample` | 目前没有足够证据授予时间样本外认证 | 包括未运行、未达标及只有跨池检验的策略 |
+| `cross_pool_verified=true` | 已记录的股票池达到指标门槛，且实际成分通过重合度检查 | 不能据此判断不同时间区间的稳定性 |
+| `time_oos_verified=false` | 多股票脚本没有核验独立的时间留出区间 | 运行 `--walk-forward` 也不会自动修改策略注册状态 |
+| `oos_verified` | 保留给经过独立时间样本外验证的状态 | 当前跨池脚本不会授予此状态，旧文件中的标记也要复核 |
+| `unknown` | 未注册策略 | 需先核对策略名称和实现 |
 
-### 升级阈值（`scripts/strategies/oos_validation.py:evaluate_oos`）
+从 `strategies.get_validation(name)` 读取最新判定。筛选和回测报告关注 `_validation_status`、`_validation_note` 及数据完整性。未记录的新策略按注册表默认值展示。禁止把样本内胜率用于宣传或推算未来上涨概率。
 
-```python
-n_stocks >= 30            # 股票池至少 30 只
-win_rate_pct >= 50.0      # 胜率至少 ≥ 50%
-total_return_pct > 0      # 累计收益为正
-```
+## 选股、交易与净值
 
-三条**同时满足**才能从 `in_sample` 升级到 `oos_verified`。任一条不满足即保持 `in_sample`，note 点名未达标池并保留"保持 in_sample"提示。
+1. **排名**。回测按交易日对可用候选做截面归一化。历史财务披露口径、可交易集合、缺失因子和实时事件数据会影响排名。说明引擎返回的 `ranking_disclosure`，不要承诺逐只复现实时筛选。
+2. **成交**。日线只能近似盘中成交。核实佣金、最低佣金、卖出印花税和滑点。提前退出的资金持有现金，延迟卖出可能推迟整个组合调仓。期末未平仓的估值需要单列。
+3. **对账**。每日净值变动连乘应与各期净收益连乘一致，允许展示舍入误差。按同一净值路径计算回撤与风险调整指标。基准需注明是同期指数收益还是在指数上执行的交易策略。
+4. **失败**。无行情、无有效回测期或引擎报错时报告原因。失败结果不能作为零收益参与排名、计算超额收益或覆盖有效记录。
 
-> **阈值只解决统计门槛，不解决独立性**。`evaluate_multi_pool()` 在 v1.31 起还会校验各池的 `universe_fingerprint`：两池若完全同码或高度重合（Jaccard ≥ 0.8 / 短哈希近似相同），即使各自指标达标也强制 `in_sample`——防止"同一批股票换 `pool_type` 跑两次"冒充双池验证。
+## 跨股票池核验
 
-### 双池联合判定（v1.21.1）
+[`evaluate_oos`](../scripts/strategies/oos_validation.py) 保留原函数名，仅判断单池门槛。至少 30 只有效股票、胜率在 50% 至 100% 之间且累计收益为正，才返回 `threshold_met`。其中股票数量是入池规模，胜率的分母是有效回测期数，两者不能混用。
 
-> ⚠️ **单池 OOS 结论受池构成影响极大，禁止单池升级**。实测（2026-08-26 复盘）：
-> 同一批策略在 55 只跨板块大票池 walk-forward OOS 全部为正（+25.7%~+29.2%），
-> 在 210 只 sector 池上全部为负（-31.7%~-44.5%）。选一个"对自己有利的池"
-> 即可刷出 oos_verified，单池验证无统计意义。
->
-> 最新实测（`data/strategy_oos_validation.json`；balanced 验证于 2026-11-03，
-> ma_volume_momentum 验证于 2026-10-22）：
->
-> | 策略 | large 池 | default 池 | 状态 |
-> | --- | --- | --- | --- |
-> | balanced | -6.67% / 胜率 35.7% / 55 只 | -18.32% / 胜率 21.4% / 210 只 | in_sample |
-> | ma_volume_momentum | -6.38% / 胜率 21.4% / 50 只 | -16.06% / 胜率 21.4% / 55 只 | in_sample |
->
-> 其余 4 个策略（quality_value / growth_momentum / defensive / turning_point）在 JSON 中
-> 无 OOS 记录，回落到 registry 默认 `in_sample`。
-> **结论：6 个策略当前全部保持 `in_sample`，且已有外样本结果均为负**——与"立场默认
-> 怀疑"一致。这些数字是历史回测的样本统计量，不是收益承诺，也不构成买卖依据。
+[`evaluate_multi_pool`](../scripts/strategies/oos_validation.py) 要求至少两个池，所有池都达到门槛。每个池必须提供 `effective_universe_codes`，规范化去重后的数量必须与 `n_stocks` 一致。有指纹时还需与名单相符。哈希只供审计，不能计算集合相似度。
 
-`scripts/strategies/oos_validation.py:evaluate_multi_pool` 要求**至少 2 个池**
-且**每个池**都满足 `evaluate_oos` 阈值才返回 `oos_verified`（v1.23.1 起：单池
-一律 in_sample，杜绝"只跑一个对自己有利的池"刷验证），任一池不达标即整体
-`in_sample`，note 点名未达标池。
+对任意两池计算 `Jaccard = 交集数量 / 并集数量`，达到 0.8 即拒绝通过。两个 30 只的池只换一只，重合度为 29/31，约 93.55%。通过该门槛仍可能存在共同的行业、风格、日期和幸存者偏差。
+
+## 时间样本外检查
+
+用 `/backtest --walk-forward` 检查滚动窗口。先固定策略、参数搜索范围、可见数据、成本、基准和评估区间，再比较各窗口的样本内与样本外表现。核对有效窗口、缺失窗口、训练与测试边界及是否重复利用测试结果调参。调参后应保留新的独立区间。多个历史窗口或两个股票池本身都不能证明时间隔离。
+
+## 运行与复核
+
+只读查看注册状态，不请求行情，也不修改验证文件。
 
 ```bash
-# 每个池分别跑一次，结果按 pool_type 累积到 JSON 的 pools 嵌套结构
-python3 scripts/multi_stock_backtest.py --update-validation --pool-type default   # 全量 sector 池
-python3 scripts/multi_stock_backtest.py --update-validation --pool-type large     # 跨板块大票池
-# 多池联合判定为默认行为（v1.23.1 起，无需 --require-all-pools）：
-# JSON 中已记录的全部池达标才升级 oos_verified，任一池未达标保持 in_sample
+PYTHONPATH=scripts python3 - <<'PY'
+from strategies.registry import STRATEGIES, get_validation
+for name in STRATEGIES:
+    record = get_validation(name)
+    print(name, record['validation_status'], record['validation_note'])
+PY
 ```
 
-JSON 结构（以下为 `balanced` 当前真实记录的节选，**不是"已验证"示例**）：
-
-```json
-{"balanced": {
-    "validation_status": "in_sample",
-    "validation_note": "双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample",
-    "pools": {
-        "default": {"win_rate_pct": 21.4, "n_stocks": 210, "total_return_pct": -18.32, "universe_fingerprint": "ba9aaf62"},
-        "large":   {"win_rate_pct": 35.7, "n_stocks": 55,  "total_return_pct": -6.67, "universe_fingerprint": "600558a3"}
-    }
-}}
-```
-
-### 默认值与运行时覆盖
-
-```
-registry.STRATEGY_VALIDATION（git tracked）
-    ↓ get_validation() 函数内合并
-data/strategy_oos_validation.json（git tracked，2026-10-22 起；此前文档误称 git ignored）
-```
-
-- 删 JSON 文件 → 所有策略回落到 `in_sample`（因文件被 git 跟踪，正确做法是 `git rm data/strategy_oos_validation.json`，提交后即回落）
-- 不写 JSON → `get_validation()` 永远返回 registry 默认值
-- 升级 = 多池联合判定默认路径（v1.23.1 起）：`multi_stock_backtest.py --update-validation` 单池只记录，**≥2 个池、宇宙指纹独立且全部达标**才升级 oos_verified
-
-> **证据口径（投资专家视角）**：`in_sample` 不是"暂时没跑"的同义词，而是"仅在样本内拟合、
-> 未能证明可外推"的结论。回测胜率与收益受池构成、区间选择、幸存者偏差和参数过拟合影响；
-> 本项目用双池联合判定、宇宙指纹、最小样本数把闸门写进代码，但代码闸门只能降低自欺风险，
-> 不能把历史回测变成未来收益承诺。消费方看到 `_validation_status != "oos_verified"` 时，
-> 必须把数字当**诊断信息**而非**选股依据**。
-
-## 重新校准时机
-
-策略权重与因子阈值会随市场环境漂移。下列情况**必须**重跑 `--update-validation`：
-
-| 触发 | 必要性 | 操作 |
-| --- | --- | --- |
-| 新策略注册到 registry | 必须 | 首次跑 `multi_stock_backtest --update-validation --pool-type default` + `--pool-type large` 建立双池基线 |
-| 市场环境切换（牛市→熊市 / 震荡→趋势） | 建议 | 每季度跑一次，看 OOS 胜率是否跌破阈值 |
-| 因子权重调整（改 scoring.yaml） | 必须 | 权重变了，验证结果必变 |
-| 单一 fetcher 数据源失效但未触发全局回退 | 建议 | 数据质量变化可能让历史 OOS 数字失真 |
-| 距上次校准 ≥ 90 日 | 建议 | 季度复盘节奏 |
-
-## 自校准链最小池（v1.21.1）
-
-`scripts/strategy_performance.py record` 强制 **MIN_POOL_SIZE = 30**：股票池小于
-30 只直接拒绝记录（CLI 报错），不再产生小池记录。
-
-> 背景：472 条自校准记录中 470 条是 ≤3 只小池的**失败记录**（`strategies.*.error = "回测失败，无有效数据"`，无任何指标），仅 2 条有效基线（2026-06-27 pool_size=126、2026-08-27 pool_size=30）。小池回测无区分度，自校准链从未真正工作。
-
-## CLAIM 与证据分离
-
-**规则**：README / CHANGELOG / SKILL.md 顶部 banner 等"对外宣传位置"只能写以下三类内容：
-
-1. **机制类声明**："支持 6 策略 × 9 因子 × 37 个 fetcher 类（11 数据域）"——可观察可验证，与 `docs/product-architecture.md` 口径一致
-2. **OOS 数字**：当且仅当 `validation_status == oos_verified` 时才允许写胜率/收益数字；当前 6 个策略全部 `in_sample`，故对外不得引用任何策略胜率/收益
-3. **结构类声明**："8 位活跃专家圆桌（5 长 + 3 短）"——结构性事实；说"16 份专家人设"时必须同时注明"8 active + 8 legacy 合并底料"，**不得**说成"16 人圆桌/16 位活跃专家投票"（已合并底料来源链路见 [experts/ARCHITECTURE.md](../experts/ARCHITECTURE.md)）
-
-**禁止**：
-
-- ❌ 写"71.4% 胜率"等 in_sample 数字（71.4%/+6.39% 是 5 只股票样本内拟合，仅允许带 ⚠️ 样本内披露出现；README 从未写过此数字，相关去营销见 commit `57844b2`）
-- ❌ 写"3 分钟拿到 5 层分析"等 SLA 时长（CLAIM 已修复，见 commit `57844b2`；该 commit 仅移除 README "3 分钟"/"16 专家"营销文案，与 71.4% 无直接关系）
-- ❌ 写"16 人专家圆桌"/"16 位活跃专家投票"——16 是含 8 legacy 的**人设总数**，不是参与投票的人数（投票基数恒为 8）。允许的表述是"16 份人设（8 active + 8 legacy 合并底料）"，这也是 README 现行口径；`tests/unit/test_positioning_consistency.py::test_architecture_does_not_claim_sixteen_active` 锁住该约束。
-
-## 校验链路
-
-```
-scripts/multi_stock_backtest.py --update-validation
-    ↓ 写
-data/strategy_oos_validation.json
-    ↓ 读
-scripts/strategies/registry.py:get_validation()
-    ↓ 透传
-screener / backtest JSON 输出 _validation_status / _validation_note
-    ↓ 消费方
-LLM caller / 用户 → 看到 in_sample 警告
-```
-
-消费方只需读 JSON 输出的 `_validation_status` 字段，**不要**只看顶部数字就下结论。
-
-## 运行入口
-
-### 第一次跑：建立 OOS 基线
+日常比较可以省略 `--update-validation`。只有明确需要保存基线时，才运行以下写入命令。它们需要行情，按 `pool_type` 更新受 Git 跟踪的 `data/strategy_oos_validation.json`。
 
 ```bash
-# 1. 分别跑两个独立股票池（单池只记录、一律保持 in_sample；≥2 池且全部达标才可能升级）
-#    首次需联网拉 K 线；缓存后离线可用
 python3 scripts/multi_stock_backtest.py --update-validation --pool-type default
 python3 scripts/multi_stock_backtest.py --update-validation --pool-type large
-
-# 2. 查看各策略当前的验证状态（按仓库现状应全部为 in_sample）
-python3 -c "
-import sys; sys.path.insert(0, 'scripts')
-from strategies import get_validation
-for s in ['balanced', 'quality_value', 'growth_momentum', 'defensive', 'turning_point', 'ma_volume_momentum']:
-    v = get_validation(s)
-    print(f'  {s}: {v[\"validation_status\"]} ({v[\"validation_note\"][:50]})')"
+git diff -- data/strategy_oos_validation.json
 ```
 
-### 季度复盘：重新跑升级
+同一轮比较应使用相同区间、持有期、成本和参数，避免把不同版本的结果拼成一次检验。策略、因子、费用、样本构造或成交逻辑变化后，应重新建立可比基线。季度复盘可检查绩效漂移，保留历史口径供追溯。读取旧文件时只在内存中重算验证状态，不重写历史指标。
 
-```bash
-python3 scripts/multi_stock_backtest.py --update-validation --pool-type default  # 覆盖 default 池记录
-python3 scripts/multi_stock_backtest.py --update-validation --pool-type large    # 覆盖 large 池记录
-git diff data/strategy_oos_validation.json                    # 复盘胜率漂移
-```
+## 已有证据与局限
 
-### 单策略查验证状态
+仓库[历史记录](../data/strategy_oos_validation.json)包含两项早期结果。`balanced` 在 2026-11-03、`ma_volume_momentum` 在 2026-10-22 保存的两池收益均为负，另四项策略缺少记录。旧记录缺少实际成员名单，且生成时使用旧版净值口径。六个策略均保持 `in_sample`，上述历史记录不能代表修复后的实测表现。
 
-```python
-from strategies import get_validation
-print(get_validation("balanced"))
-# {'validation_status': 'in_sample',
-#  'validation_note': '双池 OOS 验证未全部达标（未达标池：default, large），保持 in_sample',
-#  'win_rate_pct': 35.7, 'n_stocks': 55, 'validated_at': '2026-11-03T09:23:48', ...}
-```
+自校准工具 `scripts/strategy_performance.py record` 对小池设置了最低样本量。该检查不能替代交易期数、独立性和时间样本外验证。更多背景见[历史复盘](archive/reviews/backtest-philosophy-review-2026-08-26.md)。
 
-### 回滚：清除 OOS 覆盖
-
-```bash
-# JSON 是 git tracked 文件；用 git rm 让删除本身可审计，单纯 rm 会在工作区留下未跟踪删除
-git rm data/strategy_oos_validation.json && git commit -m "docs: 清除策略 OOS 覆盖，回落 in_sample"
-```
-
-## 关联文档
-
-- `scripts/strategies/registry.py:STRATEGY_VALIDATION` — 默认值（in_sample）
-- `scripts/strategies/oos_validation.py` — 状态机 + JSON 读写
-- `scripts/multi_stock_backtest.py` — 外样本回测入口
-- `experts/ARCHITECTURE.md` — 专家投票的 5 长 + 3 短结构（与策略验证正交）
-- `CONTRIBUTING.md §4.1` — CHANGELOG 粒度规则（CLAIM 修订走 CHANGELOG）
-
-## 历史
-
-- 2026-11-22：按仓库实测校正 OOS 数字（balanced / ma_volume_momentum 双池全负，均保持 `in_sample`），补齐宇宙指纹校验、`git rm` 回滚路径与"16 份人设 ≠ 16 人圆桌"口径
-- 2026-08-26：双池联合判定 + 自校准最小池，依据 `docs/archive/reviews/backtest-philosophy-review-2026-08-26.md`
-- 2026-08-20：本文初稿
-- 之前：`docs/archive/designs/methodology.md`（数据字段映射，已归档）
+历史回测只用于研究，不构成投资建议或收益承诺。

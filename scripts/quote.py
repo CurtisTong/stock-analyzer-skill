@@ -69,24 +69,20 @@ def main():
     if not codes:
         err("未提供代码")
 
-    # #16: 修复 parallel_map unhashable type: list
-    # parallel_map 要求 item 可哈希，batch（list）不可哈希。
-    # 直接用 get_quotes 一次性并发获取，无需手动分批。
-    quotes = get_quotes(codes, use_cache=True)
-    # get_quotes 返回 Quote 对象，需归一化为 dict 以兼容 JSON 序列化与表格字段索引
-    all_records = [q.to_dict() for q in quotes] if quotes else fetch_batch(codes)
-
     from common import data_quality as dq
 
+    codes = list(dict.fromkeys(codes))
+    records = fetch_batch(codes, use_cache=not args.no_cache)
+    payload = dq.envelope_rows(records, expected_codes=codes)
+    all_records = payload["rows"]
     if args.json_output:
-        if args.json_envelope:
-            print(json.dumps(dq.envelope_rows(all_records), ensure_ascii=False, indent=2))
-        else:
-            print(json.dumps(all_records, ensure_ascii=False, indent=2))
+        print(json.dumps(payload if args.json_envelope else all_records, ensure_ascii=False, indent=2))
         return
 
-    # P0-4b：数据完整性首行固定在任何标题与结论之前
-    print(dq.render_header(dq.envelope_rows(all_records)["data_quality"]))
+    print(dq.render_header(payload["data_quality"]))
+    missing = payload["data_quality"]["missing_codes"]
+    if missing:
+        print("缺少有效报价：" + "、".join(missing))
 
     if not all_records:
         print("(无数据)")
@@ -94,8 +90,11 @@ def main():
     print(f"{'代码':<10} {'名称':<10} {'现价':>8} {'涨跌%':>7} {'PE':>7} {'换手%':>6} {'市值亿':>8}")
     print("-" * 60)
     for r in all_records:
+        fields = ("price", "change_pct", "pe", "turnover", "total_cap")
+        values = [r[key] if r.get(key) is not None else "-" for key in fields]
         print(
-            f"{r['code']:<10} {r['name']:<10} {r['price']:>8} {r['change_pct']:>7} {r['pe']:>7} {r['turnover']:>6} {r['total_cap']:>8}"
+            f"{r['code']:<10} {r.get('name', ''):<10} "
+            + " ".join(f"{value:>{width}}" for value, width in zip(values, (8, 7, 7, 6, 8)))
         )
 
 

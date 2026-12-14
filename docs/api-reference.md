@@ -320,7 +320,7 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 
 | 字段 | 含义 |
 | :--- | :--- |
-| `_validation_status` | `in_sample` / `oos_verified`；单池一律 `in_sample`，≥2 池且全部达标才升级 |
+| `_validation_status` | 当前多股票回测保持 `in_sample`。`get_validation()` 的 `cross_pool_verified` 单独表示跨池检验结果，不能替代时间样本外证据 |
 | `_validation_note` | 状态说明（样本数、达标情况等） |
 | `win_rate_pct` / `n_stocks` | 胜率与真实入池股票数（修复后取引擎回传的有效样本数，非请求数） |
 

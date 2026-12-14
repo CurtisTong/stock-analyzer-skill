@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""外样本多股票回测 + 基准对比（PR-G：解决 71.4% CLAIM 单股过拟合问题）。
-
-为什么需要这个脚本：
-  ma_volume_combined 策略的 71.4% / 6.39% 是 5 只股票样本内拟合结果
-  （self-acknowledged in config.json multi_stock_validation.avg_win_rate=59.7）。
-  本脚本把样本扩展到 50+ 只 A 股、并叠加沪深 300 / 中证 500 基准对比，
-  输出"样本外"胜率和超额收益（alpha），让 CLAIM 有统计意义。
+"""多股票回测与基准对比。跨股票池复核不包含时间样本外验证。
 
 用法：
-  python3 scripts/multi_stock_backtest.py                    # 默认 50 只 + 2 基准
+  python3 scripts/multi_stock_backtest.py                    # 默认行业池 + 2 基准
   python3 scripts/multi_stock_backtest.py --top 30           # 自定义 top_n
   python3 scripts/multi_stock_backtest.py --codes sh600519,sz000807  # 指定股票
   python3 scripts/multi_stock_backtest.py --output docs/backtest-multi-stock.md
@@ -17,16 +11,20 @@
 （首次跑会从腾讯/东财拉 K 线，需要联网；缓存后离线可用）
 """
 
-import argparse
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser
 from datetime import datetime
 from pathlib import Path
 from common.exceptions.silent_fallback import log_silent_fallback
+from strategies.oos_validation import (
+    is_finite_number,
+    normalize_universe,
+    save_oos_result,
+    universe_fingerprint as _universe_fingerprint,
+)
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 
 # 50+ 只 A 股跨板块抽样（覆盖消费/医药/科技/金融/周期/能源/制造/材料 8 大类）
-# 故意不用 5 只样本内拟合过的股票（宝丰能源/恒瑞医药等）
 DEFAULT_CODES = [
     # 消费（白酒/家电/食品）
     "sh600519",
@@ -149,33 +147,55 @@ def load_codes(arg_codes: str | None, pool_type: str = "default") -> list[str]:
     return _load_sector_pool() or _dedup_codes(DEFAULT_CODES)
 
 
-def _read_effective_universe_size(result: dict) -> int | None:
-    """读取引擎回传的真实入池股票数（P1-15 修复）。
+def _engine_value(result: dict, key: str):
+    """兼容只在 round_details 中保留引擎结果的 metrics 版本。"""
+    if result.get(key) is not None:
+        return result[key]
+    details = result.get("round_details")
+    if isinstance(details, list) and details and isinstance(details[0], dict):
+        return details[0].get(key)
+    return None
 
-    backtest.engine.simulate_strategy 会丢弃 K 线不足 / 末根陈旧的股票，
-    其返回结果带可选键 ``effective_universe_size``。metrics.run_backtest
-    不显式透传该键，但把引擎原始结果放在 ``round_details[0]``（metrics.py:237），
-    因此这里做两级读取；都没有时返回 None，由调用方按请求数回退。
-    """
+
+def _effective_universe(row: dict) -> tuple[int | None, list[str]]:
+    result = row["result"]
+    codes = _engine_value(result, "effective_universe_codes")
+    if codes is None:
+        codes = row.get("effective_universe_codes")
+    members = normalize_universe(codes)
+    size = _engine_value(result, "effective_universe_size")
+    if size is None:
+        size = row.get("effective_universe_size")
+    if size is None:
+        return len(members) if members else None, members
+    if type(size) is not int or size < 0:
+        return None, []
+    return size, members
+
+
+def _backtest_error(row: dict) -> str | None:
+    """统一识别包装层、指标和引擎返回的错误，防止失败被当成零收益。"""
+    result = row.get("result")
+    if "error" in row:
+        return str(row["error"] or "回测失败")
     if not isinstance(result, dict):
-        return None
-    size = result.get("effective_universe_size")
-    if size is None:
-        details = result.get("round_details") or []
-        if details and isinstance(details[0], dict):
-            size = details[0].get("effective_universe_size")
-    if size is None:
-        return None
-    try:
-        return max(0, int(size))
-    except (TypeError, ValueError, OverflowError):
-        return None
+        return "缺少回测结果"
+    details = result.get("round_details")
+    for detail in [result, *(details if isinstance(details, list) else [])]:
+        if isinstance(detail, dict) and "error" in detail:
+            return str(detail["error"] or "回测失败")
+    win_rate = result.get("win_rate_pct")
+    if (
+        not is_finite_number(win_rate)
+        or not 0 <= win_rate <= 100
+        or not is_finite_number(result.get("total_return_pct"))
+    ):
+        return "回测胜率或收益缺失或无效"
+    return None
 
 
-def _effective_universe_size(result: dict, codes: list[str]) -> int:
-    """真实入池数，缺键时回退到请求股票数（兼容旧版引擎）。"""
-    size = _read_effective_universe_size(result)
-    return len(codes) if size is None else size
+def _metric(value, places: int = 2) -> str:
+    return f"{value:.{places}f}" if is_finite_number(value) else "-"
 
 
 def run_one_strategy(
@@ -203,13 +223,11 @@ def run_one_strategy(
             days=total_days,
             holding_days=holding_days,
         )
-        return {
-            "strategy": strategy_name,
-            "codes_count": len(codes),
-            # P1-15：用真实入池数（引擎丢弃 K 线不足 / 末根陈旧股票后）而非请求数
-            "effective_universe_size": _effective_universe_size(result, codes),
-            "result": result,
-        }
+        row = {"strategy": strategy_name, "codes_count": len(codes), "result": result}
+        if error := _backtest_error(row):
+            return {"strategy": strategy_name, "codes_count": len(codes), "error": error}
+        row["effective_universe_size"], row["effective_universe_codes"] = _effective_universe(row)
+        return row
     except Exception as e:
         log_silent_fallback("multi_stock_backtest.run_one_strategy", e)
         return {
@@ -235,7 +253,10 @@ def run_benchmark(code: str, name: str, total_days: int = 60, holding_days: int 
             days=total_days,
             holding_days=holding_days,
         )
-        return {"benchmark": name, "code": code, "result": result}
+        row = {"benchmark": name, "code": code, "result": result}
+        if error := _backtest_error(row):
+            return {"benchmark": name, "code": code, "error": error}
+        return row
     except Exception as e:
         log_silent_fallback("multi_stock_backtest.run_benchmark", e)
         return {"benchmark": name, "code": code, "error": f"{type(e).__name__}: {e}"}
@@ -256,9 +277,9 @@ def format_report(
     自己的口径。
     """
     lines = []
-    lines.append("# 多股票外样本回测报告\n")
+    lines.append("# 多股票回测报告\n")
     lines.append(f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-    lines.append(f"股票池: {len(codes)} 只 A 股\n")
+    lines.append(f"请求股票池: {len(codes)} 只 A 股\n")
     lines.append(
         f"回测口径: 总窗口 {total_days} 日，每期持有 {holding_days} 日"
         f"（约 {total_days // holding_days if holding_days else 0} 期）"
@@ -267,21 +288,19 @@ def format_report(
     lines.append("")
 
     lines.append("## 1. 策略回测结果\n")
-    lines.append("| 策略 | 股票数 | 总收益% | 平均收益% | 夏普 | 最大回撤% | 胜率% |")
+    lines.append("| 策略 | 实际入池数 | 总收益% | 平均收益% | 夏普 | 最大回撤% | 胜率% |")
     lines.append("|------|--------|---------|-----------|------|-----------|-------|")
     for sr in strategy_results:
-        if "error" in sr:
-            lines.append(
-                f"| {sr.get('strategy', '?')} | {sr.get('codes_count', 0)} | ⚠️ {sr['error'][:40]} | - | - | - | - |"
-            )
+        if error := _backtest_error(sr):
+            lines.append(f"| {sr.get('strategy', '?')} | - | 回测失败 {error[:40]} | - | - | - | - |")
             continue
         r = sr["result"]
-        # run_backtest 返回 *_pct 为数值（如 15.0 表示 15%），直接显示，不用 % 格式化
+        size, _ = _effective_universe(sr)
         lines.append(
-            f"| {sr['strategy']} | {sr['codes_count']} | "
-            f"{r.get('total_return_pct', 0):.2f} | {r.get('avg_return_pct', 0):.2f} | "
-            f"{r.get('sharpe_ratio', 0):.2f} | {r.get('max_drawdown_pct', 0):.2f} | "
-            f"{r.get('win_rate_pct', 0):.1f} |"
+            f"| {sr['strategy']} | {size if size is not None else '-'} | "
+            f"{_metric(r['total_return_pct'])} | {_metric(r.get('avg_return_pct'))} | "
+            f"{_metric(r.get('sharpe_ratio'))} | {_metric(r.get('max_drawdown_pct'))} | "
+            f"{_metric(r['win_rate_pct'], 1)} |"
         )
     lines.append("")
 
@@ -289,36 +308,36 @@ def format_report(
     lines.append("| 基准 | 代码 | 总收益% | 平均收益% | 夏普 | 最大回撤% |")
     lines.append("|------|------|---------|-----------|------|-----------|")
     for br in benchmark_results:
-        if "error" in br:
-            lines.append(f"| {br.get('benchmark', '?')} | {br.get('code', '?')} | ⚠️ {br['error'][:40]} | - | - | - |")
+        if error := _backtest_error(br):
+            lines.append(f"| {br.get('benchmark', '?')} | {br.get('code', '?')} | 回测失败 {error[:40]} | - | - | - |")
             continue
         r = br["result"]
         lines.append(
             f"| {br['benchmark']} | {br['code']} | "
-            f"{r.get('total_return_pct', 0):.2f} | {r.get('avg_return_pct', 0):.2f} | "
-            f"{r.get('sharpe_ratio', 0):.2f} | {r.get('max_drawdown_pct', 0):.2f} |"
+            f"{_metric(r['total_return_pct'])} | {_metric(r.get('avg_return_pct'))} | "
+            f"{_metric(r.get('sharpe_ratio'))} | {_metric(r.get('max_drawdown_pct'))} |"
         )
     lines.append("")
 
-    lines.append("## 3. 超额收益（Alpha）\n")
-    if strategy_results and benchmark_results:
-        sr = strategy_results[0]
-        br = benchmark_results[0]
-        if "error" not in sr and "error" not in br:
-            # 优先用 metrics 的 alpha（v1.24+ 按同期日收益对齐计算），
-            # 缺数据时退回"平均收益差"近似并如实标注口径
-            alpha = sr["result"].get("alpha")
-            if alpha is not None:
-                lines.append(
-                    f"- {sr['strategy']} 相对 {br['benchmark']}: alpha = {alpha:+.2f}%（metrics 同期日收益口径）\n"
-                )
-            else:
-                alpha = sr["result"].get("avg_return_pct", 0) - br["result"].get("avg_return_pct", 0)
-                lines.append(f"- {sr['strategy']} 相对 {br['benchmark']}: alpha = {alpha:+.2f}%（平均收益差近似）\n")
+    lines.append("## 3. 同期收益对照\n")
+    lines.append("基准行采用 balanced 规则在单一指数上模拟交易，含费用和退出条件。同期收益差不能解释为回归 Alpha。\n")
+    for sr in strategy_results:
+        if _backtest_error(sr):
+            continue
+        periods = _engine_value(sr["result"], "period_dates")
+        for br in benchmark_results:
+            if _backtest_error(br):
+                continue
+            pair = f"{sr['strategy']} 与 {br['benchmark']}"
+            if not periods or periods != _engine_value(br["result"], "period_dates"):
+                lines.append(f"- {pair}的调仓区间无法对齐，未计算收益差。\n")
+                continue
+            diff = sr["result"]["total_return_pct"] - br["result"]["total_return_pct"]
+            lines.append(f"- {pair}的累计收益差为 {diff:+.2f} 个百分点。\n")
 
     lines.append("## 4. 重要提示\n")
-    lines.append("- ⚠️ 本回测为**样本外**测试，股票池与 ma_volume_combined 原 5 只样本不重叠")
-    lines.append("- ⚠️ 基准对比使用同期沪深 300 / 中证 500 走势")
+    lines.append("- ⚠️ 本回测用于比较股票池表现，未做时间样本外验证，也未核实与原拟合样本完全隔离")
+    lines.append("- ⚠️ 基准按沪深 300 / 中证 500 分别回测，数据不足时不计算超额收益")
     lines.append("- ⚠️ 历史业绩不代表未来收益")
     lines.append("- ⚠️ 数据来自腾讯/东财，存在数据缺失/接口调整风险")
     lines.append("")
@@ -331,8 +350,8 @@ def format_report(
 
 
 def main() -> None:
-    parser = create_parser(description="外样本多股票回测 + 基准对比")
-    parser.add_argument("--codes", help="逗号分隔股票代码列表（默认 50 只跨板块）")
+    parser = create_parser(description="多股票回测 + 基准对比")
+    parser.add_argument("--codes", help="逗号分隔股票代码列表（默认使用行业池）")
     parser.add_argument("--top", type=int, default=5, help="每个时间点持有股票数")
     parser.add_argument("--holding-days", type=int, default=5)
     parser.add_argument("--total-days", type=int, default=60)
@@ -341,7 +360,7 @@ def main() -> None:
     parser.add_argument(
         "--update-validation",
         action="store_true",
-        help="跑完后自动把结果写进 data/strategy_oos_validation.json，" "覆盖 STRATEGY_VALIDATION 默认 in_sample 状态",
+        help="将有效结果写入跨池验证历史，未做时间样本外验证",
     )
     parser.add_argument(
         "--pool-type",
@@ -354,7 +373,7 @@ def main() -> None:
         "--require-all-pools",
         action="store_true",
         help="（v1.23.1 起为默认行为，本标志仅保留兼容）多池联合判定："
-        "读取 JSON 中已有的全部池结果，所有池都达标才升级 oos_verified",
+        "所有池指标达标且实际名单通过重合度核验才算跨池通过",
     )
     args = parser.parse_args()
 
@@ -377,22 +396,22 @@ def main() -> None:
             total_days=args.total_days,
         )
         strategy_results.append(result)
-        if "error" in result:
-            print(f"   ❌ {result['error']}")
+        if error := _backtest_error(result):
+            print(f"   回测失败 {error}")
         else:
             r = result["result"]
-            print(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%, 胜率 {r.get('win_rate_pct', 0):.1f}%")
+            print(f"   ✅ 总收益 {r['total_return_pct']:.2f}%, 胜率 {r['win_rate_pct']:.1f}%")
 
     benchmark_results = []
     for code, name in BENCHMARKS:
         print(f"⏳ 跑基准 {name}({code}) ...")
         result = run_benchmark(code, name, total_days=args.total_days, holding_days=args.holding_days)
         benchmark_results.append(result)
-        if "error" in result:
-            print(f"   ❌ {result['error']}")
+        if error := _backtest_error(result):
+            print(f"   回测失败 {error}")
         else:
             r = result["result"]
-            print(f"   ✅ 总收益 {r.get('total_return_pct', 0):.2f}%")
+            print(f"   ✅ 总收益 {r['total_return_pct']:.2f}%")
 
     report = format_report(
         strategy_results,
@@ -415,23 +434,8 @@ def main() -> None:
             strategy_results,
             n_codes=len(codes),
             pool_type=args.pool_type,
-            universe_fingerprint=_universe_fingerprint(codes),
             require_all_pools=args.require_all_pools,
         )
-
-
-def _universe_fingerprint(codes: list[str]) -> str:
-    """股票池宇宙指纹：排序后 SHA1 前 8 位。
-
-    v1.31 审查修复：同一 pool_type 在不同时期可能对应不同股票池
-    （sector 池随 refresh_pool 更新、DEFAULT_CODES 可调整），仅靠
-    pool_type 字符串无法区分新旧口径——指纹让"双池联合判定"的每个
-    池记录可审计其真实宇宙（旧 JSON 的 default 池实为 55 只时代、
-    与 large 相同代码的"假双池"）。
-    """
-    import hashlib
-
-    return hashlib.sha1("\n".join(sorted(set(codes))).encode("utf-8")).hexdigest()[:8]
 
 
 def _update_validation(
@@ -442,120 +446,31 @@ def _update_validation(
     universe_fingerprint: str = "",
     require_all_pools: bool = False,
 ) -> None:
-    """把本次回测结果写进 data/strategy_oos_validation.json。
-
-    调用 scripts/strategies/oos_validation 的状态机：
-    - 单池结果先按 evaluate_oos 记录进 pools 嵌套结构（股票池 ≥ 30 +
-      胜率 ≥ 50% + 累计收益 > 0 → 该池达标）
-    - 随后**始终**调用 evaluate_multi_pool 做多池联合判定（v1.23.1 起默认）：
-      JSON 中已记录的全部池都达标才升级 oos_verified，任一池未达标保持
-      in_sample——防止"选一个对自己有利的池"刷出验证
-
-    require_all_pools 参数仅保留 CLI 向后兼容（已无行为差异：多池联合判定
-    为默认路径，无需显式开启）。
-
-    覆盖 registry 默认 STRATEGY_VALIDATION；JSON 被 git 跟踪，`git rm
-    data/strategy_oos_validation.json` 提交后可回落默认 in_sample。
-    """
-    from strategies.oos_validation import (
-        build_oos_note,
-        evaluate_multi_pool,
-        evaluate_oos,
-        load_oos_overrides,
-        save_oos_result,
-    )
-
-    print("\n📝 更新 data/strategy_oos_validation.json ...")
-    for r in strategy_results:
-        sname = r.get("strategy")
-        if not sname or "error" in r:
+    """只记录有效结果。旧请求指纹和 require_all_pools 参数仅保留调用兼容。"""
+    for row in strategy_results:
+        name = row.get("strategy")
+        if not name:
             continue
-        result = r["result"]
-        win_rate = float(result.get("win_rate_pct", 0) or 0)
-        total_ret = float(result.get("total_return_pct", 0) or 0)
-        sharpe = float(result.get("sharpe_ratio", 0) or 0)
-        max_dd = float(result.get("max_drawdown_pct", 0) or 0)
-
-        # P1-15：n_stocks 闸门必须基于真实入池数，而不是请求数 len(codes)。
-        # 优先取 run_one_strategy 记录的 effective_universe_size；旧调用方
-        # （直接传 result dict 的测试/脚本）再读引擎回传键，最后才回退 n_codes。
-        eff_n = r.get("effective_universe_size")
-        if eff_n is None:
-            eff_n = _read_effective_universe_size(result)
-        if eff_n is None:
-            eff_n = n_codes
-        try:
-            eff_n = max(0, int(eff_n))
-        except (TypeError, ValueError, OverflowError):
-            eff_n = n_codes
-        if eff_n != n_codes:
-            print(
-                f"   🔍 {sname}: 真实入池 {eff_n} 只（请求 {n_codes} 只；"
-                "差额为 K 线不足/末根陈旧股票，被引擎丢弃）"
-            )
-
-        # 1) 记录本池结果（accumulate 到 pools 嵌套结构）
-        pool_status = evaluate_oos(win_rate, eff_n, total_ret)
-        note = build_oos_note(win_rate, eff_n, total_ret)
-        if pool_status == "in_sample":
-            note += "（未达阈值，保持 in_sample）"
-
-        save_oos_result(
-            sname,
-            validation_status=pool_status,
-            validation_note=note,
-            win_rate_pct=win_rate,
-            n_stocks=eff_n,
-            total_return_pct=total_ret,
+        if error := _backtest_error(row):
+            print(f"   {name} 回测失败，跳过验证写入。{error}")
+            continue
+        result = row["result"]
+        size, members = _effective_universe(row)
+        if size != n_codes:
+            print(f"   {name} 真实入池 {size if size is not None else '未知'} 只（请求 {n_codes} 只）")
+        record = save_oos_result(
+            name,
+            win_rate_pct=result["win_rate_pct"],
+            n_stocks=size,
+            total_return_pct=result["total_return_pct"],
             pool_type=pool_type,
-            universe_fingerprint=universe_fingerprint,
-            extra={"sharpe_ratio": sharpe, "max_drawdown_pct": max_dd},
+            universe_fingerprint=_universe_fingerprint(members),
+            effective_universe_codes=members,
+            extra={
+                key: result[key] for key in ("sharpe_ratio", "max_drawdown_pct") if is_finite_number(result.get(key))
+            },
         )
-
-        # 2) 多池联合判定（默认路径）：汇总 JSON 中该策略全部池的结果
-        overrides = load_oos_overrides().get(sname, {})
-        pools = overrides.get("pools", {}) if isinstance(overrides, dict) else {}
-        if not pools:
-            pools = {pool_type: (win_rate, eff_n, total_ret)}
-        # pools 值为 dict（含 win_rate_pct/n_stocks/total_return_pct），
-        # 转成 evaluate_multi_pool 期望的元组
-        pool_results = {
-            pt: (
-                float(p.get("win_rate_pct", 0) or 0),
-                int(p.get("n_stocks", 0) or 0),
-                float(p.get("total_return_pct", 0) or 0),
-            )
-            for pt, p in pools.items()
-            if isinstance(p, dict)
-        }
-        # P1-16：指纹此前只打印不校验，现在纳入多池联合判定——
-        # 两池指纹相同/高度重合（同一批代码换 pool_type 重跑）强制 in_sample。
-        pool_fingerprints = {
-            pt: str(p.get("universe_fingerprint") or "")
-            for pt, p in pools.items()
-            if isinstance(p, dict)
-        }
-        status, note = evaluate_multi_pool(pool_results, pool_fingerprints)
-        # 指纹审计行（v1.31）：各池的真实宇宙指纹，供"双池是否同一宇宙"核对
-        fp_parts = []
-        for pt, p in pools.items():
-            if isinstance(p, dict):
-                fp = p.get("universe_fingerprint") or "?"
-                fp_parts.append(f"{pt}={fp}")
-        print(f"   🧬 池指纹: {' / '.join(fp_parts)}")
-        save_oos_result(
-            strategy_name=sname,
-            validation_status=status,
-            validation_note=note,
-            win_rate_pct=win_rate,
-            n_stocks=eff_n,
-            total_return_pct=total_ret,
-            pool_type=pool_type,
-            universe_fingerprint=universe_fingerprint,
-            extra={"sharpe_ratio": sharpe, "max_drawdown_pct": max_dd},
-        )
-        marker = "✅" if status == "oos_verified" else "⚠️ "
-        print(f"   {marker} {sname}: {status} ({win_rate:.1f}% / {eff_n} 只)")
+        print(f"   {name} {record['validation_status']}，{record['validation_note']}")
 
 
 if __name__ == "__main__":

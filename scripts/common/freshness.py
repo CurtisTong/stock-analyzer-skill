@@ -33,7 +33,7 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def parse_quote_time(raw: str | datetime, *, source_tz=ET) -> datetime:
+def parse_quote_time(raw: str | datetime | None, *, source_tz=ET) -> datetime:
     """把原始报价时间解析成带时区的 UTC datetime。
 
     支持 CBOE ``2026-11-20T16:15:01``（美东本地 naive）、腾讯
@@ -68,7 +68,7 @@ def data_age_seconds(raw: str | datetime, *, source_tz=ET, now: datetime | None 
 
 
 def assert_fresh(
-    raw: str | datetime,
+    raw: str | datetime | None,
     *,
     max_age: timedelta | float,
     source_tz=ET,
@@ -98,7 +98,6 @@ def assert_fresh(
         raise StaleDataError(f"{label}: 报价时间在未来 {-age:.0f}s，拒绝（时钟错误或伪造）")
     if age > limit:
         raise StaleDataError(
-            f"{label}: 数据年龄 {age / 3600:.1f}h 超过阈值 {limit / 3600:.1f}h "
-            f"(quote_utc={quote_utc.isoformat()})"
+            f"{label}: 数据年龄 {age / 3600:.1f}h 超过阈值 {limit / 3600:.1f}h " f"(quote_utc={quote_utc.isoformat()})"
         )
     return quote_utc

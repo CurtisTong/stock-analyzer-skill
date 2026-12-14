@@ -46,13 +46,19 @@ class TestSliceBenchmarkByPeriod:
         assert out[1] == pytest.approx((0.9**3 - 1) * 100, abs=1e-2)
 
     def test_start_date_not_in_benchmark(self):
-        """选股日不在基准序列里时补 0（不拿别的期的收益充数）。"""
+        """任一期缺少起点时整组不能配对，避免错配或用零补齐。"""
         from backtest.metrics import _slice_benchmark_by_period
 
         dates, returns = self._setup()
-        periods = [{"start": "2026-08-01", "holding_days": 3}]
-        out = _slice_benchmark_by_period(dates, returns, periods, fallback_holding_days=3)
-        assert out == [0.0]
+        periods = [{"start": day, "holding_days": 3} for day in (dates[0], "2026-08-01")]
+        assert _slice_benchmark_by_period(dates, returns, periods, fallback_holding_days=3) == []
+
+    def test_complete_flat_benchmark_is_zero(self):
+        from backtest.metrics import _slice_benchmark_by_period
+
+        dates, _ = self._setup()
+        periods = [{"start": dates[0], "end": dates[3], "holding_days": 3}]
+        assert _slice_benchmark_by_period(dates, [0.0] * len(dates), periods, 3) == [0.0]
 
     def test_varying_holding_days(self):
         """每期持有天数不同时按各自的天数切。"""
@@ -110,14 +116,14 @@ class TestSliceBenchmarkOffByOne:
         assert out[0] == pytest.approx(((1 + returns[2]) * (1 + returns[3]) - 1) * 100, abs=1e-6)
 
     def test_last_day_of_benchmark_series(self):
-        """选股日靠近序列末端时，取到实际可用的天数，不越界报错。"""
+        """末端仅剩一天时，一天期可比，三天期不可比。"""
         from backtest.metrics import _slice_benchmark_by_period
 
         dates, returns = self._series()
         periods = [{"start": "2026-07-06", "holding_days": 3}]
-        out = _slice_benchmark_by_period(dates, returns, periods, fallback_holding_days=3)
-        # 07-06 次日起只有 07-07 一天可用
-        assert out[0] == pytest.approx(returns[6] * 100, abs=1e-6)
+        assert _slice_benchmark_by_period(dates, returns, periods, 3) == []
+        periods[0]["holding_days"] = 1
+        assert _slice_benchmark_by_period(dates, returns, periods, 3) == pytest.approx([returns[6] * 100])
 
 
 class TestEnginePeriodDates:
@@ -153,6 +159,9 @@ class TestEnginePeriodDates:
 
         import backtest.engine as engine_mod
 
+        monkeypatch.setattr(engine_mod, "_detect_st_codes", lambda codes: set())
+        monkeypatch.setattr(engine_mod, "_chip_score", lambda code, trade_day=None: 50.0)
+        monkeypatch.setattr(engine_mod, "get_finance", lambda code: ([], None))
         orig = engine_mod.get_kline
         engine_mod.get_kline = _mock_kline
         try:

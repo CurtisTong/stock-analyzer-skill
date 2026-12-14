@@ -139,7 +139,8 @@ def get_validation(name: str) -> dict:
 
     Returns:
         dict with keys ``validation_status`` (in_sample|oos_verified|unknown)
-        and ``validation_note`` (str). 未知策略返回 unknown 占位。
+        and ``validation_note`` (str). ``cross_pool_verified`` 仅表示跨池达标，
+        时间样本外证据单列为 ``time_oos_verified``。未知策略返回 unknown 占位。
 
     状态机：registry 默认值 + data/strategy_oos_validation.json 覆盖层。
     OOS JSON 由 scripts/multi_stock_backtest.py --update-validation 写入，
@@ -163,7 +164,7 @@ def get_validation(name: str) -> dict:
             "validation_note": oos.get("validation_note", base["validation_note"]),
             **{k: v for k, v in oos.items() if k not in ("validation_status", "validation_note")},
         }
-    return base
+    return {**base, "cross_pool_verified": False, "time_oos_verified": False}
 
 
 # ---------- 策略注册 API ----------

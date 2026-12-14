@@ -9,11 +9,11 @@
 
 ## 装进 Claude Code，用 `/portfolio` 等 12 个斜杠命令，每天 10 分钟做完 A 股持仓体检与复盘
 
-**每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **37 个 fetcher 类故障转移**
+**面向 A 股个人投资者的 AI 投资研究与组合风控工作台。** 10 分钟是日常复盘的设计目标。
 
-> ✅ **适合你吗？** 已在用 AI 编码代理、每天看盘 5–10 分钟、愿意复核数据来源 → 直接看下面的「30 秒上手」。❌ 想要点开即用的荐股 App 或保证收益 → [本包不适合你](#-这是什么)，别浪费时间。
+> 已有持仓，先用 `/portfolio health` 排查账户风险。没有持仓，从 `/market quick` 看市场和行业变化。需要核实某家公司时用 `/stock`，验证筛选逻辑时用 `/backtest`。
 
-> 定位口径见 [`docs/positioning.md`](docs/positioning.md)：本包不荐股、不承诺收益，卖的是可复核的分析流水线与纪律约束。
+> 研究结果应说明数据覆盖、判断依据和失效条件。历史回测只供研究，不荐股、不承诺收益。详见[项目定位](docs/positioning.md)。
 
 > "16 份人设"是历史合并底料（8 legacy + 8 active），`/stock debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）。详见 `experts/registry.py`。
 > 核心 8 命令（quote/kline/finance/technical/stock/portfolio/screener/backtest）只需 stdlib + PyYAML；扩展功能（`/research` DCF、`/screener init full-market`、美股 yfinance、`/market full` 美股参考）按需 `pip install yfinance akshare efinance pytdx`。

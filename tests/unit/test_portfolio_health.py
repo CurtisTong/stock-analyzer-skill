@@ -69,6 +69,8 @@ def _isolated_portfolio_data(tmp_path, monkeypatch):
     monkeypatch.setattr("portfolio.manager._data_dir", lambda: data)
     monkeypatch.setattr("portfolio.oplog.data_dir", lambda: data)
     monkeypatch.setattr("portfolio.trade_log.data_dir", lambda: data)
+    # 持仓样本只提供模拟报价，未显式指定的技术数据保持缺失。
+    monkeypatch.setattr("data.get_kline", lambda *args, **kwargs: [])
 
 
 # ────────────────────────────────────────────────────────────────
@@ -565,13 +567,11 @@ class TestRegimeHint:
         # 不会断言具体值，但应该返回 int 或 None
         assert report["regime"]["age_minutes"] is None or isinstance(report["regime"]["age_minutes"], int)
 
-    def test_regime_hint_mentions_stale_data(self):
-        """regime_state.json 过期时，regime_hint 提示。"""
-        pm = PortfolioManager()
-        report = pm.health_report(quotes={})
-        # 34209 分钟前更新 → 应提示过期
-        if report["regime"].get("age_minutes", 0) > 60:
-            assert "过期" in report["regime_hint"]
+    def test_regime_hint_mentions_stale_data(self, monkeypatch):
+        """使用合成时间，不依赖本地状态文件是否存在。"""
+        monkeypatch.setattr("portfolio.health_report._read_regime_state", lambda: {"age_minutes": 61})
+        report = PortfolioManager().health_report(quotes={})
+        assert "过期" in report["regime_hint"]
 
 
 class TestScreenerHintDynamic:

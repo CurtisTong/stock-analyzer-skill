@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data import get_quote, get_finance
 from common.cli_base import create_parser, handle_errors
-from common import parallel_map, normalize_finance_code
+from common import data_quality as dq, parallel_map, normalize_finance_code, normalize_quote_code
 from typing import Any
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -130,9 +130,11 @@ def fetch_sector_quotes(codes: list) -> list:
                     "pb": q.pb,
                     "turnover": q.turnover,
                     "total_cap": q.total_cap,
+                    "source": q.source,
+                    "is_minimal": q.is_minimal,
                 }
             )
-    return results
+    return dq.neutralize_minimal_quotes(results)
 
 
 def _fetch_one_finance(code: str) -> tuple:
@@ -180,29 +182,16 @@ def print_table(quotes: list, finance: dict):
         roe = fin.get("roe")
         np_yoy = fin.get("net_profit_yoy")
         print(
-            f"{q['code']:<10} {q['name']:<10} {q['price']:>8.2f} {q['change_pct']:>7.2f} "
-            f"{q['pe']:>7.1f} {q['pb']:>6.2f} {_f(roe, '>7.2f')} "
-            f"{_f(np_yoy, '>8.2f')} {q['turnover']:>6.2f}"
+            f"{q['code']:<10} {q['name']:<10} {_f(q['price'], '>8.2f')} {_f(q['change_pct'], '>7.2f')} "
+            f"{_f(q['pe'], '>7.1f')} {_f(q['pb'], '>6.2f')} {_f(roe, '>7.2f')} "
+            f"{_f(np_yoy, '>8.2f')} {_f(q['turnover'], '>6.2f')}"
         )
 
 
+def _quote_quality(codes: list, quotes: list) -> dict:
+    """按查询范围中的去重成分计算，避免仅对成功返回的部分判级。"""
+    return dq.envelope_rows(quotes, expected_codes=codes)["data_quality"]
 
-def _with_data_quality(result: dict) -> dict:
-    """P0-4b：板块明细加 data_quality；stocks 里报价缺失 → quote 域降级。
-
-    板块成分来自本地池（tracked 数据），行情来自 fetcher；只有行情有"缺"的概念，
-    所以 required 只声明 quote，判级复用 quote_flags（全缺 failed / 部分缺 degraded）。
-    """
-    from common import data_quality as dq
-
-    failed, degraded = dq.quote_flags(result.get("stocks") or [])
-    return dq.envelope(
-        result,
-        required=("quote",),
-        field_map={"quote": ()},
-        failed=failed,
-        degraded=degraded,
-    )
 
 def main():
     parser = create_parser(description="板块查询")
@@ -233,11 +222,11 @@ def main():
     query = args.query
 
     # 判断是代码还是板块名
-    is_code = query.lower().startswith(("sh", "sz")) or query.isdigit()
+    is_code = query.lower().startswith(("sh", "sz", "bj")) or query.isdigit()
 
     if is_code:
         # 按代码查板块
-        code = query.lower() if query.lower().startswith(("sh", "sz")) else f"sh{query}"
+        code = normalize_quote_code(query)
         sectors = find_sector_by_code(code, data)
         if not sectors:
             print(f"未找到 {code} 所属板块（未在预设股票池中）", file=sys.stderr)
@@ -245,14 +234,17 @@ def main():
 
         # 收集所有板块标的去重，一次性拉取
         sector_codes = {name: get_sector_stocks(name, data) for name in sectors}
-        all_codes = list({c for codes in sector_codes.values() for c in codes})
+        all_codes = list(dict.fromkeys(c for codes in sector_codes.values() for c in codes))
         all_quotes = {q["code"]: q for q in fetch_sector_quotes(all_codes)}
         all_finance = fetch_sector_finance(all_codes)
 
         result: dict[str, Any] = {
             "code": code,
             "sectors": [],
+            "data_quality": _quote_quality(all_codes, list(all_quotes.values())),
         }
+        if not args.json_output:
+            print(dq.render_header(result["data_quality"]))
 
         for sector_name in sectors:
             codes = sector_codes[sector_name]
@@ -263,6 +255,7 @@ def main():
                 "name": sector_name,
                 "stocks": quotes,
                 "finance": finance,
+                "data_quality": _quote_quality(codes, quotes),
             }
             result["sectors"].append(sector_info)
 
@@ -271,7 +264,7 @@ def main():
                 print_table(quotes, finance)
 
         if args.json_output:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
 
     else:
         # 按板块名查
@@ -292,11 +285,13 @@ def main():
             "count": len(codes),
             "stocks": quotes,
             "finance": finance,
+            "data_quality": _quote_quality(codes, quotes),
         }
 
         if args.json_output:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
+            print(dq.render_header(result["data_quality"]))
             print(f"\n📊 板块: {query}（{len(codes)} 只标的）")
             print_table(quotes, finance)
 

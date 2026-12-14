@@ -39,6 +39,7 @@ def run_debate(
     veto_results: Optional[dict] = None,
     stock_data: Optional[dict] = None,
     record: bool = True,
+    group: Optional[str] = None,
 ) -> dict:
     """运行完整 debate 流程：校准因子回灌 + 风险分级 + 投票聚合 + 预测落库。
 
@@ -58,6 +59,7 @@ def run_debate(
         veto_results: 否决条件字典（向后兼容，优先级低于 risk_coefficients）
         stock_data: 股票数据 dict（含 finance/quote/kline_features），
                     传入时自动评估 veto_conditions 生成 risk_coefficients
+        group: 显式单组模式 long_term / short_term；默认双组，不从有效票推断。
         record: 是否把本次预测落库到校准库（默认 True）。
                 探索/试跑场景可传 False——落库会参与未来的校准因子计算与
                 胜率统计，临时数据不应污染真实校准历史。
@@ -68,14 +70,19 @@ def run_debate(
         - _calibration_factor: 使用的校准因子
         - _risk_coefficients: 使用的风险系数（如有）
     """
-    # 1. 自动获取校准因子（回灌 debate）
+    # 只按用户显式选择分派。双组中的实际弃权仍交给冲突裁决。
     calibration_factor = 0.0
-    try:
-        from experts.calibration import compute_calibration_factor
+    if group is not None:
+        if group not in ("long_term", "short_term"):
+            raise ValueError(f"未知专家组: {group}")
+        expert_results = [r for r in expert_results if r.get("group", group) == group]
+    else:
+        try:
+            from experts.calibration import compute_calibration_factor
 
-        calibration_factor = compute_calibration_factor()
-    except Exception as e:
-        _logger.debug("获取校准因子失败，使用默认 0.0: %s", e)
+            calibration_factor = compute_calibration_factor()
+        except Exception as e:
+            _logger.debug("获取校准因子失败，使用默认 0.0: %s", e)
 
     # 1.5. 风险分级：自动评估 veto_conditions 生成 risk_coefficients（v2.5.0）
     risk_coefficients = None
@@ -95,15 +102,20 @@ def run_debate(
             _logger.warning("风险分级评估失败（不影响 debate 结果）: %s", e)
 
     # 2. 投票聚合
-    result = aggregate_votes(
-        expert_results,
-        market_state=market_state,
-        horizon=horizon,
-        calibration_factor=calibration_factor,
-        prefer_horizon=prefer_horizon,
-        veto_results=veto_results,
-        risk_coefficients=risk_coefficients,
-    )
+    if group is not None:
+        result = aggregate_group_votes(
+            expert_results, group=group, veto_results=veto_results, risk_coefficients=risk_coefficients
+        )
+    else:
+        result = aggregate_votes(
+            expert_results,
+            market_state=market_state,
+            horizon=horizon,
+            calibration_factor=calibration_factor,
+            prefer_horizon=prefer_horizon,
+            veto_results=veto_results,
+            risk_coefficients=risk_coefficients,
+        )
 
     # 2.5. 反思记忆注入（v1.24.0）：把每位参与专家的近期错误教训挂到
     # 结果上（近 LESSON_INJECT_LIMIT 条），formatter 渲染成"上轮教训"段。
@@ -128,7 +140,7 @@ def run_debate(
 
     # 3. 落库预测记录
     pred_id = None
-    if record:
+    if record and (group is None or result["votes"]["total"] > 0):
         try:
             from experts.calibration import record_prediction
 
@@ -139,7 +151,7 @@ def run_debate(
             expert_scores = {
                 r.get("name"): r.get("_original_score", r.get("score", 50.0))
                 for r in result.get("expert_results", [])
-                if r.get("name")
+                if r.get("name") and r.get("score") is not None and not r.get("abstain")
             }
             pred_id = record_prediction(
                 stock_code=stock_code,
