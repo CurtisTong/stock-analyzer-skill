@@ -46,9 +46,9 @@ README、产品架构和用户指南以本文为准。最近修订于 2026-12-14
 
 ## 六、依据与证据
 
-[策略注册表](../scripts/strategies/registry.py)中六个策略目前均为 `in_sample`，尚无策略获得独立外样本验证。[历史记录](../data/strategy_oos_validation.json)只覆盖 `balanced` 和 `ma_volume_momentum`，两者原有双池收益均为负。其余四个策略缺少验证记录。旧结果使用此前的成交与排名口径，不能当作本版复测结果。
+2026-12-14 用修复后的引擎实跑双池复验（60 日、每期 5 日、top 5；default 224 只、large 54 只）。五个策略两池累计收益均为负，全部保持 `in_sample`；`turning_point` 无有效调仓期，未写入记录。large 池 balanced 与 ma_volume_momentum 胜率 50.0%，但累计收益仍为负，不构成验证通过。详见[策略验证](strategy-validation.md)与[历史记录](../data/strategy_oos_validation.json)。
 
-双池检验回答更换股票池后表现是否稳定。时间样本外检验还要求保留未参与调参的区间。具体口径见[策略验证](strategy-validation.md)。
+双池检验回答更换股票池后表现是否稳定，不等同于独立外样本验证。时间样本外检验还要求保留未参与调参的区间。具体口径见[策略验证](strategy-validation.md)。
 
 ## 七、成功指标
 

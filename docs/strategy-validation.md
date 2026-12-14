@@ -58,7 +58,20 @@ git diff -- data/strategy_oos_validation.json
 
 ## 已有证据与局限
 
-仓库[历史记录](../data/strategy_oos_validation.json)包含两项早期结果。`balanced` 在 2026-11-03、`ma_volume_momentum` 在 2026-10-22 保存的两池收益均为负，另四项策略缺少记录。旧记录缺少实际成员名单，且生成时使用旧版净值口径。六个策略均保持 `in_sample`，上述历史记录不能代表修复后的实测表现。
+2026-12-14 用修复后的引擎实跑双池复验（总窗口 60 日、每期持有 5 日、top 5）。effective 入池：default 224 只、large 54 只；同期沪深300 −15.00%、中证500 −17.50%。
+
+| 策略 | default 累计/胜率 | large 累计/胜率 | 状态 |
+| --- | --- | --- | --- |
+| balanced | −14.18% / 16.7% | −7.12% / 50.0% | in_sample |
+| quality_value | −9.99% / 33.3% | −10.07% / 41.7% | in_sample |
+| growth_momentum | −22.77% / 25.0% | −3.54% / 41.7% | in_sample |
+| defensive | −6.62% / 33.3% | −6.66% / 41.7% | in_sample |
+| ma_volume_momentum | −24.37% / 25.0% | −1.11% / 50.0% | in_sample |
+| turning_point | 无有效调仓期 | 无有效调仓期 | 未写入记录 |
+
+五个有结果的策略两池累计收益均为负，未达到胜率 ≥50% 且累计收益 >0 的双池门槛，保持 `in_sample`。large 池两只胜率 50% 的策略累计收益仍为负。`turning_point` 的硬过滤在该窗口内没有形成足够候选，未生成记录，不能解释为中性或零收益。
+
+上表是单一 60 日窗口的双池复验，不是时间样本外验证；策略、因子或费用变化后须重新建立基线。此前的 2026-10/11 记录使用旧版净值与排名口径，不能与本表拼成同一次检验。
 
 自校准工具 `scripts/strategy_performance.py record` 对小池设置了最低样本量。该检查不能替代交易期数、独立性和时间样本外验证。更多背景见[历史复盘](archive/reviews/backtest-philosophy-review-2026-08-26.md)。
 
