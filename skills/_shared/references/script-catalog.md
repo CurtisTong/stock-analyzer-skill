@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 42 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 43 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -63,6 +63,7 @@ done
 | `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
+| `python3 scripts/portfolio_review.py` | 持仓绩效归因与情景压力测试 | -j、--days、--benchmark、--virtual、--json |
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
 | `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json-envelope、--json、--sources、--no-cache |
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |

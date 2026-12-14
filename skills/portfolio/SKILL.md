@@ -3,7 +3,7 @@ name: portfolio
 description: 持仓管理。触发词：我的持仓怎么样、帮我看看持仓、我买了XX、加仓XX、减仓XX、清仓XX、持仓健康检查、帮我调仓、自选股、持仓对比、仓位分析。支持买入/加仓/减仓/清仓CRUD、自选股管理、组合涨跌/集中度/风险预警/调仓再平衡。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.33.1
 model: glm-5.2
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/portfolio_web.py *) Bash(python3 scripts/portfolio_review.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./skills/_shared/references/*.md)
 ---
 
 # Portfolio Management
@@ -114,9 +114,26 @@ from portfolio import PortfolioManager
 pm = PortfolioManager()
 print(pm.undo())                                            # 撤销最近一次操作（最多保留 50 条）
 print(pm.risk_summary(quotes={'sh600519': 1900}))           # 1 日 VaR/CVaR + 风险贡献 Top5
-print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（配置/选择/交互效应）
 "
 ```
+
+### 绩效归因与压力测试
+
+真实区间贡献和情景冲击使用只读命令，默认实盘，加 `--virtual` 查看模拟盘：
+
+```bash
+python3 scripts/portfolio_review.py attribution --days 20          # 各持仓区间收益、贡献与沪深300对照
+python3 scripts/portfolio_review.py attribution --days 60 -j       # 机器可读，含缺口与覆盖率
+python3 scripts/portfolio_review.py stress --days 120              # 指数下跌、行业回调、相关性冲击
+python3 scripts/portfolio_review.py stress --market-shock -8 --sector 医药 --sector-shock -20 --label 医药回调
+python3 scripts/portfolio_review.py profile --min-samples 10       # 专家分期限命中画像
+```
+
+- 归因只用真实前复权日线计算区间收益；缺行情或被排除的持仓列入 `missing`，覆盖率不足时禁止方向结论。没有真实行业基准时不计算配置/选择效应，不拿常数假设充当结果。
+- 压力测试披露 beta、波动、相关性和行业映射假设。beta 或波动样本不足时按 1.0/缺失处理并列入假设或缺口，缺行情持仓不计入损失。损失为线性近似，不是损失预测。
+- 历史 VaR 单股相加未计相关性，`口径` 行会说明；缺历史波动的标的按 20% 估算并点名。
+- 画像只统计已结算的真实窗口；样本不足不展示命中率。校准库来自回测初始化时明确标注。
+- 这三类输出都是研究测算，不构成投资建议，也不自动写入持仓、预测或决策日志。
 
 ### 数据获取
 

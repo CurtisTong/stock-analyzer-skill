@@ -340,6 +340,18 @@ python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金�
 
 每次执行都会在 `data/decision_journal.jsonl` 追加新记录。文件使用 `0600` 权限及 `fcntl` 文件锁，适用于 macOS 和 Linux。计划复核日按本地日期计算，`due=true` 仅表示已到期。记录由本机保管，不随预测库同步。研究材料含有个人判断，不要在命令参数中写入账户凭据。
 
+## 组合绩效与压力测试
+
+`python3 scripts/portfolio_review.py` 提供三个只读子命令，默认实盘账户，`--virtual` 读取模拟盘。三者都不写持仓、预测或决策日志。
+
+`attribution --days 20 --benchmark sh000300 -j` 返回 `period_days/start/end`、`benchmark`（`code/return_pct/status`）、`portfolio`（`return_pct/value/covered_value/coverage_pct`）、逐持仓 `weight/return_pct/contribution_pct/status`、`excess_return_pct`、`missing` 与 `conclusions_allowed`。收益率来自真实前复权日线首末收盘价；缺行情持仓移除并单列。基准不可得时超额为 `null` 且禁止方向结论。`contribution_pct` 为对组合收益的百分点贡献，不是相对基准的选择效应。
+
+`stress --days 120 -j` 返回 `base_value/covered_value/coverage_pct`、`scenarios[]` 与 `missing`。每个情景含 `loss_pct/loss_amount/status/drivers/assumptions/missing`，损失为正数表示占已覆盖市值的比例。内建情景为指数下跌、权重最大行业回调、相关系数升至 1 的单日冲击；`--market-shock/--sector/--sector-shock/--label` 追加自定义情景。beta 用同期日收益回归，样本不足时按 1.0 并写入 `assumptions`；波动或收益不足的情景 `status=insufficient`，不给数字。
+
+`profile --min-samples 10 -j` 返回 `synthetic/min_samples/experts`。每位专家含 `overall`、`by_horizon`（short ≤30 天、mid 31–90 天、long >90 天）与 `by_direction`，结构为 `events/correct/hit_rate_pct/status`。只统计 `window_results` 中真实结算的窗口；样本低于门槛时 `hit_rate_pct=null`、`status=insufficient`。校准库为回测初始化时 `synthetic=true`，不能当真实预测表现。
+
+历史 VaR 摘要（`PortfolioManager.risk_summary`）为单股 VaR 加权相加，未计相关性，输出 `note` 说明上限近似及缺失波动估算的标的。Brinson 库函数在缺真实行业收益或权重时拒绝输出效应数字，只提示改用真实归因命令。
+
 ## 错误码与常见问题
 
 ### 中文乱码

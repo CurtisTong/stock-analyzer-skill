@@ -59,6 +59,8 @@ README、产品架构和用户指南以本文为准。最近修订于 2026-12-14
 | 轻仓浮亏、首笔亏损和模拟操作 | 按账户权益计回撤，另一个账户不受影响 | `tests/unit/test_portfolio_accounts.py` |
 | 盘中退出后收盘反弹 | 日净值复利与成交收益一致 | `tests/unit/test_backtest_execution_realism.py` |
 | 两池只替换一只股票 | 高度重合的股票池不能通过验证 | `tests/unit/test_fix_oos_state_regression.py` |
+| 绩效归因与压力测试 | 无真实行情或基准时不输出效应与损失数字，覆盖率不足禁止方向结论 | `tests/unit/test_portfolio_attribution.py`、`tests/unit/test_portfolio_stress.py` |
+| 专家能力画像 | 只统计已结算真实窗口，样本不足不展示命中率 | `tests/unit/test_expert_profile.py` |
 | 日常可用性 | `health` 默认单屏，安装冲突保留用户文件 | `tests/unit/test_portfolio_health.py`、`tests/integration/test_skill_onboarding.py` |
 
 ## 八、维护规则

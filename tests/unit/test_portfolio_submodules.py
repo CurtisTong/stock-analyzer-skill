@@ -100,14 +100,17 @@ class TestAnalyticsRiskAndAttribution:
         assert isinstance(text, str)
         # 可能是 "暂无持仓" 或 "⚠️ 模块不可用"——两者均可接受
 
-    def test_attribution_report_graceful(self, portfolio_mgr):
-        """attribution_report 在 brinson 不可用或无持仓时返回提示。"""
+    def test_attribution_report_graceful(self, portfolio_mgr, monkeypatch):
+        """attribution_report 在缺行情时返回提示而不连网。"""
+        import data
+
         from portfolio.analytics import attribution_report
 
+        monkeypatch.setattr(data, "get_kline", lambda *args, **kwargs: [])
         text = attribution_report(portfolio_mgr)
         assert isinstance(text, str)
 
-    def test_attribution_report_zero_cost_position_no_crash(self, tmp_path: Path):
+    def test_attribution_report_zero_cost_position_no_crash(self, tmp_path: Path, monkeypatch):
         """cost=0（未知成本）且无行情的持仓不得让归因报告崩溃。
 
         回归背景（2026-11-02 skill 审查 P1）：零价值持仓形成 0 权重
@@ -115,8 +118,12 @@ class TestAnalyticsRiskAndAttribution:
         """
         import json as _json
 
+        import data
+
         from portfolio.analytics import attribution_report
         from portfolio.manager import PortfolioManager
+
+        monkeypatch.setattr(data, "get_kline", lambda *args, **kwargs: [])
 
         data_file = tmp_path / "portfolio.json"
         data_file.write_text(

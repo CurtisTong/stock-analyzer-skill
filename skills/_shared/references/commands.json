@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-14T08:35:12Z",
+    "generated_at": "2026-12-14T09:14:34Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 42,
+    "count": 43,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2312,6 +2312,135 @@
           "required": false,
           "action": "store_true",
           "help": "JSON 格式输出"
+        },
+        {
+          "flags": [
+            "--sources"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "显示可用数据源"
+        },
+        {
+          "flags": [
+            "--no-cache"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "禁用缓存，强制实时获取"
+        },
+        {
+          "flags": [
+            "--debug"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "portfolio_review",
+      "path": "scripts/portfolio_review.py",
+      "description": "持仓绩效归因与情景压力测试",
+      "cli": true,
+      "flags": [
+        "--days",
+        "--benchmark",
+        "--virtual",
+        "-j",
+        "--json",
+        "--market-shock",
+        "--sector",
+        "--sector-shock",
+        "--label",
+        "--top",
+        "--min-samples",
+        "--sources",
+        "--no-cache",
+        "--debug"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--days"
+          ],
+          "required": false,
+          "default": 20,
+          "type": "int",
+          "help": "最近 N 个交易日（默认 20）"
+        },
+        {
+          "flags": [
+            "--benchmark"
+          ],
+          "required": false,
+          "default": "sh000300",
+          "help": "基准指数代码（默认沪深300）"
+        },
+        {
+          "flags": [
+            "--virtual"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用模拟盘账户（默认实盘）"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true"
+        },
+        {
+          "flags": [
+            "--market-shock"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "自定义指数冲击百分比，如 -10"
+        },
+        {
+          "flags": [
+            "--sector"
+          ],
+          "required": false,
+          "help": "自定义行业名称，缺省取权重最大行业"
+        },
+        {
+          "flags": [
+            "--sector-shock"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "自定义行业冲击百分比"
+        },
+        {
+          "flags": [
+            "--label"
+          ],
+          "required": false,
+          "help": "自定义情景名称"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 3,
+          "type": "int",
+          "help": "每情景展示主要贡献个数（默认 3）"
+        },
+        {
+          "flags": [
+            "--min-samples"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int",
+          "help": "展示命中率所需最少样本（默认 10）"
         },
         {
           "flags": [

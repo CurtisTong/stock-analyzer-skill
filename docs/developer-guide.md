@@ -128,7 +128,9 @@ stock-analyzer-skill/
 │   │   ├── analytics.py            # to_dict / summary / risk_summary / attribution_report
 │   │   ├── rebalance.py            # advisory_rebalance
 │   │   ├── oplog.py                # OpLog 快照管理（undo 支持）
-│   │   ├── brinson.py              # Brinson 归因
+│   │   ├── brinson.py              # Brinson 归因（缺真实基准时拒绝计算）
+│   │   ├── attribution.py          # 真实区间收益贡献与基准对照
+│   │   ├── stress.py               # 指数/行业/相关性情景压力测试
 │   │   └── web/                    # portfolio_web Flask 服务 :8765
 │   ├── quote.py                   # 腾讯实时行情
 │   ├── finance.py                 # 东财财务数据

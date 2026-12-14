@@ -1129,6 +1129,150 @@ def get_lessons(limit: int | None = None) -> Dict[str, list]:
     return out
 
 
+def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
+    """按专家汇总**真实已结算**的预测明细，用于绩效归因与压力测试（只读）。
+
+    只读取 `_load()`（非 strict），不使用校准库顶层的 events/correct——
+    那可能是回测初始化写入的合成胜率。样本来自 predictions[].window_results：
+    每条窗口的 key 是结算日，值内的 experts{name: {score, direction, correct}}
+    是该专家当时的判断与结果；预测日取记录的 date。
+
+    分组口径：
+    - overall：该专家全部已结算样本；
+    - by_horizon：按结算日 - 预测日（自然日）分 short(<=30) / mid(31-90) / long(>90)；
+    - by_direction：按专家当时的 direction 标签分组。
+    只有 correct 是严格的 True/False 才计入样本（脏数据不参与统计）。
+    某分组样本数 < min_samples 时 hit_rate_pct=None 且 status="insufficient"，
+    不把"样本不足"当成 0% 胜率。
+
+    Args:
+        min_samples: 分组胜率的最小样本数，默认 10（与胜率卡片口径一致）
+
+    Returns:
+        {"synthetic": bool, "min_samples": int, "experts": {...}, "note": str}
+        experts 为空 dict 表示没有可用的真实结算明细。
+    """
+    data = _load()
+    required = max(0, int(min_samples))
+    records: Dict[str, Dict[str, Any]] = {}
+    legacy_missing = 0
+    malformed = 0
+
+    def bump(bucket: Dict[str, int], correct: bool) -> None:
+        bucket["events"] += 1
+        bucket["correct"] += int(correct)
+
+    def finalize(bucket: Dict[str, int]) -> dict:
+        events = bucket["events"]
+        correct = bucket["correct"]
+        if events == 0 or events < required:
+            return {
+                "events": events,
+                "correct": correct,
+                "hit_rate_pct": None,
+                "status": "insufficient",
+            }
+        return {
+            "events": events,
+            "correct": correct,
+            "hit_rate_pct": round(correct * 100.0 / events, 1),
+            "status": "ok",
+        }
+
+    for pred in data.get("predictions") or []:
+        if not isinstance(pred, dict):
+            continue
+        # 旧记录没有按窗口保存明细，无法还原每位专家的结算，单独说明。
+        if "window_results" not in pred or pred.get("window_results") is None:
+            legacy_missing += 1
+            continue
+        windows = pred["window_results"]
+        if not isinstance(windows, dict):
+            malformed += 1
+            continue
+        try:
+            pred_day = datetime.strptime(str(pred.get("date", ""))[:10], "%Y-%m-%d")
+        except (TypeError, ValueError):
+            malformed += 1
+            continue
+
+        for window_end, window in windows.items():
+            if not isinstance(window, dict):
+                malformed += 1
+                continue
+            try:
+                settled_day = datetime.strptime(str(window_end)[:10], "%Y-%m-%d")
+            except (TypeError, ValueError):
+                malformed += 1
+                continue
+            horizon_days = (settled_day - pred_day).days
+            if horizon_days < 0:
+                malformed += 1
+                continue
+            if horizon_days <= 30:
+                horizon = "short"
+            elif horizon_days <= 90:
+                horizon = "mid"
+            else:
+                horizon = "long"
+
+            window_experts = window.get("experts")
+            if not isinstance(window_experts, dict):
+                continue
+            for name, detail in window_experts.items():
+                if not isinstance(detail, dict):
+                    continue
+                correct = detail.get("correct")
+                if not isinstance(correct, bool):
+                    continue
+                # 只统计有严格布尔结果的样本，避免 None/1/"true" 污染胜率。
+                profile = records.setdefault(
+                    name,
+                    {
+                        "overall": {"events": 0, "correct": 0},
+                        "by_horizon": {
+                            "short": {"events": 0, "correct": 0},
+                            "mid": {"events": 0, "correct": 0},
+                            "long": {"events": 0, "correct": 0},
+                        },
+                        "by_direction": {},
+                    },
+                )
+                bump(profile["overall"], correct)
+                bump(profile["by_horizon"][horizon], correct)
+                direction = detail.get("direction")
+                if isinstance(direction, str) and direction.strip():
+                    bucket = profile["by_direction"].setdefault(direction.strip(), {"events": 0, "correct": 0})
+                    bump(bucket, correct)
+
+    experts: Dict[str, dict] = {}
+    for name in sorted(records):
+        profile = records[name]
+        experts[name] = {
+            "overall": finalize(profile["overall"]),
+            "by_horizon": {horizon: finalize(profile["by_horizon"][horizon]) for horizon in ("short", "mid", "long")},
+            "by_direction": {
+                direction: finalize(bucket) for direction, bucket in sorted(profile["by_direction"].items())
+            },
+        }
+
+    synthetic = is_synthetic_calibration(data)
+    notes = []
+    if synthetic:
+        notes.append("校准库来自回测初始化，不是真实预测结算（synthetic）")
+    if legacy_missing:
+        notes.append(f"{legacy_missing} 条旧记录缺少 window_results 明细，未计入")
+    if malformed:
+        notes.append(f"{malformed} 处结算明细格式异常，未计入")
+
+    return {
+        "synthetic": synthetic,
+        "min_samples": required,
+        "experts": experts,
+        "note": "；".join(notes),
+    }
+
+
 __all__ = [
     "record_prediction",
     "verify_predictions",
@@ -1140,6 +1284,7 @@ __all__ = [
     "get_kline_return",
     "get_calibration_report",
     "get_lessons",
+    "get_expert_profile",
     "direction_matches",
     "MIN_CALIBRATION_SAMPLES",
     "EXPERT_HORIZON_DAYS",

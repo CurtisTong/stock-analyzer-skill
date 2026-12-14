@@ -168,11 +168,16 @@ def position_var_summary(
     total_var = 0.0
     total_cvar = 0.0
     worst = []
+    missing_vol = []
 
     for p in positions:
         code = p.get("code", "")
         weight = p.get("weight", 0.0)
-        vol = p.get("vol", 0.20)  # 默认 20% 年化波动
+        vol = p.get("vol")
+        if vol is None:
+            # 缺历史波动时仍按 20% 估算以保持概览，但必须披露，不能当实测值。
+            missing_vol.append(code)
+            vol = 0.20
         # 单股 VaR ≈ z × σ × sqrt(1/252)
         z_score = 1.65 if confidence == 0.95 else 2.33  # 95% / 99%
         daily_vol = vol / math.sqrt(252)
@@ -199,4 +204,7 @@ def position_var_summary(
         "var_pct": round(total_var * 100, 2),
         "cvar_pct": round(total_cvar * 100, 2),
         "worst_scenarios": worst[:5],
+        "missing_vol": missing_vol,
+        "note": "单股 VaR 按权重相加，未计持仓相关性，属偏保守上限近似"
+        + (f"；缺历史波动按 20% 估算：{', '.join(missing_vol)}" if missing_vol else ""),
     }

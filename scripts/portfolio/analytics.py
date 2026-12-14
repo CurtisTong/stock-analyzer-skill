@@ -100,6 +100,7 @@ def risk_summary(
         var_pct = result.get("var_pct", 0)
         cvar_pct = result.get("cvar_pct", 0)
         worst = result.get("worst_scenarios", [])
+        note = result.get("note", "")
     except ImportError:
         return "⚠️ business.risk_metrics 模块不可用，无法生成风险摘要"
 
@@ -107,6 +108,8 @@ def risk_summary(
         f"组合 VaR（{int(confidence * 100)}% 置信，1 日）: -{var_pct}%",
         f"组合 CVaR（{int(confidence * 100)}% 置信，1 日）: -{cvar_pct}%",
     ]
+    if note:
+        lines.append(f"口径：{note}")
     if worst:
         lines.append(
             "主要风险贡献: "
@@ -131,9 +134,9 @@ def attribution_report(
         归因报告文本
     """
     try:
-        from portfolio.brinson import brinson_from_holdings, format_brinson_report
+        from portfolio.attribution import format_attribution_report, portfolio_attribution
     except ImportError:
-        return "⚠️ brinson 模块不可用，无法生成归因报告"
+        return "⚠️ 归因模块不可用，无法生成归因报告"
 
     positions = manager.get_positions()
     if not positions:
@@ -142,8 +145,9 @@ def attribution_report(
     if not quotes:
         quotes = {p["code"]: p.get("cost", 0) for p in positions}
 
-    result = brinson_from_holdings(positions, quotes, period=period)
-    return format_brinson_report(result)
+    days = {"1M": 20, "3M": 60, "6M": 120, "1Y": 250}.get(period.upper(), 20)
+    result = portfolio_attribution(positions, quotes, period_days=days)
+    return format_attribution_report(result)
 
 
 __all__ = [
