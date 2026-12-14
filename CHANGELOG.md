@@ -58,6 +58,15 @@
 
 ### Fixed
 - **technical**: 修复 baostock 退避在新启动主机上失效
+- **ci**: 发布后校验独立成 job，不再阻断 GitHub Release
+- **ci**: 补发 tag 输入支持省略 v 前缀
+- **ci**: 落实发布链路独立复核意见
+- **ci**: 补发旧 tag 不回退 npm latest dist-tag
+- **test**: 冷却期用例注入 today 修复过期时间炸弹
+
+### Added
+- **skills**: inherit session models and route by intent
+- **ci**: 支持 npm OIDC 与 Actions 补发发布流程
 
 ## [1.35.0] - 2026-12-03（RSI walk-forward 独立验证 / 降级遥测拆分 / CHANGELOG 生成器收口）
 ### Added（2026-12-03 RSI walk-forward 独立验证）
