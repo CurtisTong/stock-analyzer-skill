@@ -4,6 +4,7 @@
 
 import logging
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
@@ -460,6 +461,11 @@ def simulate_strategy(ctx: SimContext):
     selection_details = []
     capital = ctx.initial_capital
     required = min(top_n, len(universe))
+    # 两阶段策略零调仓时，必须能区分"数据不足"与"硬过滤全部拒绝"。
+    two_stage = bool(get_strategy(strategy_name).get("two_stage"))
+    filter_evaluated = 0
+    filter_rejected = 0
+    filter_reasons: Counter = Counter()
     while start + holding_days < len(dates):
         date = dates[start]
         due = start + holding_days
@@ -491,11 +497,15 @@ def simulate_strategy(ctx: SimContext):
             # 保守不误杀（无法确认基本面）；flow_data=[] 避免资金流网络请求。
             # 用策略注册表标记而非 weights（optimize_weights 传入的自定义 weights
             # 不含 two_stage 键，会导致过滤静默失效）。
-            if get_strategy(strategy_name).get("two_stage") and fin:
+            if two_stage and fin:
                 from strategies.filters.turning_point import turning_point_filter
 
-                pass_, _reason = turning_point_filter(hist_quote, fin, features, flow_data=[])
+                filter_evaluated += 1
+                pass_, reason = turning_point_filter(hist_quote, fin, features, flow_data=[])
                 if not pass_:
+                    filter_rejected += 1
+                    for part in reason.split("; "):
+                        filter_reasons[part.split("(")[0]] += 1
                     continue
 
             parts = {
@@ -586,8 +596,20 @@ def simulate_strategy(ctx: SimContext):
         start += duration
         period_dates.append({"start": date, "end": dates[start], "holding_days": duration})
 
+    filter_stats = None
+    if two_stage:
+        filter_stats = {
+            "evaluated": filter_evaluated,
+            "rejected": filter_rejected,
+            "top_reasons": [{"reason": k, "count": v} for k, v in filter_reasons.most_common(5)],
+        }
+
     if not portfolio_returns:
-        return {"error": "无法计算收益：无有效调仓期", **universe_info}
+        error = "无法计算收益：无有效调仓期"
+        if filter_stats and filter_evaluated and filter_rejected == filter_evaluated:
+            top = "、".join(f"{r['reason']}({r['count']})" for r in filter_stats["top_reasons"][:3])
+            error += f"：拐点过滤拒绝全部 {filter_evaluated} 个候选" + (f"（{top}）" if top else "")
+        return {"error": error, "filter_stats": filter_stats, **universe_info}
 
     avg_return = sum(portfolio_returns) / len(portfolio_returns) * 100
 
@@ -619,6 +641,8 @@ def simulate_strategy(ctx: SimContext):
         "factor_degradation": sorted(degraded_factors),
         # P1-17：回测打分已剔除 event 权重并重新归一化
         "event_excluded_from_scoring": True,
+        # 两阶段策略的硬过滤统计；非两阶段为 None。
+        "filter_stats": filter_stats,
         **universe_info,
     }
 

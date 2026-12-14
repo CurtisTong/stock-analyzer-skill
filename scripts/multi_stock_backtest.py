@@ -225,7 +225,13 @@ def run_one_strategy(
         )
         row = {"strategy": strategy_name, "codes_count": len(codes), "result": result}
         if error := _backtest_error(row):
-            return {"strategy": strategy_name, "codes_count": len(codes), "error": error}
+            return {
+                "strategy": strategy_name,
+                "codes_count": len(codes),
+                "error": error,
+                # 拐点等两阶段策略零调仓时保留过滤漏斗，避免只看到"无有效调仓期"。
+                "filter_stats": (result.get("filter_stats") if isinstance(result, dict) else None),
+            }
         row["effective_universe_size"], row["effective_universe_codes"] = _effective_universe(row)
         return row
     except Exception as e:
