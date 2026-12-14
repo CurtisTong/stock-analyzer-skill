@@ -343,8 +343,8 @@ def _bar_value(bar: Any, key: str) -> Any:
     if callable(getter):
         try:
             return getter(key)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_silent_fallback("portfolio.attribution.bar_field_get", exc)
     return getattr(bar, key, None)
 
 
@@ -405,7 +405,8 @@ def _lookup_quote_price(quote_prices: Mapping[str, float], code: str) -> float |
 def _normalize_code(code: str) -> str:
     try:
         return normalize_quote_code(str(code)).strip().lower()
-    except Exception:
+    except Exception as exc:
+        log_silent_fallback("portfolio.attribution.normalize_code", exc)
         return str(code).strip().lower()
 
 

@@ -7,6 +7,27 @@ SCRIPTS="$PKG_ROOT/scripts"
 GLOBAL_NS="$HOME/.claude/skills"
 CLAUDE_SKILLS="$PKG_ROOT/.claude/skills"
 
+# 干净 shell 里裸 python3 可能是系统 3.9（无项目依赖），裸 node 可能不在 PATH。
+# 优先项目 venv 的解释器；node 退而求其次找 Homebrew 默认路径。两者都缺时给出
+# 清晰提示并继续跑不依赖它们的检查（相关检查会计为失败，不静默假绿）。
+if [ -x "$PKG_ROOT/.venv/bin/python3" ]; then
+  PY="$PKG_ROOT/.venv/bin/python3"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="$(command -v python3)"
+else
+  PY=""
+  echo "  ⚠ 未找到 python3：项目 .venv/bin/python3 不存在且 PATH 中也没有；依赖 python 的检查将失败"
+fi
+
+if command -v node >/dev/null 2>&1; then
+  NODE="$(command -v node)"
+elif [ -x /opt/homebrew/bin/node ]; then
+  NODE="/opt/homebrew/bin/node"
+else
+  NODE=""
+  echo "  ⚠ 未找到 node：PATH 与 /opt/homebrew/bin 均无；SKILL.md 版本一致性检查将失败"
+fi
+
 pass=0
 fail=0
 
@@ -38,9 +59,13 @@ done
 
 # v1.20.1 新增: 数据源健康度探活（关键域 unhealthy 则阻断后续段）
 echo "==> 2.5. 数据源健康度（probe 探活）"
-probe_output=$(cd "$SCRIPTS" && python3 monitor.py --sources --json 2>/dev/null || echo '{}')
-# 解析 JSON: 至少 quote / kline / finance 三域有一个 ok=true 的 fetcher
-if echo "$probe_output" | python3 -c "
+if [ -z "$PY" ]; then
+  # 没有解释器时不能探活：记账失败但不 exit，让后面不依赖 python 的段继续跑
+  ko "数据源探活失败：未找到可用的 python3 解释器"
+else
+  probe_output=$(cd "$SCRIPTS" && "$PY" monitor.py --sources --json 2>/dev/null || echo '{}')
+  # 解析 JSON: 至少 quote / kline / finance 三域有一个 ok=true 的 fetcher
+  if echo "$probe_output" | "$PY" -c "
 import sys, json
 try:
     data = json.loads(sys.stdin.read())
@@ -59,45 +84,46 @@ if not healthy:
     sys.exit(1)  # 三域全 unhealthy, 阻断
 sys.exit(0)
 " 2>/dev/null; then
-  ok "数据源探活通过（quote/kline/finance 至少 1 域 ok）"
-else
-  ko "数据源探活失败（quote/kline/finance 全 unhealthy），阻断后续段"
-  echo "    提示: 运行 'python3 scripts/monitor.py --sources' 查看详情"
-  echo "    尝试: 运行 'python3 scripts/monitor.py --cleanup' 重置熔断器"
-  exit 1
+    ok "数据源探活通过（quote/kline/finance 至少 1 域 ok）"
+  else
+    ko "数据源探活失败（quote/kline/finance 全 unhealthy），阻断后续段"
+    echo "    提示: 运行 '$PY scripts/monitor.py --sources' 查看详情"
+    echo "    尝试: 运行 '$PY scripts/monitor.py --cleanup' 重置熔断器"
+    exit 1
+  fi
 fi
 
 echo "==> 3. scripts/ 实际运行"
 cd "$SCRIPTS"
-output=$(python3 quote.py sh600989 2>&1 || true)
+output=$("$PY" quote.py sh600989 2>&1 || true)
 if echo "$output" | grep -q "宝丰能源"; then
   ok "quote.py 输出含 宝丰能源"
 else
   ko "quote.py 输出异常: $output"
 fi
 
-output=$(python3 finance.py SH600989 2>&1 || true)
+output=$("$PY" finance.py SH600989 2>&1 || true)
 if echo "$output" | grep -q "ROE"; then
   ok "finance.py 输出含 ROE"
 else
   ko "finance.py 输出异常: $output"
 fi
 
-output=$(python3 kline.py sh600989 240 3 2>&1 || true)
+output=$("$PY" kline.py sh600989 240 3 2>&1 || true)
 if echo "$output" | grep -q "2026"; then
   ok "kline.py 输出含 2026 日期"
 else
   ko "kline.py 输出异常: $output"
 fi
 
-output=$(python3 announcements.py 600989 2>&1 || true)
+output=$("$PY" announcements.py 600989 2>&1 || true)
 if echo "$output" | grep -qE "公告|宝丰能源"; then
   ok "announcements.py 输出含公告"
 else
   ko "announcements.py 输出异常: $output"
 fi
 
-output=$(python3 screener.py --sector 资源 --top 3 2>&1 || true)
+output=$("$PY" screener.py --sector 资源 --top 3 2>&1 || true)
 # 两条渲染路径的措辞不同：三段式漏斗输出「策略 <label> | 📦 候选池 …」，
 # render() 输出「策略: <label> (<strategy>)」，两者都算通过
 if echo "$output" | grep -qE "策略[: ]"; then
@@ -106,35 +132,35 @@ else
   ko "screener.py 输出异常: $output"
 fi
 
-output=$(python3 technical.py sh600989 --quick 2>&1 || true)
+output=$("$PY" technical.py sh600989 --quick 2>&1 || true)
 if echo "$output" | grep -qE "评分|MACD|均线"; then
   ok "technical.py 输出含技术指标"
 else
   ko "technical.py 输出异常: $output"
 fi
 
-output=$(python3 technical.py sh600989 --classify --no-chan --quick 2>&1 || true)
+output=$("$PY" technical.py sh600989 --classify --no-chan --quick 2>&1 || true)
 if echo "$output" | grep -qE "评分|三阴一阳"; then
   ok "technical.py --classify 含本土战法"
 else
   ko "technical.py --classify 输出异常: $output"
 fi
 
-output=$(python3 classifier.py sh600989 2>&1 || true)
+output=$("$PY" classifier.py sh600989 2>&1 || true)
 if echo "$output" | grep -q "type"; then
   ok "classifier.py 输出含类型"
 else
   ko "classifier.py 输出异常: $output"
 fi
 
-output=$(python3 chan.py sh600989 2>&1 || true)
+output=$("$PY" chan.py sh600989 2>&1 || true)
 if echo "$output" | grep -qE "valid|fenxing"; then
   ok "chan.py 输出含缠论"
 else
   ko "chan.py 输出异常: $output"
 fi
 
-output=$(python3 chip.py sh600989 -j --days 5 2>&1 || true)
+output=$("$PY" chip.py sh600989 -j --days 5 2>&1 || true)
 # 网络请求可能失败，仅验证 JSON 格式而非数据存在性
 if echo "$output" | grep -qE '^\s*\{' && echo "$output" | grep -qE '\}\s*$'; then
   ok "chip.py 输出有效 JSON"
@@ -145,14 +171,14 @@ else
   echo "  ⚠ chip.py 请求超时或网络错误（可忽略）"
 fi
 
-output=$(python3 events.py sh600519 2>&1 || true)
+output=$("$PY" events.py sh600519 2>&1 || true)
 if echo "$output" | grep -qE "事件|无重大事件"; then
   ok "events.py 输出含事件信息"
 else
   ko "events.py 输出异常: $output"
 fi
 
-output=$(python3 sector.py 科技 2>&1 || true)
+output=$("$PY" sector.py 科技 2>&1 || true)
 if echo "$output" | grep -q "板块"; then
   ok "sector.py 输出含板块"
 else
@@ -161,13 +187,13 @@ fi
 
 # review 修复（P2）：原先 `$(cmd || true)` 后判 $? 恒为 0，两个断言永真。
 # 直接以命令自身退出码作为判定依据。
-if output=$(python3 snapshots.py list 2>&1); then
+if output=$("$PY" snapshots.py list 2>&1); then
   ok "snapshots.py list 正常执行"
 else
   ko "snapshots.py list 异常: $output"
 fi
 
-if output=$(python3 hot_rank.py --top 5 2>&1); then
+if output=$("$PY" hot_rank.py --top 5 2>&1); then
   ok "hot_rank.py --top 5 正常执行"
 elif echo "$output" | grep -q "all_stocks.json 不存在"; then
   # 全市场股票池是 init_pool.py --full-market 的生成物，仓库不跟踪；
@@ -193,19 +219,27 @@ for s in stock market sector portfolio screener backtest stock-help learn resear
 done
 
 echo "==> 4.1 SKILL.md 版本一致性（package.json 主版本）"
-EXPECTED_VERSION=$(cd "$PKG_ROOT" && node -p "require('./package.json').version")
-VERSION_COUNT=0
-for s in stock market sector portfolio screener backtest stock-help learn portfolio-natural portfolio-web research stock-technical; do
-  if [ -f "$PKG_ROOT/skills/$s/SKILL.md" ]; then
-    if grep -q "^version: $EXPECTED_VERSION" "$PKG_ROOT/skills/$s/SKILL.md"; then
-      VERSION_COUNT=$((VERSION_COUNT+1))
+if [ -z "$NODE" ]; then
+  ko "SKILL.md 版本一致性无法校验：未找到 node（PATH 与 /opt/homebrew/bin 均无）"
+else
+  EXPECTED_VERSION=$(cd "$PKG_ROOT" && "$NODE" -p "require('./package.json').version" 2>/dev/null || true)
+  if [ -z "$EXPECTED_VERSION" ]; then
+    ko "SKILL.md 版本一致性无法校验：node 读取 package.json 版本失败"
+  else
+    VERSION_COUNT=0
+    for s in stock market sector portfolio screener backtest stock-help learn portfolio-natural portfolio-web research stock-technical; do
+      if [ -f "$PKG_ROOT/skills/$s/SKILL.md" ]; then
+        if grep -q "^version: $EXPECTED_VERSION" "$PKG_ROOT/skills/$s/SKILL.md"; then
+          VERSION_COUNT=$((VERSION_COUNT+1))
+        fi
+      fi
+    done
+    if [ $VERSION_COUNT -eq 12 ]; then
+      ok "12 个 SKILL.md 版本一致（全部 v$EXPECTED_VERSION）"
+    else
+      ko "版本不一致: 仅 $VERSION_COUNT/12 (期望 v$EXPECTED_VERSION)"
     fi
   fi
-done
-if [ $VERSION_COUNT -eq 12 ]; then
-  ok "12 个 SKILL.md 版本一致（全部 v$EXPECTED_VERSION）"
-else
-  ko "版本不一致: 仅 $VERSION_COUNT/12 (期望 v$EXPECTED_VERSION)"
 fi
 
 echo "==> 5. symlink 已注册（未安装时可失败）"
@@ -242,7 +276,7 @@ else
 {"version":2,"positions":[],"watchlist":[]}
 EOF
   # 用临时 HOME 隔离 token 文件，避免污染 ~/.config/stock-analyzer/
-  HOME="$TMPDIR" python3 "$SCRIPTS/portfolio_web.py" --port 18765 --data-file "$TMPDIR/portfolio.json" > /tmp/portfolio_web_smoke.log 2>&1 &
+  HOME="$TMPDIR" "$PY" "$SCRIPTS/portfolio_web.py" --port 18765 --data-file "$TMPDIR/portfolio.json" > /tmp/portfolio_web_smoke.log 2>&1 &
   SRV_PID=$!
   # 等待 server 启动（最多 3 秒）
   for i in 1 2 3 4 5 6; do
@@ -277,14 +311,14 @@ EOF
     RESP=$(curl -s -m 5 -X POST -H 'Content-Type: application/json' -H "$AUTH_HDR" \
       -d '{"action":"add_position","code":"sh600989","name":"宝丰能源","cost":18.5,"quantity":1000}' \
       "http://127.0.0.1:18765/api/positions")
-    if echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['ok'] and d['data']['quantity']==1000" 2>/dev/null; then
+    if echo "$RESP" | "$PY" -c "import sys,json; d=json.load(sys.stdin); assert d['ok'] and d['data']['quantity']==1000" 2>/dev/null; then
       ok "portfolio_web POST add_position 落库"
     else
       ko "portfolio_web POST 失败: $RESP"
     fi
 
     LIST=$(curl -s -m 5 -H "$AUTH_HDR" "http://127.0.0.1:18765/api/positions")
-    if echo "$LIST" | python3 -c "import sys,json; d=json.load(sys.stdin); assert any(p['code']=='sh600989' for p in d['data']['positions'])" 2>/dev/null; then
+    if echo "$LIST" | "$PY" -c "import sys,json; d=json.load(sys.stdin); assert any(p['code']=='sh600989' for p in d['data']['positions'])" 2>/dev/null; then
       ok "portfolio_web GET /api/positions 读出新增项"
     else
       ko "portfolio_web list 读出失败"

@@ -8,14 +8,6 @@ import pytest
 from data.types import Quote, KlineBar, FinanceRecord
 
 
-@pytest.fixture(autouse=True)
-def _offline_stock_inputs(monkeypatch):
-    """合成行情回测不查询实时证券简称、行业或股东户数。"""
-    monkeypatch.setattr("data.get_quote", lambda code: _make_quote_obj(code))
-    monkeypatch.setattr("backtest.engine.infer_industry", lambda *args: "manufacturing")
-    monkeypatch.setattr("backtest.engine._chip_score", lambda code, trade_day=None: 50.0)
-
-
 def _make_quote_obj(code="sh600519", name="贵州茅台", price=1800.0, **kwargs):
     """构造 Quote dataclass。"""
     defaults = dict(
@@ -475,7 +467,7 @@ class TestMultiBenchmark:
         from data.types import KlineBar
 
         finance_obj = _make_finance_obj()
-        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: ([finance_obj], None))
+        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: [finance_obj])
         today = datetime.now()
 
         def _mock_kline(code, scale=240, datalen=140):
@@ -496,7 +488,6 @@ class TestMultiBenchmark:
             return bars
 
         monkeypatch.setattr(backtest.engine, "get_kline", _mock_kline)
-        monkeypatch.setattr("data.get_kline", _mock_kline)
 
         result = backtest.run_backtest(
             "balanced",
@@ -525,7 +516,7 @@ class TestMultiBenchmark:
         from data.types import KlineBar
 
         finance_obj = _make_finance_obj()
-        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: ([finance_obj], None))
+        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: [finance_obj])
         today = datetime.now()
 
         def _mock_kline(code, scale=240, datalen=140):
@@ -546,7 +537,23 @@ class TestMultiBenchmark:
             return bars
 
         monkeypatch.setattr(backtest.engine, "get_kline", _mock_kline)
-        monkeypatch.setattr("data.get_kline", _mock_kline)
+
+        # 基准收益使用同一套合成日期：真实指数的交易日与日历日网格不一致，
+        # 严格对齐会放弃该基准（相对指标为 None），测试也会依赖网络。
+        import backtest.metrics as metrics
+
+        mock_dates = [bar.day for bar in _mock_kline("sh600519")]
+        # 最后一期要走到持有期末尾，基准序列需比策略 K 线多覆盖一个持有期。
+        mock_dates += [(today + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, 11)]
+        # 交替序列按 10 天切块后每期相同（方差为 0），改用非整周期的正弦扰动
+        import math
+
+        mock_returns = [0.003 * math.sin(i) for i in range(len(mock_dates))]
+        monkeypatch.setattr(
+            metrics,
+            "_fetch_benchmark_returns",
+            lambda code, days: (mock_dates, mock_returns),
+        )
 
         result = backtest.run_backtest(
             "balanced",
@@ -713,6 +720,21 @@ class TestCalcRsi:
         rsi = backtest._calc_rsi(closes, 14)
         assert rsi < 1.0
 
+    def test_flat_returns_neutral_50(self):
+        """完全平坦 → 50（P0 修复：原实现返回 100 误判极度超买）。"""
+        import backtest
+
+        assert backtest._calc_rsi([10.0] * 30, 14) == 50.0
+
+    def test_consistent_with_technical_rsi(self):
+        """与 technical.rsi._rsi_wilder 同源（唯一实现，薄封装）。"""
+        import backtest
+
+        from technical.rsi import _rsi_wilder
+
+        closes = [10.0, 10.5, 10.2, 10.8, 11.0, 10.7, 11.2, 11.5, 11.1, 11.6, 11.9, 11.7, 12.0, 12.3, 12.1, 12.5]
+        assert backtest._calc_rsi(closes, 14) == _rsi_wilder(closes, 14)
+
     def test_mixed_range(self):
         """震荡行情 → RSI 在 20-80 之间。"""
         import backtest
@@ -739,13 +761,17 @@ class TestBuildHistQuote:
         assert result["pb"] == pytest.approx(1.625)  # 13.0 / 8.0
         assert result["total_cap"] == 500
 
-    def test_pe_zero_when_no_eps(self):
-        """eps = 0 → pe = 0。"""
+    def test_pe_none_when_no_eps(self):
+        """eps = 0/缺失 → pe = None（缺失语义）。
+
+        2026-11-30 第二轮审查 P1-5：修复前落 0，而 valuation_score 的 pe<=0
+        是"亏损股"分支，导致累计期估值因子恒=5；现在保持 None，由估值因子按中性处理。
+        """
         import backtest
 
         bars = _make_kline_bars([10.0, 11.0])
         result = backtest._build_hist_quote(bars, 0, {}, "sh600989")
-        assert result["pe"] == 0
+        assert result["pe"] is None
         assert result["pb"] == 0
 
     def test_amount_volume_from_bar(self):

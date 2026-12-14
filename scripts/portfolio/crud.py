@@ -109,7 +109,12 @@ def _enforce_trading_allowed(manager: "PortfolioManager", code: str) -> None:
     try:
         from portfolio.guardrails import is_trading_allowed
 
-        allowed, reason = is_trading_allowed(code, cooldown_codes=[code], state_path=manager.guardrails_path)
+        allowed, reason = is_trading_allowed(
+            code,
+            cooldown_codes=[code],
+            state_path=manager.guardrails_path,
+            trades=manager.trade_log().query(limit=None),
+        )
         if not allowed:
             raise ValueError(f"保护机制硬阻止：{reason}；确认知情后可加 force=True 越过")
     except ValueError:

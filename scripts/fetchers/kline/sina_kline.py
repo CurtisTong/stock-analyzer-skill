@@ -55,6 +55,11 @@ class SinaKlineFetcher(BaseFetcher):
             if records:
                 for r in records:
                     r["source"] = "sina"
+                    # P2-1（2026-11-30 review §14.5-1）：新浪 K 线端点只返回
+                    # day/open/high/low/close/volume，不返回成交额。显式写 None
+                    # （而非缺席/0），data 层据此落 KlineBar.amount_missing=True，
+                    # Amihud/regime/hot_rank 不再把 0 当"真实成交额 0"。
+                    r.setdefault("amount", None)
                     # P0-2：显式标注不复权口径，data 层写入 KlineBar.adjust
                     r["adjust"] = "none"
                 return records

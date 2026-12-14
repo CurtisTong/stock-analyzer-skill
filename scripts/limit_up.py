@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import normalize_quote_code
-from common.cli_base import create_parser
+from common.cli_base import create_parser, emit_error
 from common.exceptions import NetworkError, RateLimitError, HTTPStatusError, ParseError
 
 
@@ -70,8 +70,11 @@ def main():
     result = fetch_limit_up(code, args.date)
     if result is None:
         label = code or args.date or "今日"
-        print(f"{label} 无涨停池数据（非交易日或接口无数据）")
-        return
+        emit_error(
+            f"{label} 无涨停池数据（非交易日或接口无数据）",
+            args.json_output,
+            code="no_data",
+        )
 
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2))

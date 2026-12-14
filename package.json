@@ -1,6 +1,6 @@
 {
   "name": "stock-analyzer-skill",
-  "version": "1.33.1",
+  "version": "1.35.0",
   "description": "A 股分析 skill 包，包含 12 个 skill（8 核心 + 4 变体）：stock / market / sector / portfolio / screener / backtest / research / stock-help + stock-technical / portfolio-web / portfolio-natural / learn",
   "scripts": {
     "test": "./tests/smoke_test.sh",
@@ -29,9 +29,11 @@
   "homepage": "https://github.com/CurtisTong/stock-analyzer-skill",
   "files": [
     ".claude-plugin/",
-    ".dsh/",
     "skills/",
     "scripts/",
+    "!scripts/dev/",
+    "scripts/dev/experts_cli.py",
+    "scripts/dev/multi_fetch.py",
     "data/",
     "experts/",
     "install-plugin.js",
@@ -52,10 +54,10 @@
     "!data/expert_calibration*.json*",
     "!data/decision_journal.jsonl",
     "!scripts/data/strategy_performance.json",
+    "!scripts/data/rsi_alert_state.json",
     "!scripts/data/all_stocks.json",
     "!scripts/data/sector_stocks.json",
     "!scripts/data/snapshots/",
-    "!scripts/data/.cache/",
-    "!scripts/dev/"
+    "!scripts/data/.cache/"
   ]
 }

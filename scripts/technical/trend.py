@@ -46,16 +46,8 @@ def support_resistance(closes, highs, lows, ma_info):
     # 与 nearest_resistance（现价上方最近阻力，供报告/止盈）区分：
     # 突破检测需要"已越过"的目标位，阻力位需要"尚未到达"的目标位。
     below_highs = [h for h in all_swing_highs if h < last]
-    if below_highs:
-        breakout_target = max(below_highs)
-    elif len(highs) >= 21:
-        # P2 修复：单边上涨时 _find_swing_points(window=3) 找不到摆动高点，
-        # all_swing_highs 为空 → breakout_target=None → analyzer.py:145 根本不会
-        # 调用 breakout_check。回退到近 21 根最高价（不含今日）作为"近前高"目标，
-        # 让上涨趋势中的突破检测仍能运行。
-        breakout_target = max(highs[-21:-1])
-    else:
-        breakout_target = None
+    # 没有已越过的摆动高点时不臆造突破目标（无前高参照）。
+    breakout_target = max(below_highs) if below_highs else None
 
     supports = []
     resistances = []
@@ -112,9 +104,7 @@ def support_resistance(closes, highs, lows, ma_info):
         if r > 0:
             supports.append({"level": r, "source": "整数关口", "strength": "弱"})
     for i in range(n_res_integer):
-        resistances.append(
-            {"level": resistance_base + i * step, "source": "整数关口", "strength": "弱"}
-        )
+        resistances.append({"level": resistance_base + i * step, "source": "整数关口", "strength": "弱"})
 
     # 去重排序
     # v1.28.0：同价位去重——前低 50.0 与整数关口 50.0 是同一个价格点，

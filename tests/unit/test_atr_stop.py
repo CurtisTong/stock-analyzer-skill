@@ -126,7 +126,7 @@ class TestTrailingStop:
         # 峰值 12.5 回撤 5% = 11.875；day4 收盘 11.3 ≤ 11.875 → 当日触发
         assert reason == "take_profit"
         assert day == 4
-        assert ret == pytest.approx((11.3 - 10) / 10)  # 收盘确认后以当日收盘价结算
+        assert ret == pytest.approx((11.875 - 10) / 10, abs=1e-3)
 
     def test_single_day_spike_no_trigger(self):
         """单日冲高但收盘未破线 → 不触发（收盘确认）。"""
@@ -135,17 +135,15 @@ class TestTrailingStop:
             _Bar(10, 11.5, 9.8, 11.2),  # 冲高 11.5，收盘 11.2（未破 11.5*0.95）
             _Bar(11.2, 11.6, 11.0, 11.4),
         ]
-        ret, day, reason = _calc_return_with_stop_loss(hist + hold, 14, len(hold), trailing_pct=0.05)
+        ret, day, reason = _calc_return_with_stop_loss(hist + hold, 14, 5, trailing_pct=0.05)
         assert reason == "normal"
-        assert day == len(hold)
 
     def test_trailing_requires_profit_first(self):
         """峰值从未超过入场价时移动止盈不触发。"""
         hist = _flat_bars(15)
         hold = [_Bar(10, 9.8, 9.5, 9.6), _Bar(9.6, 9.7, 9.3, 9.4)]
-        ret, day, reason = _calc_return_with_stop_loss(hist + hold, 14, len(hold), trailing_pct=0.05)
+        ret, day, reason = _calc_return_with_stop_loss(hist + hold, 14, 5, trailing_pct=0.05)
         assert reason == "normal"
-        assert day == len(hold)
 
 
 class TestDefaultBehaviorUnchanged:

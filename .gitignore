@@ -62,17 +62,25 @@ scripts/data/all_stocks.json
 scripts/data/market_snapshot.json
 scripts/data/macro_snapshot.json
 scripts/data/strategy_performance.json
+# 宏观历史快照（scripts/strategies/macro/history.py 生成，运行时产物）
+# 注：模块 docstring 写 data/，实际 HISTORY_FILE 按 parent.parent.parent 落在
+# scripts/data/，两处都忽略，避免按文档跑一次就产生未跟踪文件（review A-9）
+data/macro_history.csv
+scripts/data/macro_history.csv
 
 # 校准数据写入的 flock 锁文件（experts/calibration.py 落盘时生成，不自动清理）
 data/*.json.lock
 
 # portfolio 文件锁改 flock 后锁文件保留不删除，属运行时产物，不入版本控制
 scripts/data/*.lock
+# RSI 提醒水位线（本地运行时状态，含上次推送位置）
+scripts/data/rsi_alert_state.json
 .cache/*.lock
 
-# pytest 覆盖率报告
+# pytest 覆盖率报告（.coverage* 为 coverage.py 数据文件；*.xml 为 CI 上传的基线制品）
 .coverage
 .coverage.*
+coverage*.xml
 
 # 本地 skill 软链（由 install.sh 创建，不入版本控制）
 .claude/skills/
@@ -85,3 +93,11 @@ scripts/data/snapshots/
 
 # 调度运行状态（幂等键/锁），不入库
 scripts/data/.run/
+
+# 2026-11-27 审查：知识图谱产物（30MB，可重生成）与分析图表不纳入版本库
+/graphify-out/
+/*.png
+
+# 外部 CLI 冒烟扫描的临时目录（mktemp -d .tmp_XXXX 的产物）。
+# 仓库自身的测试与脚本不会生成该目录，此处仅防御手工/并行会话的扫描残留。
+.tmp_*/

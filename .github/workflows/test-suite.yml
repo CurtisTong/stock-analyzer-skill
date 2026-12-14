@@ -26,13 +26,36 @@ jobs:
           python-version: ${{ inputs.python-version }}
 
       - name: 跑全量测试（unit + integration + contracts + e2e + dispatch）
+        shell: bash
+        # 2026-12-04：--timeout 从 60 放宽到 180（与 nightly-network 同口径）。
+        # 共享 runner 上 subprocess 型用例（CLI 聚合/RSI 闭环）被放大，60s 会把
+        # 慢测试判超时，--maxfail=10 累计后整个 job 中止（test job 三版本持续红、
+        # 单次 ~10 分钟）；实测同命令在 ubuntu 单跑 rc=0（最慢 36.6s）。
+        # 失败时把 FAILED/ERROR、超时线索与尾部摘要转成注解：公共仓库日志需鉴权，
+        # 注解可匿名读取，避免"红了但看不到原因"。
         run: |
+          set +e
           python -m pytest tests/ \
             -q \
             --maxfail=10 \
             -m "not network" \
-            --timeout=60 \
+            --timeout=180 \
             -n auto \
             --durations=10 \
             --cov=scripts --cov=experts \
-            --cov-fail-under=${{ inputs.fail-under }}
+            --cov-fail-under=${{ inputs.fail-under }} \
+            > pytest.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::pytest exit code = ${rc}"
+            grep -E "^(FAILED|ERROR) " pytest.log | head -10 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            grep -Ei "Timeout >[0-9.]+s|timed out" pytest.log | head -5 | while IFS= read -r line; do
+              echo "::warning::${line}"
+            done
+            tail -5 pytest.log | while IFS= read -r line; do
+              echo "::warning::${line}"
+            done
+          fi
+          exit "$rc"

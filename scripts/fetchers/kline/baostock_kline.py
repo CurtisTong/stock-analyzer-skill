@@ -4,7 +4,9 @@
 """
 
 import atexit
+import contextlib
 import logging
+import sys
 import threading
 import time
 
@@ -42,7 +44,10 @@ _IP_BAN_BACKOFF_SECONDS = 60  # 主动退避秒数（避免持续冲击被封 IP
 # 可拖到数十小时并撞 screener 1800s watchdog。剩余失败交给 manager 熔断器收敛。
 _IP_BAN_BACKOFF_INTERVAL_SECONDS = 300  # 5 分钟内最多 sleep 一次
 _consecutive_failures = 0
-_last_backoff_ts = 0.0  # 上次实际退避的 monotonic 时间戳
+# 「从未退避」哨兵：不能用 0.0——time.monotonic() 是自开机计的 uptime，新启动主机
+# （CI runner / 刚重启的机器）uptime < 节流间隔时 `now - 0.0 >= 300` 恒假，首次退避
+# 会被静默跳过（2026-12-04 CI 三版本稳定假红同时暴露的生产缺陷）。
+_last_backoff_ts = float("-inf")  # 上次实际退避的 monotonic 时间戳；-inf = 从未退避
 _failure_lock = threading.Lock()
 
 
@@ -59,7 +64,13 @@ def _ensure_logged_in():
         if _bs_logged_in:  # 双检锁：防止并发重复 login
             return
         try:
-            lg = bs.login()
+            # JSON 纯度契约（2026-12-02 第十轮实测）：baostock 包在 login/logout
+            # 时直接 print("login success!") / print("logout failed!") 到 **stdout**。
+            # 一旦某次 K 线取数回落到 baostock，`multi_stock_backtest -j` 等
+            # "stdout 只能是 JSON" 的 CLI 会解析失败（实测首行 `login success!`）。
+            # 这里把包内打印重定向到 stderr：日志仍可见，但不污染机器可读输出。
+            with contextlib.redirect_stdout(sys.stderr):
+                lg = bs.login()
             if lg.error_code != "0":
                 raise RuntimeError(f"baostock login 失败: {lg.error_msg}")
             _bs_logged_in = True
@@ -74,7 +85,9 @@ def _logout():
     global _bs_logged_in
     if _bs_logged_in:
         try:
-            bs.logout()
+            # 同上：baostock 的 logout 也会 print 到 stdout（JSON 纯度契约）。
+            with contextlib.redirect_stdout(sys.stderr):
+                bs.logout()
         except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
             raise  # 网络/限速/解析异常向上抛，触发熔断和退避
         except Exception as e:
@@ -166,8 +179,7 @@ def _record_failure() -> None:
         count = _consecutive_failures
         now = time.monotonic()
         should_backoff = (
-            count >= _IP_BAN_FAILURE_THRESHOLD
-            and now - _last_backoff_ts >= _IP_BAN_BACKOFF_INTERVAL_SECONDS
+            count >= _IP_BAN_FAILURE_THRESHOLD and now - _last_backoff_ts >= _IP_BAN_BACKOFF_INTERVAL_SECONDS
         )
         if should_backoff:
             # 锁内更新时间戳，避免并发失败同时判定"该退避"而集体 sleep

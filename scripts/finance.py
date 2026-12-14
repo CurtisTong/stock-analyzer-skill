@@ -117,6 +117,16 @@ def main():
     else:
         all_results = {normalized_codes[0]: fetch(normalized_codes[0], periods=args.periods)}
 
+    # P0-5：全部报告期都取不到数据时给非 0 退出码（此前输出空结构 + exit 0）
+    if not any(all_results.values()):
+        from common.cli_base import emit_error
+
+        emit_error(
+            f"未获取到财务数据（{', '.join(normalized_codes[:3])}）",
+            args.json_output,
+            code="no_data",
+        )
+
     if args.json_output:
         print(json.dumps(all_results, ensure_ascii=False, indent=2))
         return

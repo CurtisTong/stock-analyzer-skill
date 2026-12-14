@@ -84,11 +84,14 @@ def _try_fetch_from_mapping(sector: str) -> list:
                 bk_codes = cfg.get("bk_codes", [])
                 if not bk_codes:
                     continue
-                print(f"📡 动态获取板块 '{name}' ({', '.join(bk_codes)})...", flush=True)
+                # P1（2026-11-27 审查 P0-5）：业务层进度日志必须走 stderr。
+                # screener.py --json 的 stdout 契约是"纯 JSON"，任何 print 到
+                # stdout 都会让 json.loads 失败（实测 --json --full-market 直接抛错）。
+                print(f"📡 动态获取板块 '{name}' ({', '.join(bk_codes)})...", flush=True, file=sys.stderr)
                 stocks = fetch_multiple_boards(bk_codes)
                 if stocks:
                     pool = build_sector_pool(stocks, top_n=30)
-                    print(f"  获取到 {len(pool)} 只标的")
+                    print(f"  获取到 {len(pool)} 只标的", file=sys.stderr)
                     return pool
         return []
     except Exception as e:
@@ -121,6 +124,10 @@ def load_universe(args):
     if sector:
         matched = []
         for name, items in sectors.items():
+            # P2（2026-11-27 审查 §4.9）：跳过 "_meta" 等元数据键，
+            # 否则 extend(dict) 会把 note/source/... 当成代码。
+            if name.startswith("_"):
+                continue
             if sector.lower() in name.lower():
                 matched.extend(items)
         if not matched:
@@ -130,7 +137,13 @@ def load_universe(args):
         return sorted({normalize_quote_code(c) for c in matched})
 
     all_codes = []
-    for items in sectors.values():
+    # P2（2026-11-27 审查 §4.9，实测 232 只含 5 个伪代码）：sector_stocks.json
+    # 顶层带 "_meta" 字典，原实现未跳过 "_" 前缀键，extend(dict) 把
+    # note/source/total_sectors/total_stocks/updated 当股票代码（真实 227 只）。
+    # 与 load_full_market_universe 的 `if not k.startswith("_")` 口径对齐。
+    for name, items in sectors.items():
+        if name.startswith("_"):
+            continue
         all_codes.extend(items)
     return sorted({normalize_quote_code(c) for c in all_codes})
 
@@ -228,13 +241,19 @@ def pre_screen_quotes(quotes, args):
 
     after = len(result)
     # (#1) 日志显示动态水位信息，便于调试
+    # P1（2026-11-27 审查 P0-5）：一律走 stderr——本函数被 screener --json
+    # --full-market 调用，stdout 必须是合法 JSON（实测曾因这行 print 抛错）。
     if market_ref["avg_amount_yuan"] > 0:
         print(
             f"全市场预筛选: {before} -> {after} 只"
-            f"（市场水位: 日均成交额 {market_ref['avg_amount_yuan']/1e8:.0f}亿 / 中位市值 {market_ref['median_cap']:.0f}亿）"
+            f"（市场水位: 日均成交额 {market_ref['avg_amount_yuan']/1e8:.0f}亿 / 中位市值 {market_ref['median_cap']:.0f}亿）",
+            file=sys.stderr,
         )
     else:
-        print(f"全市场预筛选: {before} -> {after} 只（排除 ST/停牌/低流动性/低市值）")
+        print(
+            f"全市场预筛选: {before} -> {after} 只（排除 ST/停牌/低流动性/低市值）",
+            file=sys.stderr,
+        )
     return result
 
 

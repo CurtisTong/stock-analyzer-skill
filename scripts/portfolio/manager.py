@@ -17,6 +17,7 @@ v2.4.0：每次修改操作前自动 push 快照到 OpLog，支持 undo 回滚�
 """
 
 import json
+import math
 import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -44,20 +45,18 @@ def _example_path() -> Path:
 
 
 # 向后兼容别名
-def _data_dir() -> Path:
-    return data_dir()
-
-
+_data_dir = data_dir
 _file_lock = file_lock
 _raw_write = raw_write
 _atomic_write = atomic_write
 
 
 def _atomic_read(path: Path) -> dict:
-    """读取由原子替换发布的快照。"""
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8"))
+    """原子读取 JSON 文件（已加锁保护）。"""
+    with _file_lock(path, timeout=5.0):
+        if not path.exists():
+            return {}
+        return json.loads(path.read_text(encoding="utf-8"))
 
 
 # 哨兵值：区分"健康报告未传 quotes（自动拉行情）"与"显式传 None（走降级）"
@@ -230,57 +229,50 @@ class PortfolioManager:
     }
 
     def __init__(self, path: Optional[str] = None, virtual: bool = False):
-        self._path = Path(path) if path else (_data_dir() / "portfolio_virtual.json" if virtual else _portfolio_path())
+        if path:
+            self._path = Path(path)
+        elif virtual:
+            self._path = _data_dir() / "portfolio_virtual.json"
+        else:
+            self._path = _portfolio_path()
         if virtual and self._path.name == "portfolio.json":
             self._path = self._path.with_name("portfolio_virtual.json")
-        self._is_virtual = virtual or self._path.name == "portfolio_virtual.json"
         self._is_example = False
+        self._is_virtual = virtual or self._path.name == "portfolio_virtual.json"
         self._data = self._load()
 
-    @property
-    def account_dir(self) -> Path:
-        """实盘沿用原目录，模拟盘和自定义文件按完整文件名隔离附属数据。"""
-        if self._path.name == "portfolio.json":
-            return self._path.parent
-        return self._path.parent / ".portfolio-accounts" / self._path.name
+    def _load(self, acquire_lock: bool = True) -> dict:
+        """加载持仓文件，自动兼容 v1 格式。
 
-    def trade_log(self):
-        from portfolio.trade_log import TradeLog
+        Args:
+            acquire_lock: 是否获取文件锁。调用方已持锁时传 False 避免死锁。
+        """
 
-        return TradeLog(self.account_dir / "trade_log.json")
-
-    def _oplog(self):
-        from portfolio.oplog import OpLog
-
-        return OpLog(self.account_dir / "portfolio_oplog.json")
-
-    @property
-    def guardrails_path(self) -> Path:
-        from portfolio.guardrails import STATE_FILE
-
-        return self.account_dir / STATE_FILE
-
-    def _load(self) -> dict:
-        """写入以原子替换发布，查询直接读取快照，避免生成或改写锁文件。"""
-        if not self._path.exists():
-            # 回退到示例文件
-            ex = _example_path()
-            if ex.exists():
-                data = json.loads(ex.read_text(encoding="utf-8"))
-                self._is_example = True
+        def _do_load() -> dict:
+            if not self._path.exists():
+                # 回退到示例文件
+                ex = _example_path()
+                if ex.exists():
+                    data = json.loads(ex.read_text(encoding="utf-8"))
+                    self._is_example = True
+                else:
+                    # 全新空 portfolio（非示例数据），避免误标 is_example
+                    data = {"version": 2, "positions": [], "watchlist": []}
+                    self._is_example = False
             else:
-                # 全新空 portfolio（非示例数据），避免误标 is_example
-                data = {"version": 2, "positions": [], "watchlist": []}
+                data = json.loads(self._path.read_text(encoding="utf-8"))
                 self._is_example = False
-        else:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            self._is_example = False
 
-        # v1 向后兼容：只有 codes 列表
-        if data.get("version", 1) == 1 and "codes" in data:
-            data = self._migrate_v1(data)
+            # v1 向后兼容：只有 codes 列表
+            if data.get("version", 1) == 1 and "codes" in data:
+                data = self._migrate_v1(data)
 
-        return data
+            return data
+
+        if acquire_lock:
+            with _file_lock(self._path, timeout=5.0):
+                return _do_load()
+        return _do_load()
 
     def _migrate_v1(self, data: dict) -> dict:
         """将 v1 格式迁移为 v2。"""
@@ -308,12 +300,37 @@ class PortfolioManager:
 
     def reload(self) -> None:
         """重新从磁盘加载数据（用于外部修改后的同步）。"""
-        self._data = self._load()
+        with _file_lock(self._path, timeout=5.0):
+            self._data = self._load(acquire_lock=False)
 
     @property
     def is_virtual(self) -> bool:
         """是否为虚拟持仓（模拟盘）。"""
         return self._is_virtual
+
+    @property
+    def account_dir(self) -> Path:
+        """实盘沿用原目录，模拟盘和自定义文件按完整文件名隔离附属数据。"""
+        if self._path.name == "portfolio.json":
+            return self._path.parent
+        return self._path.parent / ".portfolio-accounts" / self._path.name
+
+    def trade_log(self):
+        """本账户的交易流水，避免模拟盘与实盘共用冷却/熔断依据。"""
+        from portfolio.trade_log import TradeLog
+
+        return TradeLog(self.account_dir / "trade_log.json")
+
+    def _oplog(self):
+        from portfolio.oplog import OpLog
+
+        return OpLog(self.account_dir / "portfolio_oplog.json")
+
+    @property
+    def guardrails_path(self) -> Path:
+        from portfolio.guardrails import STATE_FILE
+
+        return self.account_dir / STATE_FILE
 
     @property
     def portfolio_type(self) -> str:
@@ -346,7 +363,7 @@ class PortfolioManager:
         """
         with _file_lock(self._path):
             # 重新加载最新数据（_load 内部不获取锁，避免死锁）
-            self._data = self._load()
+            self._data = self._load(acquire_lock=False)
             # 示例回退数据只读：目标文件不存在时从空仓起步，
             # 防止首条写操作把 portfolio_example.json 的示例持仓带进真实文件
             if self._is_example and not self._path.exists():
@@ -360,6 +377,8 @@ class PortfolioManager:
     def _push_oplog(self, op: str, code: str = "", **extra) -> None:
         """操作前推入快照到 OpLog（异常隔离，不影响主操作）。"""
         try:
+            from portfolio.oplog import OpLog
+
             ol = self._oplog()
             snapshot = dict(self._data)
             if self._is_example and not self._path.exists():
@@ -372,6 +391,8 @@ class PortfolioManager:
     def _oplog_backfill(self, op: str, **fields) -> None:
         """操作完成后回填最近一条 oplog 的 detail 字段（异常隔离）。"""
         try:
+            from portfolio.oplog import OpLog
+
             self._oplog().update_last(op=op, **fields)
         except Exception as e:
             logger.debug("操作日志回填失败: %s", e)
@@ -381,26 +402,82 @@ class PortfolioManager:
 
         从 OpLog 取出最近快照，恢复 portfolio 到操作前状态。
 
+        review P1（2026-11-27）：原实现**只回滚 portfolio.json**。清仓/减仓时
+        已经落账的 trade_log 与熔断状态不会回退，于是用户按文档「撤销误清仓」
+        之后：持仓恢复了，但账本里仍留着那笔"未真正发生"的亏损，连亏/胜率/
+        回撤统计被污染，该票还会进入 10 天冷却、加仓被硬阻止。
+        现在同步回滚：删除对应的最新账本记录 → 重算熔断状态。
+
         Returns:
             被回滚的操作记录，无记录时返回 None
         """
         try:
+            from portfolio.oplog import OpLog
+
             ol = self._oplog()
-            snapshot = ol.undo()
+            entry = ol.undo_entry()
+            if entry is None:
+                return None
+            snapshot = entry.get("snapshot_before")
             if snapshot is None:
                 return None
-            # 恢复快照
+            # 恢复持仓快照
             with _file_lock(self._path):
                 _raw_write(self._path, snapshot)
             self._data = snapshot
-            return {"restored": True, "timestamp": snapshot.get("timestamp", "")}
+
+            rolled_back = self._rollback_trade_ledger(entry)
+            return {
+                "restored": True,
+                "timestamp": snapshot.get("timestamp", ""),
+                "op": entry.get("op", ""),
+                "trade_log_rolled_back": rolled_back,
+            }
         except Exception as e:
             logger.debug("undo 失败: %s", e)
             return None
 
+    def _rollback_trade_ledger(self, entry: dict) -> bool:
+        """撤销该操作写入的账本记录并重算熔断状态（undo 的第二步）。
+
+        只对会落账的操作生效（remove_position / reduce_position）；删除条件
+        同时匹配 code 与 reason 形态，避免误删同代码的历史交易。
+        """
+        op = str(entry.get("op") or "")
+        if op not in ("remove_position", "reduce_position"):
+            return False
+        code = str(entry.get("code") or "")
+        if not code:
+            return False
+        reason = "partial_reduce" if op == "reduce_position" else None
+        try:
+            from portfolio.trade_log import TradeLog
+
+            tl = self.trade_log()
+            removed = tl.drop_last(code=code, reason=reason)
+            if removed is None and reason is None:
+                # remove_position 可能因数量归零写成 reduce_to_zero
+                removed = tl.drop_last(code=code, reason="reduce_to_zero")
+            if removed is None:
+                return False
+            # 账本变了，熔断状态必须重算——否则旧熔断/冷却会继续硬阻止
+            try:
+                from portfolio.guardrails import account_initial_capital, sync_breakers
+
+                capital, _ = account_initial_capital(self._data)
+                sync_breakers(tl.query(), initial_capital=capital, state_path=self.guardrails_path)
+            except Exception as e:
+                logger.debug("undo 后重算熔断失败: %s", e)
+            return True
+        except Exception as e:
+            logger.debug("undo 回滚交易账本失败: %s", e)
+            return False
+
     def oplog_history(self, limit: int = 20) -> list:
         """查看操作历史。"""
         try:
+            from portfolio.oplog import OpLog
+
             ol = self._oplog()
             return ol.history(limit)
         except Exception as e:
@@ -476,10 +553,14 @@ class PortfolioManager:
         """
         rows = self.get_positions_with_pnl(price_lookup)
         position_cost = round(sum(float(p.get("cost_total", 0) or 0) for p in rows), 2)
-        from portfolio.guardrails import positive_amount
-
-        total_assets = positive_amount(self._data.get("total_assets"))
-        if not total_assets:
+        raw_assets = self._data.get("total_assets")
+        try:
+            if raw_assets is None or isinstance(raw_assets, bool):
+                raise ValueError
+            total_assets = float(raw_assets)
+            if not math.isfinite(total_assets) or total_assets <= 0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
             return {
                 "total_assets": None,
                 "position_cost": position_cost,
@@ -491,7 +572,7 @@ class PortfolioManager:
         ratio_cost = round(position_cost / total_assets * 100, 2) if total_assets else 0.0
         position_mv = None
         ratio_mv = None
-        if price_lookup and rows and all(p.get("current_price", 0) > 0 for p in rows):
+        if price_lookup and rows:
             mv_total = sum(float(p.get("current_price", 0) or 0) * float(p.get("quantity", 0) or 0) for p in rows)
             if mv_total:
                 position_mv = round(mv_total, 2)
@@ -704,8 +785,19 @@ class PortfolioManager:
         return _hr(self, quotes=quotes, **kwargs)
 
     def _fetch_live_quotes_or_none(self):
-        """批量拉取持仓实时行情；失败返回 None（委托底层降级），不抛异常。"""
-        codes = [p["code"] for p in self.get_positions()]
+        """批量拉取持仓 **+ 自选** 实时行情；失败返回 None（委托底层降级），不抛异常。
+
+        review P1-13（2026-11-30）：原实现 codes 只取 positions，自选股永远拿不到
+        行情——health 的 `--full` 自选表恒显示 0.0 元 / 距买点 -100% / "可能停牌"。
+        自选与持仓共用同一批量入口，一次请求取全，避免两次拉取与限流。
+        """
+        codes: list[str] = []
+        seen: set[str] = set()
+        for item in self.get_positions() + self.get_watchlist():
+            code = (item or {}).get("code", "")
+            if code and code not in seen:
+                seen.add(code)
+                codes.append(code)
         if not codes:
             return None
         try:

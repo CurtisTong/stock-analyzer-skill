@@ -96,16 +96,32 @@ class TestCboeDirtyGuard:
 
     def test_fetch_all_reports_vix_dirty_and_unavailable(self, monkeypatch):
         fetchers = [
-            "fetch_treasury_10y", "fetch_usd_index", "fetch_usd_cny", "fetch_gold",
-            "fetch_brent_oil", "fetch_wti_oil", "fetch_lithium", "fetch_margin_total",
-            "fetch_if_basis", "fetch_ic_basis", "fetch_ih_basis", "fetch_erp_sh300",
+            "fetch_treasury_10y",
+            "fetch_usd_index",
+            "fetch_usd_cny",
+            "fetch_gold",
+            "fetch_brent_oil",
+            "fetch_wti_oil",
+            "fetch_lithium",
+            "fetch_margin_total",
+            "fetch_if_basis",
+            "fetch_ic_basis",
+            "fetch_ih_basis",
+            "fetch_erp_sh300",
         ]
         for name in fetchers:
             monkeypatch.setattr(mi, name, lambda: None)
-        monkeypatch.setattr(mi, "fetch_vix", lambda: {
-            "value": None, "dirty": True, "source": "cboe_delayed", "symbol": "^VIX",
-            "dirty_reason": "current_price==prev_day_close 但 price_change_percent!=0",
-        })
+        monkeypatch.setattr(
+            mi,
+            "fetch_vix",
+            lambda: {
+                "value": None,
+                "dirty": True,
+                "source": "cboe_delayed",
+                "symbol": "^VIX",
+                "dirty_reason": "current_price==prev_day_close 但 price_change_percent!=0",
+            },
+        )
         out = mi.fetch_all()
         degraded = out["data_quality"]["degraded_fields"]
         assert "macro.vix_dirty" in degraded

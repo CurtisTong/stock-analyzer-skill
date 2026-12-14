@@ -3,7 +3,21 @@
 
 核心子模块（fetcher_base/circuit_breaker/exceptions/validators）在 import common 时加载；
 可选子模块（parsers/exporters）通过 PEP 562 __getattr__ 延迟加载。
+
+**项目根注入（P0-1）**：以 ``python3 scripts/x.py`` 启动时 ``sys.path[0]`` 是
+``scripts/``，项目根下的顶层包（``experts/``）不可见。所有入口脚本都会 import
+``common``，故在此统一把项目根（含 ``experts/`` 的目录）注入 ``sys.path``，
+覆盖全部入口、避免每个脚本各修一次。见
+``docs/code-review-2026-11-30.md §5 P0-1``。
 """
+
+import sys as _sys
+from pathlib import Path as _Path
+
+# scripts/common/__init__.py → parents[0]=scripts/common, [1]=scripts/, [2]=项目根
+_PROJECT_ROOT = _Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_PROJECT_ROOT))
 
 # ---------- 从子模块 re-export（零破坏迁移） ----------
 from common.circuit_breaker import (

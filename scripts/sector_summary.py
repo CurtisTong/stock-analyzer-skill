@@ -248,7 +248,9 @@ def main():
         # 文本表格输出
         print(f"📊 板块涨跌幅榜 ({result['as_of']})  来源: {result['source']}")
         if args.sector and not result["items"]:
-            print(f"⚠️ 板块「{args.sector}」模糊匹配无命中（全榜 {result.get('filter', {}).get('board_size', 0)} 个板块）")
+            print(
+                f"⚠️ 板块「{args.sector}」模糊匹配无命中（全榜 {result.get('filter', {}).get('board_size', 0)} 个板块）"
+            )
         if result["data_quality"].get("degraded_fields"):
             print(
                 f"⚠️ 数据降级: {result['data_quality']['degraded_fields']} "

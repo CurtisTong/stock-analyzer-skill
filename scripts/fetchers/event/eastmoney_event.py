@@ -83,6 +83,9 @@ def _fetch_all_pages(url, timeout, retry, *, get, max_pages, forecast=False):
         except Exception as exc:
             if not result.records:
                 raise
+            from common.exceptions.silent_fallback import log_silent_fallback
+
+            log_silent_fallback("fetchers.event.eastmoney.pagination", exc)
             result.error = event_error_reason(exc)
             return result
         result.records.extend(records)

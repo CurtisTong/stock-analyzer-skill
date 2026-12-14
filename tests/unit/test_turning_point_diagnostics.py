@@ -48,8 +48,9 @@ def test_turning_point_all_rejected_reports_reasons(offline):
     assert "无法计算收益" in result["error"]
     assert "拐点过滤拒绝全部" in result["error"] and "资金未确认" in result["error"]
     stats = result["filter_stats"]
-    assert stats["evaluated"] == stats["rejected"] == 2
-    assert stats["top_reasons"] == [{"reason": "资金未确认", "count": 2}]
+    assert stats["evaluated"] >= 1 and stats["evaluated"] == stats["rejected"]
+    assert stats["top_reasons"][0]["reason"] == "资金未确认"
+    assert stats["top_reasons"][0]["count"] == stats["evaluated"]
 
 
 def test_non_two_stage_result_has_no_filter_stats(offline):

@@ -18,7 +18,6 @@ from data.helpers import (
     fetch_finance_first,
     fetch_batch_dicts,
     prefetch_finance_all,
-    prefetch_kline_all,
 )
 from classifier import infer_industry
 from strategies import get_strategy
@@ -33,6 +32,7 @@ from business.screening_service import (
     compute_weighted_score,
     normalize_factors_batch,
     build_result_row,
+    prefetch_kline_after_close,
     ResultRowContext,
 )
 from business.universe_loader import (
@@ -203,6 +203,19 @@ def _apply_sector_momentum(rows: list, exclude: bool) -> list:
     return kept
 
 
+def _drop_not_ready_quotes(quotes: list, not_ready_codes: list[str]) -> list:
+    """剔除"收盘后日 K 未刷新到收盘数据"的标的。
+
+    2026-11-30 review §15.5-2：这些票的末根是盘中半根（或旧 bar），继续参与
+    打分等于把未收线数据当收盘数据，必须从当批结果中剔除（原因见 data_warnings）。
+    盘中/非交易日 not_ready_codes 恒为空 → 原样返回，行为不变。
+    """
+    if not not_ready_codes:
+        return quotes
+    blocked = set(not_ready_codes)
+    return [q for q in quotes if normalize_quote_code(q.get("code", "")) not in blocked]
+
+
 def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     """选股管线编排（业务层，与 CLI 输出解耦）。
 
@@ -212,13 +225,18 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             事件类型：init / data_prefetch / phase1 / phase2 / snapshot
 
     Returns:
-        dict: {rows, regime, macro_state, phase_stats, snapshot_path, halted}
+        dict: {rows, regime, macro_state, phase_stats, snapshot_path, halted, data_warnings}
+        （``data_warnings`` 为 2026-11-30 review §15.5-2 新增：收盘后日 K 未刷新
+        到收盘而被剔除的标的说明；盘中/非交易日恒为空列表，向后兼容）
     """
     import time as _time
 
     def _cb(event, payload=None):
         if progress_callback:
             progress_callback(event, payload or {})
+
+    # 收盘后取数告警（日 K 未刷新到收盘 → 剔除），随结果返回给 CLI 透出
+    data_warnings: list[str] = []
 
     codes = load_universe(args)
     if not codes:
@@ -230,6 +248,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             "phase_stats": {},
             "snapshot_path": None,
             "halted": True,
+            "data_warnings": data_warnings,
         }
 
     t_pipeline_start = _time.perf_counter()
@@ -300,6 +319,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
                     "snapshot_path": None,
                     "halted": True,
                     "position_ratio": 0.0,
+                    "data_warnings": data_warnings,
                 }
         except Exception as e:
             log_silent_fallback("screening_pipeline._cb", e)
@@ -308,7 +328,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
 
     # v1.21.0 full_market 强制两阶段（Phase1 仅 quote+Top500 财务粗筛，不拉 K 线；
     # Phase2 仅 Top N×3 拉 K 线精排）。此前 full_market 默认走单阶段路径，会对预筛后
-    # 全部 ~3300 只 prefetch_kline_all 拉 K 线，整体远超 watchdog deadline 而超时。
+    # 全部 ~3300 只拉 K 线，整体远超 watchdog deadline 而超时。
     if args.two_stage or args.full_market:
         t_p1 = _time.perf_counter()
         rows_p1 = [analyze_code_phase1(q, args, finance_cache, regime=regime) for q in quotes]
@@ -326,7 +346,10 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         )
 
         t_p2 = _time.perf_counter()
-        kline_cache = prefetch_kline_all([q["code"] for q in top_quotes])
+        # §15.5-2：收盘后日 K 要求末根为当日；未刷新标的经重试 1 次后剔除并告警
+        kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in top_quotes])
+        data_warnings.extend(kline_warnings)
+        top_quotes = _drop_not_ready_quotes(top_quotes, not_ready_codes)
         rows = [
             analyze_code(
                 q,
@@ -358,7 +381,10 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             },
         )
     else:
-        kline_cache = prefetch_kline_all([q["code"] for q in quotes])
+        # §15.5-2：收盘后日 K 要求末根为当日；未刷新标的经重试 1 次后剔除并告警
+        kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in quotes])
+        data_warnings.extend(kline_warnings)
+        quotes = _drop_not_ready_quotes(quotes, not_ready_codes)
         rows = [
             analyze_code(
                 q,
@@ -417,4 +443,5 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         "snapshot_path": snapshot_path,
         "halted": False,
         "position_ratio": macro_position_ratio,
+        "data_warnings": data_warnings,
     }

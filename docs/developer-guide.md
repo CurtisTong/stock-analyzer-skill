@@ -324,6 +324,71 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
 - `fetch_with_breaker`：单源调用 + 熔断器管理（data 层多数接口走这条）
 - `fetch_with_fallback`：多源调用（`data/flow.py` 的 `get_northbound_flow` 等场景）
 
+### 请求限速与风控面冷却（2026-11-29）
+
+`scripts/config/data_source.yaml` 新增以下旋钮，与 CircuitBreaker / 429 退避正交，
+无需改代码即可调优：
+
+| 配置项 | 默认 | 作用 |
+| :--- | :--- | :--- |
+| `rate_limit.min_interval` | `0.0` | 同一 provider 两次请求的最小间隔（秒）。并发下按原子预留分配时隙，不会因多线程同时醒来而失效。 |
+| `rate_limit.provider_min_interval` | `{eastmoney: 0.05}` | 按 provider 覆盖全局间隔。批量抓取建议**最多 0.1**，理由见下方「节流与批量窗口」。 |
+| `rate_limit.risk_group_cooldown` | `30.0` | 同风控面被封后的冷却秒数。 |
+| `rate_limit.risk_group_network_failure_threshold` | `3` | 弱信号（`NetworkError`）连续失败多少次才冷却整面。 |
+| `risk_groups`（顶层） | 见 YAML | provider → 风控面组名映射；东财系各端点与 `efinance` 同组。 |
+
+实现位置：`scripts/common/rate_limiter.py`（限速）、`scripts/common/risk_group.py`
+（分组冷却）、`scripts/common/fetcher_base.py`（三条 failover 路径统一接入）。
+状态可在 `python3 scripts/monitor.py` 的「风控面冷却」段查看。
+
+**强弱信号语义**（避免一次网络抖动误伤整组健康源）：
+
+| 信号 | 行为 |
+| :--- | :--- |
+| `HTTPStatusError` 403 | **强信号**：立即冷却整组（明确的封禁响应）。 |
+| `NetworkError`（超时/DNS/连接重置） | **弱信号**：仅累计计数，连续达 `risk_group_network_failure_threshold` 次才冷却。 |
+| 任意成功请求 | 清零该组计数（证明风控面健康）。 |
+| 404 / 429 | **不触发**：404 是业务错误，429 由 RateLimiter 单独退避。 |
+
+跳过事件写入降级链 `event=risk_group_cooldown`，可在输出血缘中看到。
+
+**节流与批量窗口**：`min_interval` 是按 provider 的**硬吞吐上限**，与线程池大小无关。
+`prefetch_finance_all` 的总窗口是 480s（约 2550 只）：0.1s 约 255s（安全），
+0.3s 约需 765s（**会超时并把未完成项静默置空**）。调高节流时须同步评估
+`STOCK_SCREENER_DEADLINE` 与批量超时预算。
+
+### 数据源评分（2026-11-29）
+
+`scripts/common/source_scoring.py` 把"哪个数据源更可信"变成可复核的分数，
+供 `scripts/source_scores.py` 与 `scripts/monitor.py` 展示。**评分只读**，
+不改变 failover 顺序，也不回写 YAML——优先级仍由 `data_source.yaml` 决定，
+分值用于人工调参。
+
+五个维度（权重在 `source_scoring.weights` 配置，自动归一化）：
+
+| 维度 | 取值依据 | 默认权重 |
+| :--- | :--- | :--- |
+| reliability | `ok / (ok + 各类错误)`；429 额外扣分；样本不足给中性分 | 0.35 |
+| performance | 平均延迟：≤`latency_good_ms` 满分，≥`latency_bad_ms` 0 分，中间线性 | 0.20 |
+| availability | 启用状态（0）+ CircuitBreaker（open=10 / half_open=60）+ 风控面冷却（40） | 0.20 |
+| quality | 空结果率扣分 + 最小字段源（`minimal_providers`）扣分 | 0.15 |
+| compliance | 静态许可风险 `license_risk`：low=100 / medium=60 / high=30 / 未标注=50 | 0.10 |
+
+等级：A≥85、B≥70、C≥55、D<55。**`sampled=false`（本进程无采样）时评级显示
+`·`，等级分布与「需关注」只统计有采样的源**——避免冷启动被判差评。
+
+指标来源：`common.metrics.MetricsCollector`（此前已实现但无调用方），现由
+`fetcher_base` 的三条 failover 路径在每次请求后记录 outcome
+（`ok/empty/rate_limited/http_4xx/http_5xx/timeout/network/error`）与延迟。
+`empty`（没数据）不计入错误，只影响质量维度。
+
+```bash
+python3 scripts/source_scores.py              # 全部数据源评分表
+python3 scripts/source_scores.py --domain quote --details   # 单域 + C/D 扣分理由
+python3 scripts/source_scores.py --json       # 结构化输出
+python3 scripts/monitor.py                    # 健康检查内含评分摘要
+```
+
 ## 数据源架构
 
 ### 行情数据源（10 个 fetcher：5 直连 + 5 可选依赖；口径见 product-architecture.md §2.1）
@@ -511,6 +576,38 @@ description: 我的新技能 /my-new-skill
 ```bash
 python3 -m pytest tests/ -x -q
 ```
+
+### 覆盖率趋势门禁与基线刷新
+
+CI `checks` job 除两档**绝对阈值**（`.coveragerc` fail_under=48 / `.coveragerc-core` fail_under=57）外，还有一道**趋势基线**门禁，拦住"缓慢下滑但仍高于下限"的假绿（例：全仓 59.5% → 58.0% 仍 ≥48，阈值门禁照绿）。
+
+**两档 XML 生成链路**（同一 `checks` job 内串行，后一步依赖前一步的产物）：
+
+1. 全仓：`.coveragerc`（fail_under=48）→ `pytest --cov=scripts --cov-report=xml:coverage-full.xml tests/unit/` → 上传 artifact `coverage-full`（14 天，`if: always()`，门禁红时也可下载定位）。
+2. 核心 10 目录：`COVERAGE_RCFILE=.coveragerc-core`（fail_under=57）→ `pytest --cov=scripts/common … --cov-report=xml:coverage-core.xml tests/unit/` → 上传 artifact `coverage-core`。
+3. 趋势门禁：`python3 scripts/dev/coverage_check.py --check` 解析两份 XML 的 `line-rate`，与 tracked 基线 `data/coverage_baseline.json`（当前 full 59.46% / core 71.29%）逐档比较；`actual < baseline - 1.0pp` 才 exit 1；缺 XML 时跳过并告警（本地未跑覆盖率不应误红）。
+
+**基线来源与刷新流程**（`data/coverage_baseline.json` 随仓库追踪，不要手改）：
+
+1. 以 CI 真实运行为准（当前 3.11/3.12/3.13 矩阵）；基线只认 CI 口径。
+2. 从该次 run 下载 artifact `coverage-full` / `coverage-core`，把 `coverage-full.xml`、`coverage-core.xml` 放到仓库根。
+3. 本地执行 `python3 scripts/dev/coverage_check.py --update`（推荐 `.venv/bin/python`），回写 `line_rate` / `recorded_at` / `source`。
+4. 检查 JSON diff 与差值，在 PR 中说明下降原因（如"删除 X 死代码/新增未覆盖分支，评审接受 0.8pp 净降"），再提交。
+5. **不要用本机 Python 3.15 的数字直接改基线**：解释器/依赖差异会带来几 pp 的 line-rate 漂移，超过 1.0pp 容差后 CI 与基线会长期互相打架。
+
+**CI-only 白名单机制**：趋势门禁依赖同一 job 前序 step 生成的 XML，pre-commit（本机）与 release validate（不跑覆盖率）都无法复刻，故登记在 `scripts/dev/sync_ci_precommit.py` 的 `CI_ONLY_GATES`（`step` 名 + `reason`）。校验语义：
+
+- 白名单门禁的 CI step 必须存在，且命令带阻断参数（`--check`/`--strict`/`--ci`/`--check-json`）；
+- 命令**不得**出现在 pre-commit hook / release step（本地无产物时只会 skip，等于假门禁）；
+- 白名单与 `GATE_STEP_TO_HOOK` 互斥（同一门禁不能既三入口又 CI-only）；
+- 不提供 `coverage-trend` pre-commit hook：跑全量覆盖率需数分钟，且本机解释器与 CI 的 line-rate 差可达数 pp（超过 1.0pp 容差），只在"恰好本地有 XML"时误报；干净 checkout 无 XML 时 hook 恒 skip，收益为零。
+
+**如何新增一个门禁**：
+
+- 默认走**三入口**：ci.yml `checks` 加 step → `.pre-commit-config.yaml` 加 local hook（同命令签名）→ `release.yml` `validate` 加 step → 在 `sync_ci_precommit.py` 的 `GATE_STEP_TO_HOOK` 登记 step 名 ↔ hook id。
+- 只有依赖 job 内产物、确实无法本地/发版复刻时，才登记 `CI_ONLY_GATES` 并写明理由；`sync_ci_precommit.py --check` 会拒绝任何未登记的阻断门禁命令。
+
+**门禁清单现状**：阻断门禁由 12 项增至 **13 项**（第八轮新增覆盖率趋势 `coverage_check.py --check`；其中覆盖率趋势为 CI-only，其余按三入口镜像或既有契约执行）。
 
 ### 包含网络请求的测试
 

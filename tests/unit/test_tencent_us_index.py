@@ -48,9 +48,7 @@ def test_symbol_mapping(code, symbol):
 def test_fetch_us_index(monkeypatch, code, symbol, name, price):
     fetcher = TencentQuoteFetcher()
     line = _tencent_line(symbol, name, price, "7323.63", "-2.02")
-    monkeypatch.setattr(
-        "fetchers.quote.tencent_quote.http_get", lambda *a, **k: line.encode("gbk")
-    )
+    monkeypatch.setattr("fetchers.quote.tencent_quote.http_get", lambda *a, **k: line.encode("gbk"))
 
     rec = fetcher.fetch(code)
 
@@ -64,9 +62,7 @@ def test_fetch_us_index(monkeypatch, code, symbol, name, price):
 
 def test_fetch_us_index_empty_response(monkeypatch):
     fetcher = TencentQuoteFetcher()
-    monkeypatch.setattr(
-        "fetchers.quote.tencent_quote.http_get", lambda *a, **k: b""
-    )
+    monkeypatch.setattr("fetchers.quote.tencent_quote.http_get", lambda *a, **k: b"")
     assert fetcher.fetch("us:^gspc") is None
 
 

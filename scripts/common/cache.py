@@ -235,7 +235,11 @@ def cleanup(prefix: Optional[str] = None, max_age_seconds: int = 86400) -> int:
 # v4 (2026-08-05): get_quote/get_kline 缓存内容从 to_dict()（已归一化）改为
 #   fetcher 原始 dict（未归一化），修复缓存命中时双重归一化 bug
 #   （total_cap 1696.94 亿 -> 1.7e-5 亿 / amount 1.72e9 元 -> 1.72e13 元）
-_DATA_FORMAT_VERSION = "v4"
+# v5 (2026-11-27 审查 P0-2): 腾讯行情 total_cap/circulating_cap 字段索引取反
+#   （44/45 互换）已修复，但旧缓存里存的是**修复前解析出的错误市值**。
+#   提升数据格式版本让全部旧缓存在下次读取时自动失效重拉，避免"代码修好了、
+#   却继续读旧脏值"。历史上从 to_dict 改原始 dict 时也用过同一手段（v4）。
+_DATA_FORMAT_VERSION = "v5"
 
 
 def cache_key(url: str) -> str:

@@ -50,6 +50,9 @@ class EfinanceKlineFetcher(BaseFetcher):
                         "high": str(row.get("最高", 0)),
                         "low": str(row.get("最低", 0)),
                         "volume": str(row.get("成交量", 0)),
+                        # P2-1（2026-11-30 review §14.5-1）：本 fetcher 不映射成交额列，
+                        # 显式写 None 让 data 层落 amount_missing=True（不再落 0 当真实值）。
+                        "amount": None,
                         "source": "efinance",
                     }
                 )

@@ -9,9 +9,11 @@
 
 用法：
     python3 scripts/market_breadth.py
+    python3 scripts/market_breadth.py -j      # 等价 --json（skills 统一用 -j）
     python3 scripts/market_breadth.py --json
 """
 
+import argparse
 import json
 import sys
 import os
@@ -230,6 +232,9 @@ def get_market_state(breadth: dict) -> dict:
     up_ratio = breadth.get("up_ratio")
     up_count = breadth.get("up_count") or 0
     down_count = breadth.get("down_count") or 0
+    # 涨跌停数据缺失（None）= 降级/不可用；合法的 0（真实跌停 0 家）不算缺失。
+    # 旧实现用 0 占位，下游会把"没取到"读成"今日零涨停"——这类冒充与 VIX 旧值同类。
+    limits_unavailable = limit_up is None or limit_down is None
 
     # 宽度是否真的可用：涨跌家数必须同时有值且非 0/0。上游接口在字段失效时
     # 返回 f104=f105=0（rc 仍为 0），此时 up_ratio 是哨兵而非真实涨跌比——
@@ -254,10 +259,9 @@ def get_market_state(breadth: dict) -> dict:
     # 宽度降级两种情形（v1.31.0 区分）：
     # a) 整体拉取失败（涨跌家数不可用）：已在上面短路返回，禁止定性"普跌/普涨"
     # b) 仅涨跌停降级（token 未配置，涨跌家数仍可得）：改用涨跌比定性
-    # 涨跌停数据缺失（None）= 降级/不可用；合法的 0（真实跌停 0 家）不算缺失。
-    # 旧实现用 0 占位，下游会把"没取到"读成"今日零涨停"——这类冒充与 VIX 旧值同类。
     # 另：全零且无降级标记（非交易日空数据路径）同样视为降级，避免误报退潮。
-    if breadth.get("_degraded") or limit_up is None or limit_down is None or (limit_up == 0 and limit_down == 0):
+    # limits_unavailable（缺字段 None）也是降级，不能拿 None 去和 0 比。
+    if breadth.get("_degraded") or limits_unavailable or (limit_up == 0 and limit_down == 0):
         reason = breadth.get("_degraded_reason", "涨跌停数据降级")
         signals.append(f"⚠️ {reason}，按涨跌比定性")
         if up_ratio > 2:
@@ -276,6 +280,11 @@ def get_market_state(breadth: dict) -> dict:
             "signals": signals,
             "degraded": True,
         }
+
+    # 类型收敛：上面的 limits_unavailable 分支已保证两个涨跌停字段都非 None，
+    # 但 mypy 无法通过布尔变量做窄化，这里显式断言（也顺带固定契约：
+    # v1.31 起"宽度降级时涨跌停字段改 null 不填 0"，绝不能再拿 None 和 0 比）。
+    assert limit_up is not None and limit_down is not None
 
     # 统一市场状态判定：委托 market_detector.classify_market_state（唯一权威），
     # 映射为情绪周期词汇（牛市→主升、熊市→退潮）。
@@ -434,13 +443,24 @@ def format_breadth(breadth: dict, market_state: dict) -> str:
     return "\n".join(lines)
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（独立函数便于测试直接断言参数契约，不触发网络）。
+
+    docs/code-review-2026-11-27.md §4.11 P2：本脚本被 skills/market/SKILL.md
+    直接调用（allowed-tools `Bash(python3 scripts/market_breadth.py *)`），但此前
+    只注册了 ``--json``，实测 ``market_breadth.py -j`` → argparse
+    ``unrecognized arguments: -j`` rc=2，flag 漂移会直接打穿 SKILL。
+    其余 34 个脚本统一走 ``common.cli_base.create_parser``（同时注册 ``-j/--json``），
+    这里补齐 ``-j`` 并保留 ``--json`` 别名以兼容既有文档/调用。
+    """
+    parser = argparse.ArgumentParser(description="市场宽度分析")
+    parser.add_argument("-j", "--json", action="store_true", dest="json", help="JSON 输出")
+    return parser
+
+
 def main():
     """主入口。"""
-    import argparse
-
-    parser = argparse.ArgumentParser(description="市场宽度分析")
-    parser.add_argument("--json", action="store_true", help="JSON 输出")
-    args = parser.parse_args()
+    args = build_parser().parse_args()
 
     # 获取市场宽度数据
     breadth = get_market_breadth()

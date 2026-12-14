@@ -18,10 +18,12 @@ from .loader import (
     get_limit_config,
     reload_config,
 )
+from .rsi import get_rsi_config
 
 __all__ = [
     "ConfigLoader",
     "get_scoring_config",
     "get_limit_config",
+    "get_rsi_config",
     "reload_config",
 ]

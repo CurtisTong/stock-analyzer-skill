@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> 版本：v1.33.1 | 更新日期：2026-11-21
+> 版本：v1.35.0 | 更新日期：2026-12-03
 
 ## 项目概述
 
@@ -57,6 +57,10 @@ python3 scripts/snapshots.py list          # 分析快照管理（缓存历史�
 python3 scripts/multi_stock_backtest.py    # 多股票批量回测（遍历股票池对比策略）
 python3 scripts/multi_stock_backtest.py --update-validation    # 跑完自动写 data/strategy_oos_validation.json，升级 STRATEGY_VALIDATION 默认 in_sample → oos_verified
 python3 scripts/strategy_performance.py    # 策略表现跟踪（记录/查询历史信号）
+python3 scripts/rsi_iteration.py --fixture    # RSI 自我迭代闭环自检（合成证据）
+python3 scripts/rsi_iteration.py --bars-json <snapshot> --update-record docs/design/rsi-decision.json
+python3 scripts/rsi_walk_forward.py          # RSI walk-forward（滚动训练选臂 + 验证段，默认 canonical 双池）
+python3 scripts/rsi_evidence.py pack --snapshot <snapshot> --out-dir reports/evidence
 ```
 
 ## 三层架构
@@ -82,7 +86,8 @@ scripts/
 - **BaseFetcher / DataFetcherManager** (`scripts/common/fetcher_base.py`): 数据源抽象基类 + 优先级故障转移管理器，集成 CircuitBreaker + RateLimiter（`common/__init__.py` 仅 re-export）
 - **CircuitBreaker** (`scripts/common/circuit_breaker.py`): 线程安全熔断器（closed/open/half-open）
 - **RateLimiter** (`scripts/common/rate_limiter.py`, 2026-07-21, v1.16.0 hardening): per-provider 并发信号量 + 429 指数退避；新增 `slot()` contextmanager 强制 try/finally 释放信号量（防 泄漏），新增 `is_provider_disabled()` 与 `CircuitBreaker` 编排（正交抑制）；模块级 helpers：`rate_limiter_slot()` / `is_provider_disabled()`
-- **silent_fallback** (`scripts/common/exceptions/silent_fallback.py`, v1.16.0): `log_silent_fallback()` 函数（共 18 处调用 / 12 文件），对 11 处 HIGH/MEDIUM `except Exception:` 加显式 WARNING 日志（用 `extra={silent: True}` 便于 grep；@silent_fallback 装饰器与 SilentFallbackError 未实现，不要引用）
+- **silent_fallback** (`scripts/common/exceptions/silent_fallback.py`, v1.16.0): `log_silent_fallback()` 统一吞错日志出口，对 HIGH/MEDIUM `except Exception:` 加显式 WARNING（`extra={silent: True}` 便于 grep）；规模已远超初版——**生产代码 195 处调用 / 96 文件，含测试 223 处 / 101 文件**（2026-12-03 实测，旧文档写的「18 处 / 12 文件」是 v1.16.0 快照，已失真 10 倍）。@silent_fallback 装饰器与 SilentFallbackError 未实现，不要引用
+- **fallback_telemetry** (`scripts/common/fallback_telemetry.py`, 2026-12-03 拆分): 降级遥测——跑批计数器 `record()`/`counters()`、跨进程 wire（`FALLBACK_WIRE_ENV` + `emit_wire`/`parse_wire`）、汇总渲染 `format_summary`、`merge`。只持计数不持去重状态；组合快照由 `silent_fallback.silent_fallback_stats()` 合成后传入。`silent_fallback` 保留日志+去重+限速热路径并对上述 API 做薄封装，既有调用方与测试无需改动
 - **lint_silent_excepts** (`scripts/dev/lint_silent_excepts.py`, v1.16.0): CI 阻断 lint（默认 advisory，CI 用 `--strict` 启用 exit 1）
 - **异常体系** (`scripts/common/exceptions/__init__.py`): `StockAnalyzerError` → `DataError` / `BusinessError`
 - **ConfigLoader** (`scripts/config/loader.py`): YAML 配置加载器，支持点分路径访问和缓存
@@ -91,7 +96,8 @@ scripts/
   - FinanceRecord 数值字段 `Optional[float]=None`（2026-07-21），区分"未披露"与"真为 0"
   - FinanceMeta 携带元信息：source/fallback_source/periods/is_degraded/cache_hit
 - **策略注册表** (`scripts/strategies/registry.py`): 6 种内置策略（balanced/quality_value/growth_momentum/defensive/turning_point/ma_volume_momentum）
-- **OOS 验证状态机** (`scripts/strategies/oos_validation.py` + `registry.py:STRATEGY_VALIDATION`): 双层架构——registry 默认值（git tracked，立场默认怀疑 in_sample）+ `data/strategy_oos_validation.json` 运行时覆盖。`get_validation(name)` 合并两层；升级阈值 n_stocks ≥ 30 + win_rate ≥ 50 + total_return > 0 → oos_verified。多池联合判定为默认路径（v1.23.1 起）：`--update-validation` 单池只记录该池，**≥2 个池且全部达标**才升级（`evaluate_multi_pool` 强制，单池一律 in_sample）。`scripts/screener.py:_emit_json_with_validation` 与 `scripts/backtest/cli.py:_attach_validation` 透传 `_validation_status / _validation_note / win_rate_pct / n_stocks` 到 JSON 输出。27 项单元测试覆盖于 `tests/unit/test_oos_validation.py`。详见 [docs/strategy-validation.md](docs/strategy-validation.md)。
+- **RSI 全链路** (`scripts/technical/rsi.py` + `scripts/config/rsi.yaml`): 唯一计算实现（`backtest._calc_rsi` 为薄封装）+ 唯一阈值源（`get_rsi_config()`），状态（`rsi_features`）与事件（`rsi_events`，边沿触发 + cooldown）分离；背离检测唯一入口 `detect_divergence()`（研究脚本也必须调用，禁止本地副本）。设计/证据分级/验收口径见 [docs/design/rsi-scheme-design.md](docs/design/rsi-scheme-design.md)；`scripts/rsi_alert.py` 是 P3 提醒的生产入口。自我迭代闭环见 [docs/design/rsi-evidence-loop.md](docs/design/rsi-evidence-loop.md)：`scripts/rsi_iteration.py` 一条命令重跑事件研究+评分门槛、写 `docs/design/rsi-decision.json`；`--check` 从记录恢复参数严格对账（schema v3：数值/参数/配置指纹/pending 双向/多池指纹去重，`arms_identical` 判 insufficient；第二轮补 H2 时间分段验证、主假设 BH-FDR q≤0.1、`--require-clean`；评分回测过滤停牌/一字板）；真正的 walk-forward 由独立脚本 `scripts/rsi_walk_forward.py` 完成（滚动训练选臂→验证段执行→静态基线对照，不写决策记录）；`scripts/rsi_evidence.py` 负责快照 sha256/清单/pack；canonical 双池 OOS 快照为 `tests/fixtures/rsi/baostock_core.json.gz` 与 `baostock_extended.json.gz`（Baostock BSD-3，31 股/池，已入 git）。
+- **OOS 验证状态机** (`scripts/strategies/oos_validation.py` + `registry.py:STRATEGY_VALIDATION`): 双层架构——registry 默认值（git tracked，立场默认怀疑 in_sample）+ `data/strategy_oos_validation.json` 运行时覆盖。`get_validation(name)` 合并两层；升级阈值 n_stocks ≥ 30 + win_rate ≥ 50 + total_return > 0 → oos_verified。多池联合判定为默认路径（v1.23.1 起）：`--update-validation` 单池只记录该池，**≥2 个池且全部达标**才升级（`evaluate_multi_pool` 强制，单池一律 in_sample）。`scripts/screener.py:_emit_json_with_validation` 与 `scripts/backtest/cli.py:_attach_validation` 透传 `_validation_status / _validation_note / win_rate_pct / n_stocks` 到 JSON 输出。35 项单元测试覆盖于 `tests/unit/test_oos_validation.py`（2026-12-03 实测 35；旧文档写 27 已漂移）。详见 [docs/strategy-validation.md](docs/strategy-validation.md)。
 - **模式策略** (`scripts/strategies/patterns/`): MA10/MA21 金叉 + 放量 2.5x 组合策略（⚠️ 71.4% 胜率、+6.39% 平均收益为**样本内拟合**，5 只股票平均 59.7%，未经外样本验证）+ 三阴一阳战法
 - **专家系统** (`experts/`): 16 份投资专家人设（8 legacy active=False + 8 active=True；含合并型 `value_anchor` / `topic_leader` / `emotion_tech` / `value_institution`，补盲区 `sector_specialist` / `risk_manager`，v2.2.0 新增 `momentum_trader`）；人设配置在 `experts/yaml/*.yaml`，由 `registry.py` 注册；`decide.md` 决策整合规则 + `vote_engine.py` 投票整合
 
@@ -140,7 +146,8 @@ scripts/
 - **SKILL.md 版本同步**：`scripts/dev/sync_skill_test_versions.py` 扫描所有 `skills/*/SKILL.md` 的 `version:` 字段，自动构建 `VERSION_OVERRIDES` 同步到 `tests/contracts/test_skill_metadata_sync.py::EXPECTED_SKILLS`；`--check` 模式作为提交前门禁
 - **pre-commit hook**（`.pre-commit-config.yaml`）：`sync-skill-test-versions`（pre-commit stage）自动同步；`check-skill-test-versions`（pre-commit stage）作为提交前验证
 - **GitHub Action**（`.github/actions/setup-test/action.yml`）：CI 测试 job 在 `pip install` 之后跑 `sync_skill_test_versions.py`，确保 release workflow 的 test job 不会因版本漂移而阻塞 publish
-- **版本号同步（8 个目标）**：`scripts/dev/sync_version.py` 以 `package.json` 为单一版本源，同步 `pyproject.toml` + `plugin.json` + `marketplace.json` + `skills/*/SKILL.md` + `methodology.md` + README badge/footer + `docs/product-architecture.md` + 测试常量，另校验 CHANGELOG 最新段（`--check` 门禁，v1.23.1 起）；避免发版时手动多处修改
+- **版本号同步（声明式全目标）**：`scripts/dev/sync_version.py` 以 `package.json` 为单一版本源，同步 `pyproject.toml` + `plugin.json` + `marketplace.json` + `skills/*/SKILL.md` + `methodology.md` + README badge/footer + `docs/product-architecture.md` + `CLAUDE.md` + `docs/INDEX.md` + 测试常量，另校验 CHANGELOG 最新段（`--check` 门禁，v1.23.1 起）；避免发版时手动多处修改
+- **一键发版**：`python3 scripts/dev/release.py X.Y.Z`（`--dry-run` 可预览）串起 bump → 版本/发版日期同步 → 12 条发版门禁 → commit → tag → push；tag push 触发 `.github/workflows/release.yml`（npm OIDC Trusted Publishing + GitHub Release），补发/重跑用 Actions 手动触发同一工作流。详见 [docs/release-process.md](docs/release-process.md)
 - **手动验证**：`python3 scripts/dev/sync_skill_test_versions.py --check`
 
 ## 开发约定
@@ -152,6 +159,22 @@ scripts/
 - 从项目根目录运行脚本，`pyproject.toml` 已配置 `pythonpath = ["scripts"]`
 - 可选第三方库（akshare, efinance, baostock 等）运行时自动检测，缺失时静默跳过
 - 可选环境变量 `EASTMONEY_UT_TOKEN`：用于涨跌停统计。缺失时涨跌停数据降级（limit_up=0），情绪温度判不准但不影响主流程。配置方式见 `.env.example`
+
+### 测试时点（新鲜度 / 过期判定）
+
+凡被测代码内部会读「现在」（`date.today()` / `datetime.now()` / `time.time()`，**含传递调用**：如 `_build_kline_quality` → `stale_trading_days`）的用例，**禁止写死日期后再断言新鲜度**：数据会老化，用例会在某天之后必然失败，且与代码改动无关。本仓 2026-12 已修过一次此类 time bomb —— `test_build_kline_quality_qfq_fresh_is_clean` 把最后一根 K 线写死成 `2026-11-27` 却断言 `degraded == []`，在 11-30 之后稳定失败。
+
+**五种正确姿势**（按优先级）：
+
+1. **显式注入时点**（首选）：生产函数留 `today=None` / `now=None` / `as_of=None` / `checked_at=None`，测试传入固定值。例：`check_finance_freshness(fin, today=date(2025, 4, 15))`、`_compute_staleness_decay(end, as_of="2025-06-30")`、`envelope_rows(..., checked_at=...)`
+2. **打桩时钟钩子**：`monkeypatch.setattr(freshness, "_utcnow", lambda: FRESH_UTC)`
+3. **冻结时钟辅助**：复用 `tests/unit/test_oos_refresh.py::_freeze(TRADING_DAY)`
+4. **桩掉判定谓词**：`monkeypatch.setattr(mi, "_key_is_fresh", lambda s, k: True)`
+5. **测试内取当前时间造数据**：`now = datetime.now().isoformat()` 直接写进 fixture
+
+**判据**：时间相关断言要么**注入时点**，要么**断言不依赖绝对日期**（如 `0.5 <= decay <= 1.0`，靠地板值兜住）。反例：`stale_days > 阈值` 配一个很老的固定日期虽然不会炸，但永远为真、等于没有守卫。
+
+**自查方式**：新增用例可用 AST 污点传播（时钟源 → 调用方闭包）交叉「写死日期 + 时效断言」，找出漏注入的用例；参考 commit `ca11e29`。
 
 ### Skill 开发
 

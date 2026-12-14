@@ -114,7 +114,9 @@ class TestInstall(unittest.TestCase):
         )
         self.assertIn("/stock-help", result.stdout)
         self.assertNotIn("/help", result.stdout)
-        self.assertFalse(any(directory.exists() for directory in self.dirs))
+        # npm 入口只生成项目级 DSH 入口，不写本地/用户级 skills 目录
+        self.assertTrue(self.dsh.is_dir())
+        self.assertFalse(any(directory.exists() for directory in self.local + self.user))
 
 
 class TestOnboardingExamples(unittest.TestCase):

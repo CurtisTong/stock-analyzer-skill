@@ -1,0 +1,13 @@
+{
+  "_comment": "覆盖率趋势基线（scripts/dev/coverage_check.py --check 对比，--update 回写）。line_rate 为 coverage.py XML line-rate 百分比。初始值取 CI checks job 首次 16/16 真绿时的实测（review 2026-11-30 §P0-1，commit f58b1e1）：全仓 59.46%（.coveragerc fail_under=48）、核心 10 目录 71.29%（.coveragerc-core fail_under=57）。不用本机 Python 3.15 数字——解释器/依赖差异会带来几 pp 波动，tracked 基线必须以 CI 口径为准。",
+  "core": {
+    "line_rate": 71.29,
+    "recorded_at": "2026-11-30",
+    "source": "ci"
+  },
+  "full": {
+    "line_rate": 59.46,
+    "recorded_at": "2026-11-30",
+    "source": "ci"
+  }
+}

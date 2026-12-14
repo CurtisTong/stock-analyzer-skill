@@ -10,16 +10,16 @@ A 股多因子选股器。
   screener.py --full-market --sector 创业板 --top 5   # 全市场创业板
 """
 
+import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import argparse
-import json
-
 from common import normalize_quote_code
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from data.helpers import fetch_finance_first
 from strategies import (
     STRATEGIES,  # noqa: F401 — re-export（向后兼容：测试通过 screener.STRATEGIES 访问）
@@ -93,7 +93,76 @@ def volume_price_features(closes, volumes):
     }
 
 
-def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False) -> None:
+# A1 方案 C：JSON 输出契约版本参数。append = 裸数组（v1 默认，`jq '.[]'` 兼容）；
+# envelope = {data_quality, rows, disclaimer} 信封。v2 再翻转默认，先留灰度路径。
+_JSON_CONTRACTS = ("append", "envelope")
+
+_JSON_CONTRACT_CONFLICT_MSG = (
+    "--json-envelope 与 --json-contract append 冲突：--json-envelope 等价于 "
+    "--json-contract envelope，要裸数组请去掉 --json-envelope"
+)
+
+
+class _JsonContractAction(argparse.Action):
+    """记录 ``--json-contract`` 是否被显式传入。
+
+    默认值本身就是 ``append``，仅凭 args.json_contract 无法区分"用户显式写了
+    append"与"用户没写、取默认值"；而 ``--json-envelope --json-contract append``
+    必须报冲突，所以需要这个显式标记。标记只用于参数校验，不影响输出。
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "json_contract_explicit", True)
+
+
+def _cli_usage_error(parser, message: str) -> None:
+    """参数组合错误出口：有 parser 时走 argparse.error（usage + exit 2）。
+
+    ``_run_main`` 被单测/内嵌直接调用时可能没有 parser，退化为 stderr + exit 2，
+    但退出码与"参数错误"口径保持一致。
+    """
+    if parser is not None:
+        parser.error(message)  # argparse.error 内部 sys.exit(2)
+    print(f"❌ {message}", file=sys.stderr, flush=True)
+    sys.exit(2)
+
+
+def _resolve_json_contract(args, parser=None) -> str:
+    """决定 ``-j`` 输出形状的唯一判定入口（A1 方案 C）。
+
+    返回 ``"append"``（裸数组，默认，v1 兼容）或 ``"envelope"``
+    （``{data_quality, rows, disclaimer}`` 信封）。此前判定散落在
+    ``--json-envelope`` 与各调用点，新增契约参数后统一收敛到这里，避免漂移。
+
+    语义：
+      - ``append``（默认）：裸数组，逐字节保持 v1 行为（含 `_validation_status`）；
+      - ``envelope``：与旧 ``--json-envelope`` 完全一致；
+      - ``--json-envelope``：等价 ``--json-contract envelope``；
+      - 二者同时给出且矛盾（``--json-contract append`` + ``--json-envelope``）→ 参数错误；
+      - ``--json-contract`` 只在 ``-j/--json`` 下有意义，非 JSON 模式显式传入 → 参数错误
+        （与 ``--eval-end-date`` 未配 ``--walk-forward`` 的既有风格一致，不静默忽略）。
+    """
+    contract = getattr(args, "json_contract", "append") or "append"
+    explicit = bool(getattr(args, "json_contract_explicit", False))
+
+    if explicit and not getattr(args, "json_output", False):
+        _cli_usage_error(parser, "--json-contract 仅用于 -j/--json 模式")
+
+    if getattr(args, "json_envelope", False):
+        if explicit and contract == "append":
+            _cli_usage_error(parser, _JSON_CONTRACT_CONFLICT_MSG)
+        return "envelope"
+
+    return contract
+
+
+def _emit_json_with_validation(
+    rows: list,
+    strategy: str,
+    envelope: bool = False,
+    data_warnings: list[str] | None = None,
+) -> None:
     """JSON 模式下打印选股结果，每行 row 透传策略验证状态。
 
     每行 row 附加 `_validation_status`（in_sample / oos_verified / unknown）
@@ -124,21 +193,65 @@ def _emit_json_with_validation(rows: list, strategy: str, envelope: bool = False
         enriched.append(row)
 
     # P0-4a：行情域按 rows 里 price 的缺失比例判 failed / degraded；
-    # 默认仍输出裸数组（向后兼容），--json-envelope 才包 {data_quality, rows}。
-    from common import data_quality as dq
-
-    payload = _json_payload_for_rows(enriched, strategy)
+    # JSON 契约默认 append 仍输出裸数组（向后兼容），envelope 契约才包
+    # {data_quality, rows}。形状由 _resolve_json_contract 统一判定后传 envelope 布尔。
+    payload = _json_payload_for_rows(enriched, strategy, data_warnings=data_warnings)
     if envelope:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
+        # `jq '.[]'` 向后兼容，不给数组强塞字段（数组无"顶层键"概念）。
+        print(json.dumps(attach_disclaimer(payload), ensure_ascii=False, indent=2))
     else:
         print(json.dumps(enriched, ensure_ascii=False, indent=2))
 
 
-def _json_payload_for_rows(rows: list, strategy: str) -> dict:
-    """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。"""
+def _json_payload_for_rows(rows: list, strategy: str, data_warnings: list[str] | None = None) -> dict:
+    """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。
+
+    ``data_warnings``（2026-11-30 review §15.5-2）：收盘后日 K 未刷新到收盘而被
+    剔除的标的说明；非空时进信封顶层，盘中/非交易日不出现该键（向后兼容）。
+    """
     from common import data_quality as dq
 
-    return dq.envelope_rows(rows, extra={"strategy": strategy})
+    extra: dict = {"strategy": strategy}
+    if data_warnings:
+        extra["data_warnings"] = list(data_warnings)
+    return dq.envelope_rows(rows, extra=extra)
+
+
+def _print_data_warnings(data_warnings: list[str] | None) -> None:
+    """把数据未就绪告警打到 stderr（JSON 模式不污染 stdout 的纯 JSON）。"""
+    for message in data_warnings or []:
+        print(f"⚠️ {message}", file=sys.stderr, flush=True)
+
+
+def _print_silent_fallback_summary(
+    json_output: bool,
+    *,
+    child_stats: dict[str, int] | None = None,
+    child_processes: int = 0,
+) -> None:
+    """v1.34.0: 跑批降级汇总——把逐条 warning 收敛成一行收尾摘要。
+
+    逐条 ``log_silent_fallback`` 已在模块内按"可选依赖永久一次 / 真实故障 60s
+    窗口"去重限速，但一次全市场筛选仍会散落多条，跑完没人知道一共降级几次。
+    这里补一行总量（告警条数 / 故障处数 / 可选依赖种类 / 被抑制的重复次数）。
+
+    v1.35.0: ``--analyze`` 的子进程通过 wire 协议上报各自统计，这里合并后统一打印，
+    避免"父进程汇总看不见子进程降级"。
+
+    JSON 模式走 stderr，不污染 stdout 的 JSON 信封。
+    """
+    from common.exceptions.silent_fallback import (
+        format_silent_fallback_summary,
+        merge_fallback_stats,
+        silent_fallback_stats,
+    )
+
+    stats = merge_fallback_stats(silent_fallback_stats(), child_stats)
+    message = format_silent_fallback_summary(stats, child_processes=child_processes)
+    if not message:
+        return
+    print(message, file=sys.stderr if json_output else sys.stdout, flush=True)
 
 
 def _fmt_factor(row: dict, key: str) -> str:
@@ -500,10 +613,20 @@ def _build_parser():
         action="store_true",
         help="剔除近 5 日板块 ETF 跌幅超阈值（5%%）的退潮板块标的（否则仅加 sector_momentum_warning 标记）",
     )
+    # A1 方案 C：JSON 契约版本参数（默认 append=现状裸数组），为 v2 翻转默认留灰度路径。
+    # --json-envelope 保留为等价简写（= --json-contract envelope）；二者矛盾时报参数错误。
+    parser.set_defaults(json_contract_explicit=False)
+    parser.add_argument(
+        "--json-contract",
+        choices=_JSON_CONTRACTS,
+        default="append",
+        action=_JsonContractAction,
+        help="JSON 输出契约：append=裸数组（默认，jq '.[]' 兼容）、envelope={data_quality, rows} 信封；v2 将翻转默认",
+    )
     parser.add_argument(
         "--json-envelope",
         action="store_true",
-        help="JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）",
+        help="JSON 输出加 {data_quality, rows} 信封（等价 --json-contract envelope；默认裸数组，向后兼容）",
     )
     parser.add_argument(
         "--deadline",
@@ -615,21 +738,36 @@ def _default_progress_callback(event, payload, *, file=None):
         _p(f"📸 快照已保存: {payload['path']}", flush=True)
 
 
-def _run_deep_analysis(rows: list, args) -> None:
+def _run_deep_analysis(rows: list, args) -> tuple[dict[str, int] | None, int]:
     """对筛选结果 Top N 逐一执行五层深度分析（调 scripts/stock.py）。
 
     JSON 模式的分析输出走 stderr（不污染 stdout 的 JSON）；每只失败不中断整体。
+
+    v1.35.0: 子进程会通过 ``FALLBACK_WIRE_ENV`` 上报自身的降级统计，这里解析后
+    汇总返回，由父进程统一打印——此前子进程的降级对父进程汇总完全不可见。
+
+    Returns:
+        (子进程降级统计合计, 实际跑完的子进程数)；没有可分析标的时返回 (None, 0)。
     """
     import subprocess
+
+    from common.exceptions.silent_fallback import (
+        FALLBACK_WIRE_ENV,
+        merge_fallback_stats,
+        parse_fallback_stats_wire,
+    )
 
     top_n = getattr(args, "analyze_top", 3)
     codes = [r.get("code", "") for r in rows[:top_n] if r.get("code")]
     if not codes:
-        return
+        return None, 0
     target = sys.stderr if args.json_output else sys.stdout
     print(f"\n🔍 一键深度分析 Top {len(codes)}（--analyze）", file=target, flush=True)
     repo_root = Path(__file__).resolve().parent.parent
     stock_script = repo_root / "scripts" / "stock.py"
+    child_env = {**os.environ, FALLBACK_WIRE_ENV: "1"}
+    child_stats: dict[str, int] | None = None
+    child_processes = 0
     for i, code in enumerate(codes, 1):
         print(f"\n=== [{i}/{len(codes)}] {code} 五层分析 ===", file=target, flush=True)
         try:
@@ -639,21 +777,37 @@ def _run_deep_analysis(rows: list, args) -> None:
                 capture_output=True,
                 text=True,
                 timeout=300,
+                env=child_env,
             )
+            child_processes += 1
             out = proc.stdout.strip()
             if out:
                 print(out, file=target, flush=True)
-            if proc.stderr and not args.json_output:
-                print(proc.stderr.strip(), file=target, flush=True)
+            parsed, cleaned_stderr = parse_fallback_stats_wire(proc.stderr or "")
+            if parsed:
+                child_stats = merge_fallback_stats(child_stats, parsed)
+            if cleaned_stderr.strip() and not args.json_output:
+                print(cleaned_stderr.strip(), file=target, flush=True)
         except subprocess.TimeoutExpired:
             print(f"⏱ {code} 分析超时（300s），跳过", file=target, flush=True)
         except Exception as e:  # noqa: BLE001
             log_silent_fallback("screener._run_deep_analysis", e)
             print(f"⚠️ {code} 分析失败: {e}", file=target, flush=True)
+    return child_stats, child_processes
 
 
-def _run_main(args):
-    """main() 核心逻辑（瘦身后：callback + 调用 run_screening + 输出分发）。"""
+def _run_main(args, parser=None):
+    """main() 核心逻辑（瘦身后：callback + 调用 run_screening + 输出分发）。
+
+    Args:
+        args: argparse 解析结果
+        parser: 可选，仅用于把参数组合错误渲染成 argparse 风格的 usage + exit 2；
+            内嵌/单测直接调用时可省略（此时 stderr + exit 2）。
+    """
+    # A1 方案 C：JSON 契约（append=裸数组默认 / envelope=信封）的唯一判定入口。
+    # 参数组合错误必须在触网/起 watchdog 之前收敛，避免"跑完才报参数错"。
+    json_contract = _resolve_json_contract(args, parser)
+    envelope = json_contract == "envelope"
     # 进度输出策略：--quiet 全静默；JSON 模式进度走 stderr（不污染 stdout 的 JSON）；
     # 正常模式走 stdout（保持原 CLI 输出等价）
     quiet = getattr(args, "quiet", False)
@@ -678,6 +832,7 @@ def _run_main(args):
     wd = start_watchdog(deadline_sec)
     rows_partial: list = []
     halted = True  # 默认 halted=True, 成功路径覆盖为 False
+    data_warnings: list = []  # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的
 
     try:
         with wd:
@@ -685,6 +840,7 @@ def _run_main(args):
         # 任务在 deadline 内完成 → 正常路径
         halted = bool(result.get("halted", False))
         rows_partial = result.get("rows") or []
+        data_warnings = list(result.get("data_warnings") or [])
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
@@ -700,29 +856,61 @@ def _run_main(args):
             file=sys.stderr,
             flush=True,
         )
+        # v1.34.0: 软超时路径同样结算降级汇总（硬超时走 watchdog 内的同款输出）
+        _print_silent_fallback_summary(True)
         if args.json_output:
             _emit_json_with_validation(
-                rows_partial, args.strategy, envelope=getattr(args, "json_envelope", False)
+                rows_partial,
+                args.strategy,
+                envelope=envelope,
+                data_warnings=data_warnings,
             )
         sys.exit(2)
         return  # unreachable but for type-checker
 
     if halted:
-        # 宏观 RED 且非 JSON 模式 → 暂停；JSON 模式仍输出空结果
+        # 宏观 RED 主动暂停：文本模式保持原行为（静默返回，进度里已提示"暂停选股"）；
+        # JSON 模式不能输出裸 `[]` + exit 0 —— 消费方（调度/LLM）无法区分
+        # "宏观风控未执行" 与 "跑完但没选到"，是 P1-21 契约的漏网分支
+        # （2026-12-02 第八轮：宏观 RED 时该子进程用例 rc0 + stdout=[] 暴露）。
         if not args.json_output:
             return
+        emit_error(
+            "宏观系统性风险（RED），本次选股未执行（可加 --no-macro 跳过宏观闸门或稍后重试）",
+            True,
+            code="halted_by_risk",
+            exit_code=2,
+        )
 
     rows = rows_partial
+    # 数据未就绪告警：JSON 模式走 stderr（不污染纯 JSON），文本模式同样先提示
+    _print_data_warnings(data_warnings)
+
+    # P1-21（2026-11-30 审查）：无数据/全部失败不得 rc0 假绿。
+    # 空结果此前在 -j 下输出裸 `[]` + exit 0，调度/LLM 无法区分
+    # "跑完了没选到" 与 "根本没跑成"（无限代码/取数全失败）。
+    # 宏观 RED 主动暂停（halted）属于合法业务结论，保留原行为。
+    if not rows and not halted:
+        emit_error(
+            "选股结果为空：股票池无效、全部标的取数失败或已被过滤（可用 --codes 指定有效代码）",
+            args.json_output,
+            code="no_data",
+        )
 
     if args.json_output:
         _emit_json_with_validation(
-            rows, args.strategy, envelope=getattr(args, "json_envelope", False)
+            rows,
+            args.strategy,
+            envelope=envelope,
+            data_warnings=data_warnings,
         )
     else:
         from common import data_quality as dq
 
         # P0-4a：数据完整性首行固定在任何标题与结论之前（与 --json-envelope 同口径）
-        print(dq.render_header(_json_payload_for_rows(rows, args.strategy)["data_quality"]))
+        print(
+            dq.render_header(_json_payload_for_rows(rows, args.strategy, data_warnings=data_warnings)["data_quality"])
+        )
         title = None
         if args.full_market:
             title = f"全市场筛选（{args.sector}）" if args.sector else "全市场筛选"
@@ -743,8 +931,17 @@ def _run_main(args):
             render_brief(rows, args.strategy, args.top, title=title)
 
     # v1.21.1: --analyze 一键深度分析——对 Top N 候选逐一执行五层分析
+    child_stats: dict[str, int] | None = None
+    child_processes = 0
     if getattr(args, "analyze", False) and rows:
-        _run_deep_analysis(rows, args)
+        child_stats, child_processes = _run_deep_analysis(rows, args)
+
+    # v1.35.0: 跑批降级汇总放在 --analyze 之后结算，合并子进程 wire 上报的统计
+    _print_silent_fallback_summary(
+        args.json_output,
+        child_stats=child_stats,
+        child_processes=child_processes,
+    )
 
 
 def main():
@@ -754,7 +951,7 @@ def main():
     cleanup_tmp_files()
     parser = _build_parser()
     args = parser.parse_args()
-    _run_main(args)
+    _run_main(args, parser)
 
 
 if __name__ == "__main__":

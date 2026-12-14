@@ -120,14 +120,8 @@ def test_code_appears_in_at_most_two_industry_sectors(pool):
         for code in codes:
             membership.setdefault(code, set()).add(sector)
 
-    offenders = {
-        code: sorted(secs)
-        for code, secs in membership.items()
-        if len(secs) > _MAX_INDUSTRY_SECTORS
-    }
-    assert not offenders, (
-        f"[{name}] 以下代码在 >{_MAX_INDUSTRY_SECTORS} 个行业板块重复挂名: {offenders}"
-    )
+    offenders = {code: sorted(secs) for code, secs in membership.items() if len(secs) > _MAX_INDUSTRY_SECTORS}
+    assert not offenders, f"[{name}] 以下代码在 >{_MAX_INDUSTRY_SECTORS} 个行业板块重复挂名: {offenders}"
 
 
 def test_meta_counts_match_actual(pool):
@@ -143,12 +137,12 @@ def test_meta_counts_match_actual(pool):
     meta = data.get("_meta")
     assert isinstance(meta, dict), f"[{name}] 缺少 _meta"
 
-    assert meta.get("total_sectors") == expected_sectors, (
-        f"[{name}] _meta.total_sectors={meta.get('total_sectors')}，实际 {expected_sectors}"
-    )
-    assert meta.get("total_stocks") == expected_stocks, (
-        f"[{name}] _meta.total_stocks={meta.get('total_stocks')}，实际 {expected_stocks}"
-    )
+    assert (
+        meta.get("total_sectors") == expected_sectors
+    ), f"[{name}] _meta.total_sectors={meta.get('total_sectors')}，实际 {expected_sectors}"
+    assert (
+        meta.get("total_stocks") == expected_stocks
+    ), f"[{name}] _meta.total_stocks={meta.get('total_stocks')}，实际 {expected_stocks}"
 
 
 def test_all_codes_are_well_formed(pool):

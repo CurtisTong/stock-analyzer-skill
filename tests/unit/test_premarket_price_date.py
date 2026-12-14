@@ -6,6 +6,7 @@
 monitor_holdings.py 位于仓库外共享目录 stock-team/monitor/，用 importlib 按路径加载。
 同一逻辑的两处副本（共享脚本 + 本仓库）改动须同步（errata #18）。
 """
+
 from __future__ import annotations
 
 import importlib.util

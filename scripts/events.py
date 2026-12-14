@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """个股事件日历查询。
 
-查询指定股票的近期事件（财报披露、解禁、分红、增减持、违规、业绩预告），用于 stock 分析时附加事件提醒。
+查询指定股票的近期事件（财报披露、解禁、分红、增减持、违规），用于 stock 分析时附加事件提醒。
 
 用法：
   python3 scripts/events.py sh600519              # 查询近 30 日事件
@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from data.event import EVENT_REASONS, EVENT_TYPES, get_events
-from common.cli_base import create_parser
+from data.event import get_events
+from common.cli_base import create_parser, emit_error, handle_errors
 from common import normalize_quote_code
 
 
@@ -83,19 +83,47 @@ def format_events_text(events: dict) -> str:
                 lines.append(f"    {content[:80]}")
         lines.append("")
 
+    has_events = any(
+        events.get(k)
+        for k in [
+            "earnings",
+            "lockup",
+            "dividend",
+            "shareholder",
+            "violation",
+            "forecast",
+        ]
+    )
+    fetch_status = (events.get("data_quality") or {}).get("status", "ok")
+    if not has_events:
+        # P1-15（2026-11-30 审查）：取数失败/标的无效不得渲染成"无重大事件"。
+        if fetch_status == "failed":
+            lines.append("❌ 事件取数失败，无法判断是否有重大事件")
+        elif fetch_status == "degraded":
+            lines.append("⚠️ 部分事件数据域取数失败，无法判断是否有重大事件")
+        else:
+            lines.append(f"近 {events['query_days']} 日无重大事件")
+
     lines.append(f"\n🎯 {events['summary']}")
     return "\n".join(lines)
+
+
+# 上次取数是否降级（P0-4b：空结果 ≠ 降级，解析/网络失败才算）
+_LAST_DEGRADED: dict = {"reason": None}
 
 
 def _data_quality_payload(events: dict) -> dict:
     from common import data_quality as dq
 
-    statuses = events.get("event_status", {})
-    failed = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") not in ("ok", "empty", "partial")]
-    degraded = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") == "partial"]
+    quality = events.get("data_quality") or {}
+    status = quality.get("status", "ok")
+    reason = _LAST_DEGRADED.get("reason")
+    failed = ("event",) if (reason or status == "failed") else ()
+    degraded = ("event",) if status == "degraded" else ()
     return dq.envelope(
         {"events": events},
-        required=tuple(EVENT_TYPES),
+        required=("event",),
+        field_map={"event": ()},
         failed=failed,
         degraded=degraded,
     )
@@ -108,12 +136,27 @@ def main():
     parser.add_argument(
         "--json-envelope",
         action="store_true",
-        help="将事件对象放入 events 字段，与 data_quality 并列",
+        help="JSON 输出加 {data_quality} 信封（默认裸对象，向后兼容）",
     )
     args = parser.parse_args()
     args.code = normalize_quote_code(args.code)
 
-    events = get_events(args.code, args.days)
+    _LAST_DEGRADED["reason"] = None
+    events = get_events(args.code, args.days, probe_invalid_code=True)
+
+    fetch_quality = events.get("data_quality") or {}
+    fetch_status = fetch_quality.get("status", "ok")
+    # P1-15：全失败/标的无效 → 失败契约（JSON + 非 0），不得输出"无重大事件"假绿。
+    if fetch_status == "failed":
+        failed_domains = fetch_quality.get("failed_domains") or []
+        detail = ", ".join(str(d) for d in failed_domains) or "全部数据域失败"
+        emit_error(
+            f"事件取数失败：{args.code} 无有效事件数据（{detail}）",
+            args.json_output,
+            code="no_data",
+        )
+    if fetch_status == "degraded":
+        _LAST_DEGRADED["reason"] = "events.partial"
 
     from common import data_quality as dq
 
@@ -122,15 +165,9 @@ def main():
         if args.json_envelope:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            print(json.dumps({**events, "data_quality": payload["data_quality"]}, ensure_ascii=False, indent=2))
+            print(json.dumps(events, ensure_ascii=False, indent=2))
     else:
-        header = dq.render_header(payload["data_quality"])
-        reasons = dict.fromkeys(
-            EVENT_REASONS.get(info["reason"], "未获取")
-            for info in events.get("event_status", {}).values()
-            if "reason" in info
-        )
-        print(f"{header} · {'、'.join(reasons)}" if reasons else header)
+        print(dq.render_header(payload["data_quality"]))
         print(format_events_text(events))
 
 

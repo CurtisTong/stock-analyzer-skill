@@ -63,9 +63,13 @@ class DataNotReadyError(DataError):
         actual_date: str | None,
         source: str = "",
         attempts: int | None = None,
+        reason: str = "",
     ):
+        message = f"数据未就绪: {code} 末根 {actual_date or '无'}，期望 {require_date}"
+        if reason:
+            message += f"（{reason}）"
         super().__init__(
-            f"数据未就绪: {code} 末根 {actual_date or '无'}，期望 {require_date}",
+            message,
             {
                 "code": code,
                 "scale": scale,
@@ -73,6 +77,7 @@ class DataNotReadyError(DataError):
                 "actual_date": actual_date,
                 "source": source,
                 "attempts": attempts,
+                "reason": reason,
             },
         )
 
@@ -142,6 +147,28 @@ class DataUnavailableError(DataError):
         super().__init__(
             f"数据源 [{source}] 不可用，已连续失败 {failures} 次",
             {"source": source, "failures": failures},
+        )
+
+
+class KlineAdjustMismatchError(DataError):
+    """K 线复权口径与请求不一致（2026-11-30 review §5 P0-4）。
+
+    典型场景：请求 ``adjust="qfq"``，但前复权源全部不可用，降级链兜底到
+    sina 不复权源。修复前 ``data.get_kline`` 只在 debug 日志里提示后照常返回，
+    调用方拿到的是"号称前复权、实际不复权"的数据。
+
+    ``get_kline(..., strict_adjust=True)`` 时抛出本异常，让调用方显式接管；
+    默认（strict_adjust=False）仍返回数据，但会 WARNING 并在结果中透出实际口径。
+    """
+
+    def __init__(self, code: str, requested: str, actual: str, source: str = ""):
+        self.code = code
+        self.requested = requested
+        self.actual = actual
+        self.source = source
+        super().__init__(
+            f"K 线复权口径不匹配: {code} 请求={requested or '任意'} 实际={actual or '未知'}（源={source or '未知'}）",
+            {"code": code, "requested": requested, "actual": actual, "source": source},
         )
 
 
@@ -369,7 +396,22 @@ __all__ = [
     "USER_FRIENDLY_MESSAGES",
     # v1.16.0 Batch 3 新增
     "log_silent_fallback",
+    # v1.34.0 跑批统计 / v1.35.0 跨进程汇总
+    "FALLBACK_WIRE_ENV",
+    "emit_fallback_stats_wire",
+    "format_silent_fallback_summary",
+    "merge_fallback_stats",
+    "parse_fallback_stats_wire",
+    "silent_fallback_stats",
 ]
 
-# Re-export 静默降级工具（v1.16.0 Batch 3 治理）
-from common.exceptions.silent_fallback import log_silent_fallback
+# Re-export 静默降级工具（v1.16.0 Batch 3 治理；v1.34.0 增补跑批统计）
+from common.exceptions.silent_fallback import (  # noqa: E402
+    FALLBACK_WIRE_ENV,
+    emit_fallback_stats_wire,
+    format_silent_fallback_summary,
+    log_silent_fallback,
+    merge_fallback_stats,
+    parse_fallback_stats_wire,
+    silent_fallback_stats,
+)

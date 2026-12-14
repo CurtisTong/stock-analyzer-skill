@@ -88,7 +88,7 @@ def _render_boll_section(boll):
 
 
 def _render_rsi_section(rsi_data):
-    """渲染 RSI 段落。"""
+    """渲染 RSI 段落（P1：补背离/趋势回调/多周期上下文/数据质量）。"""
     lines = []
     lines.append("\n## RSI")
     zone = rsi_data.get("zone_desc", "")
@@ -98,6 +98,31 @@ def _render_rsi_section(rsi_data):
         v = rsi_data.get(f"rsi{p}")
         multi.append(f"{p}: {v if v is not None else '-'}")
     lines.append(f"  RSI-14: {rsi_val} ({zone})   |   {', '.join(multi)}")
+    if rsi_data.get("divergence"):
+        meta = rsi_data.get("divergence_meta") or {}
+        lines.append(f"  背离: **{rsi_data['divergence']}**（确认延迟 {meta.get('lag', '-')} 根，非重绘）")
+    if rsi_data.get("trend_pullback"):
+        lines.append("  趋势回调: 是（RSI 弱势区 + MA5>MA20，需 T+1 入场确认）")
+    distortion = rsi_data.get("distortion") or {}
+    if distortion.get("persistent"):
+        up_streak = int(distortion.get("limit_up_streak", 0))
+        down_streak = int(distortion.get("limit_down_streak", 0))
+        kind = "涨停" if up_streak >= down_streak else "跌停"
+        lines.append(f"  ⚠️ 连续{kind} {max(up_streak, down_streak)} 根：情绪/流动性失真，勿据此判超买超卖")
+    multi_desc = {
+        "multi_oversold": "多周期超卖（仅 1–5 日短线参考）",
+        "multi_overbought": "多周期超买（仅提示不追高，不作卖出）",
+    }.get(rsi_data.get("multi_period", ""))
+    if multi_desc:
+        lines.append(f"  多周期: {multi_desc}")
+    quality = rsi_data.get("quality") or {}
+    degraded = quality.get("degraded") or []
+    if quality.get("suspended"):
+        lines.append(f"  ⚠️ 停牌/缺失交易日: {quality.get('gap_days', 0)} 个（复牌跳空会影响 RSI，按可用 K 线计算）")
+    if degraded:
+        lines.append(f"  ⚠️ 数据质量: {', '.join(degraded)}（结论可信度下降）")
+    elif quality.get("warmup") == "insufficient":
+        lines.append("  ⚠️ RSI 预热不足（<120 根），与第三方平台可能不一致")
     return lines
 
 
@@ -372,12 +397,18 @@ def _render_risk_section(features, meta):
 
 
 def _render_data_stamp(meta):
-    """数据时间戳 + stale 警告（SKILL guardrail：stale >3 交易日必须警告）。"""
+    """数据时间戳 + stale/复权口径警告（SKILL guardrail：stale >3 交易日必须警告）。"""
     data_date = meta.get("data_date", "-")
     stale_days = meta.get("data_stale_days", 0)
     line = f"数据时间: {data_date}"
     if stale_days and stale_days > 3:
         line += f"  ⚠️ 数据已 stale（{stale_days} 个交易日未更新，请核对数据源）"
+    # 2026-11-30 review §6.4 P1-17：K 线口径降级必须在文本层可见（不能只写进 JSON）。
+    adjust = str(meta.get("kline_adjust") or "")
+    if adjust in ("none", "raw"):
+        line += "  ⚠️ K线为不复权数据（前复权源不可用），MA/MACD/缠论/回测口径可能失真"
+    elif adjust in ("", "unknown"):
+        line += "  ⚠️ K线复权口径未知（MA/MACD 等指标口径无法自证）"
     return line
 
 

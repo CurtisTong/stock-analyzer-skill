@@ -6,6 +6,7 @@
 - with_metadata()：benchmark/codes/window/n 四字段齐全，缺字段写 None
 块自助暂未落（Chief 2026-11-22 指定范围），本文件不测。
 """
+
 from __future__ import annotations
 
 import pytest

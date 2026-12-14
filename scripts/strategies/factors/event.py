@@ -29,11 +29,15 @@ def event_score(code: str) -> float | None:
         0-100 事件因子得分（50=中性）。事件覆盖不足时返回 None，避免缺失参与截面排名。
     """
     try:
-        from data.event import EVENT_TYPES, get_events
+        from data.event import get_events
 
         events = get_events(code, days=60)
+        # 合并后事件入口以 data_quality 表达覆盖度；兼容旧的 event_status。
+        quality = events.get("data_quality") or {}
+        if quality.get("status") not in (None, "ok"):
+            return None
         statuses = events.get("event_status") or {}
-        if any(statuses.get(kind, {}).get("status") not in ("ok", "empty") for kind in EVENT_TYPES):
+        if statuses and any(item.get("status") not in ("ok", "empty") for item in statuses.values()):
             return None
     except Exception as e:
         log_silent_fallback("event.event_score", e)

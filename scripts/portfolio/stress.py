@@ -31,6 +31,7 @@ from datetime import date
 from typing import Any
 
 from common import normalize_quote_code
+from common.exceptions.silent_fallback import log_silent_fallback
 from data import get_kline
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,8 @@ def _normalize_code(code: Any) -> str:
         return ""
     try:
         return normalize_quote_code(text)
-    except Exception:  # noqa: BLE001 — 非标准代码保持原样，交由行情层判断
+    except Exception as exc:  # noqa: BLE001 — 非标准代码保持原样，交由行情层判断
+        log_silent_fallback("portfolio.stress.normalize_code", exc)
         return text.lower()
 
 
@@ -152,7 +154,7 @@ def _fetch_returns(code: str, days: int) -> tuple[dict[str, float], str | None, 
             # 兼容不接受 adjust 参数的测试/旧封装
             bars = get_kline(code, scale=240, datalen=days)
     except Exception as exc:  # noqa: BLE001 — 数据缺失要披露，不能中断整份报告
-        logger.debug("压力测试获取 %s 日线失败: %s", code, exc)
+        log_silent_fallback("portfolio.stress.fetch_returns", exc)
         return {}, None, f"{type(exc).__name__}: {exc}"
 
     points, last_day = _day_close(bars)
@@ -207,7 +209,7 @@ def _resolve_sector(code: str, name: str, position: Any, sector_of: Callable[...
         try:
             value = _call_sector_of(sector_of, code, position)
         except Exception as exc:  # noqa: BLE001 — 回调异常回退标签，并披露
-            logger.debug("sector_of 回调异常 %s: %s", code, exc)
+            log_silent_fallback("portfolio.stress.sector_of", exc)
             notes.append(f"{name}（{code}）：sector_of 回调异常（{type(exc).__name__}），已回退持仓标签。")
             value = None
         if value:

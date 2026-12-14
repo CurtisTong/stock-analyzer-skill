@@ -15,6 +15,7 @@ tests/
 │   ├── assertions.py              # 领域断言（assert_valid_quote / assert_kline_shape）
 │   ├── http_fixtures.py           # respx 路由 + 真实字节样本
 │   ├── cli_runner.py              # CLI 进程封装
+│   ├── cli_retry.py               # 网络型 CLI 契约用例的环境容错（受限重试 + 审计记录）
 │   ├── market_data.py             # K 线/行情合成（替代 conftest 内 _generate_*）
 │   └── domain_types.py            # 测试侧 dataclass
 ├── unit/                          # 纯函数无 IO 测试
@@ -142,6 +143,78 @@ def test_stock_cli_runs(cli_runner):
 ```
 
 `cli_runner` 内部用 `subprocess.run`，捕获 stdout/stderr/exit_code/execution_time。
+
+## 网络型 CLI 契约用例的环境容错策略
+
+有些 CLI 契约用例必须用**真实子进程**驱动真实脚本，而脚本的输入侧依赖外部
+数据源状态（限流 429 / 连接重置 / 超时 / 宏观 RED / 数据空窗）。这些状态会让
+CLI 走 `common/cli_base.py::handle_errors()` 兜底分支（stdout 为空 / 非 JSON），
+表现为"全量测试单点失败、单跑通过"，让全量门禁被外部数据状态绑架。
+2026-12-02 第九轮起统一策略如下（实现：`tests/helpers/cli_retry.py`）。
+
+### 分层：哪些允许重试，哪些绝不
+
+| 类别 | 判定 | 处理 |
+|---|---|---|
+| 结构性契约 | 断言的是输出形状/字段/`error_code` 集合/退出码，且判据不依赖"外部今天有没有数据" | **一次性调用**，不重试 |
+| 数据源依赖 | 输入侧需要真实取数（K 线/基准/可转债/大宗交易/回测池），环境抖动会让"应成功的跑成失败"或"应失败的分支崩成空 stdout" | 允许**有限**重试（默认 2 次、间隔 1s） |
+| 合法替代输出 | 契约内已定义的替代结论（如 screener 宏观 RED → `halted_by_risk` JSON + exit 2） | 严格断言替代输出，**不重试**（不需要） |
+
+当前接入（仅这两个文件里的数据源依赖用例；其余结构契约保持一次性）：
+
+- `tests/unit/test_cli_contract_aggregators.py`
+  - 重试：`backtest-all/walk-forward/optimize-no-result`、`factor_ic-no-result`、
+    `multi_stock_backtest-no-result`、三个 `*-valid-code` 成功路径。
+  - 不重试：`screener-empty-result`（宏观 RED 走 `halted_by_risk` 合法替代）、
+    `announcements/events/chip/chip_dist/industry_beta-invalid-code`（结构契约）、
+    全部离线 monkeypatch 用例。
+- `tests/unit/test_fix_cli_contract_p2026.py`
+  - 重试：`quote/kline/finance` 失败分支（取数链可能异常冒泡）、
+    `block_trade/cb` 无数据分支、`backtest` 双模式失败契约、
+    `backtest` 成功路径 stdout 纯 JSON。
+  - 不重试：`TestGlobalJsonFlag`（argparse 层 `-j` 开关，与数据无关）。
+
+### predicate 规则（保守，见 `is_environmental_failure`）
+
+**只有同时满足**才重试：
+
+1. 本次不是成功（`returncode != 0` **或** stdout 为空）；且
+2. stderr 命中环境关键词（`429` / `rate limit` / `限流` / `timeout` / `超时` /
+   `Connection` / `Remote end closed` / `断开连接` / `no_data` / `no data` /
+   `空数据` 等，见 `ENVIRONMENT_KEYWORDS`）；且
+3. stdout **不是**带 `error_code` 的合法 JSON。
+
+第 3 条是关键：`{"error": ..., "error_code": "no_data"}` 是 CLI 自己给出的
+**确定性业务失败**，属于契约输出，重试它只会掩盖真实契约缺陷。
+
+以下一律**不重试**（重试即掩盖缺陷）：
+
+- stdout 是合法 JSON 但结构错（缺 `error` / `error_code` 不在允许集合）；
+- 非 0 退出但 stderr 无任何环境关键词（如 `AssertionError`、traceback）；
+- 非 JSON stdout 且无环境关键词（JSON 纯度契约失败）；
+- 退出码为 0 但契约要求非 0（且 stdout 非空）的结构性违约，与环境无关；
+- `subprocess.TimeoutExpired`：超时可能也是环境波动，但重试会成倍放大 CI 时长，
+  保持一次性失败并交由 `timeout=` / pytest-timeout 暴露。
+
+### 重试不改变断言语义
+
+`run_cli_with_retry()` 用尽 attempts 后返回**最后一次**结果，调用方按原断言
+正常 fail；失败消息通过 `cp.retry_note` 带上 `已重试 N 次（环境性；命中: ...）`，
+`cp.attempts` 记录每次的 exit code/stdout 长度/是否环境性/命中关键词，
+`cp.json()` 在解析失败时也自动附带该记录——便于把"环境背锅"与"真契约缺陷"
+区分开。不要用 `pytest.skip` 替代重试，也不要用重试替代断言放宽。
+
+### CI 与本地差异
+
+- 本地：数据源通常可用，重试几乎不触发（`retry_note == "未重试"`）。
+- CI / 连续跑批：出网受限或 IP 被限流时，数据源依赖用例可能连续两次都失败。
+  helper 只做 2 次短重试（1s），**不保证**穿越分钟级限流（如东财 5 分钟退避）；
+  此时成功路径用例仍走既有退化路径（断言失败分支是纯 JSON 后 skip），
+  失败分支用例则正常 fail 并输出重试记录——这是有意的：不把环境长期不可用
+  伪装成契约通过。
+- 若某用例在本地也反复触发重试，按以下顺序排查：① 是否真的依赖外部数据
+  （能否改为离线 monkeypatch/输出层断言）；② 环境关键词是否被拼写变化漏检；
+  ③ 是否其实是 CLI 失败分支不健壮（该修产品代码，不是加 attempts）。
 
 ## 断言
 

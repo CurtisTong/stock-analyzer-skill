@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import json
 import argparse
 from common import normalize_quote_code, err, DataError
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_kline
 
 
@@ -145,23 +145,19 @@ def main():
     records = fetch(symbol, args.scale, args.datalen, use_cache=not args.no_cache)
     from common import data_quality as dq
 
-    if args.json_output and not args.json_envelope:
-        print(json.dumps(records, ensure_ascii=False, indent=2))
-        return
+    # P0-5：K 线为空时不再输出 [] 并 exit 0（历史上"代码写错/退市"与
+    # "当日无数据"在退出码上无法区分）。JSON 模式给 {error,...}，退出码 1。
+    if not records:
+        emit_error(f"未获取到 {symbol} 的 K 线数据", args.json_output, code="no_data")
 
-    bad = sum(not dq.usable_price(row.get("close")) for row in records)
-    payload = dq.envelope(
-        {"rows": records},
-        code=symbol,
-        required=("kline",),
-        failed=("kline",) if bad == len(records) else (),
-        degraded=("kline",) if bad else (),
-        row_stats={"kline": (bad, len(records))},
-    )
     if args.json_output:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if args.json_envelope:
+            print(json.dumps(dq.envelope_rows(records, price_key="close"), ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(records, ensure_ascii=False, indent=2))
     else:
-        print(dq.render_header(payload["data_quality"]))
+        # P0-4b：数据完整性首行固定在任何标题与结论之前
+        print(dq.render_header(dq.envelope_rows(records, price_key="close")["data_quality"]))
         print(render_table(records))
 
 

@@ -3,6 +3,15 @@
 from dataclasses import dataclass, asdict, field
 from typing import List, Optional
 
+# P2-1 残余（docs/code-review-2026-11-30.md §15.5-1，2026-12-01 第四轮）：
+# Quote 中"估值/换手"类字段。数据源不提供时属性仍保留 float 0.0 占位（最小侵入，
+# 兼容全仓既有的 `> 0` 比较），缺失语义由 ``Quote.missing_fields`` 显式承载：
+#   - 属性缺失（或最小源 0 占位）时字段名进入 ``missing_fields``；
+#   - ``to_dict()`` 对缺失字段输出 ``None``（与 ``KlineBar.amount_missing`` 同口径），
+#     报告/LLM/因子消费方不会再看到伪 0；
+#   - 直接读属性（``quote.pe``）的路径可用 ``quote.is_missing("pe")`` 判缺失。
+QUOTE_VALUATION_FIELDS: tuple[str, ...] = ("pe", "pb", "total_cap", "circulating_cap", "turnover")
+
 
 @dataclass
 class Quote:
@@ -38,12 +47,30 @@ class Quote:
     # 让 data_quality 判降级、下游不再把 0 当真实估值。
     is_minimal: bool = False
     is_realtime: bool = True  # 默认实时；THS 等 K 线端点源置 False
+    # P2-1 残余（§15.5-1，第四轮）：缺失字段名（见模块级 QUOTE_VALUATION_FIELDS）。
+    # 修复前：新浪最小源的 PE/PB/市值/换手率在信封层被置 None，但 Quote 对象内仍是
+    # 0.0，内部直接读 quote.pe / quote.total_cap 的路径继续把 0 当未知/最优。
+    # 这里按"最小侵入"保留 float 字段（改 Optional 会波及全仓 `> 0` 比较与
+    # 序列化契约），用本字段承载缺失语义；缺省空元组 = 无缺失，旧构造方不受影响。
+    # 消费方：`quote.is_missing("pe")` 或 `quote.to_dict()`（缺失字段→None）。
+    missing_fields: tuple[str, ...] = ()
 
     def has_basic_data(self) -> bool:
         return self.price > 0
 
+    def is_missing(self, field_name: str) -> bool:
+        """字段是否为"缺失/未知"（区别于真实值 0）。"""
+        return field_name in self.missing_fields
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        # 缺失语义透出到 dict/JSON：字段置 None + missing_fields 列表，
+        # 避免"0 占位"被报告、因子或 LLM 当成真实估值/流动性。
+        data["missing_fields"] = list(self.missing_fields)
+        for name in self.missing_fields:
+            if name in data:
+                data[name] = None
+        return data
 
 
 @dataclass
@@ -66,9 +93,27 @@ class KlineBar:
     #   ""     = 未知/未标注（其它源，默认空串保持向后兼容）
     # 下游计算 MA/MACD/回测收益前应检查该字段，避免跨口径混用。
     adjust: str = ""
+    # P2-1 (2026-11-30 review §14.5-1)：成交额缺失的**显式标记**。
+    # 新浪/akshare 等源不返回成交额，修复前统一落 0，被下游当成"真实成交额 0"：
+    # `_calc_amihud` 得 0（= 流动性最好，不触发动量因子的流动性惩罚）、regime
+    # 20 日均额 = 0（伪装成极端缩量）、hot_rank 多日榜 recent_amount 全 0 排序失效。
+    #
+    # 取舍（为什么不用 Optional[float]）：全仓仍有多处 `bar.amount > 0` 的既有
+    # 比较（如 `strategies/regime/classifier.py` 的回测路径、`technical/pipeline`
+    # 的金额过滤），改 Optional 会在 None 上抛 TypeError 并波及本轮不可改文件；
+    # 按"最小侵入"保留 float 0.0 作为占位，缺失语义由本字段承载：
+    #   True  = 该 bar 的 amount 不可用（0.0 只是占位，禁止当真实成交额消费）
+    #   False = amount 可用（0.0 也可能是真实值，如停牌日成交额）
+    # 序列化（to_dict）在缺失时把 amount 置 None，JSON 消费方不会看到伪 0。
+    amount_missing: bool = False
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.amount_missing:
+            # 缺失语义透出到 JSON：amount=null + amount_missing=true，
+            # 避免"amount=0.0"被报告/LLM 当成真实成交额。
+            data["amount"] = None
+        return data
 
     def get(self, key: str, default=None):
         """#9: dict 兼容方法，支持 b.get('close') 语法访问 dataclass 字段。

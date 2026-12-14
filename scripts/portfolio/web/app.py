@@ -19,17 +19,18 @@ import hmac
 import html
 import json
 import logging
+import re
 import sys
 import threading
 import time
 import webbrowser
 from datetime import datetime
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Optional, cast
 from urllib.parse import parse_qs, urlparse
 
-from ..manager import PortfolioManager
 from .dispatch import dispatch
 from .templates import INDEX_HTML_TEMPLATE
 from .utils import (
@@ -41,6 +42,7 @@ from .utils import (
     _get_pm,
     _log_lock,
     _notify_async,
+    _notify_enabled,
     _ok,
     _reset_pm_for_tests,
     _server_start,
@@ -95,21 +97,44 @@ _rate_limit_lock = threading.Lock()
 _rate_limit_history: dict[str, list[float]] = {}  # 鉴权主体 -> list[timestamp]
 
 
-class ThreadingHTTPServer(_ThreadingHTTPServer):
-    portfolio: PortfolioManager
+# 2026-11-30 review B-1/B-2：安全响应头与 token 脱敏。
+# token 等价于持仓读写权限（见 _authorize），不得进入 stderr 请求日志 / stdout URL。
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    ),
+}
+
+_TOKEN_RE = re.compile(r"(token=)([^&\s\"']+)")
+
+
+def _mask_token(text: str) -> str:
+    """把文本中的 token 查询参数脱敏为前缀形式（保留可排查性，不泄露完整值）。"""
+    if not text:
+        return text
+
+    def _repl(m: "re.Match[str]") -> str:
+        value = m.group(2)
+        return f"{m.group(1)}{value[:4]}…" if len(value) > 4 else f"{m.group(1)}***"
+
+    return _TOKEN_RE.sub(_repl, text)
 
 
 class Handler(BaseHTTPRequestHandler):
     """HTTP 请求处理器。"""
 
-    server: ThreadingHTTPServer
     server_version = f"PortfolioWeb/{VERSION}"
     sys_version = ""
 
     def log_message(self, format, *args):
-        """抑制默认 stderr 日志。"""
+        """抑制默认 stderr 日志（token 必须脱敏）。"""
         with _log_lock:
-            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} {format % args}\n")
+            message = _mask_token(format % args)
+            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} {message}\n")
             sys.stderr.flush()
 
     def _write(
@@ -124,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        for header, value in _SECURITY_HEADERS.items():
+            self.send_header(header, value)
         try:
             self.end_headers()
             if self.command != "HEAD":
@@ -329,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
             from .utils import _lock
 
             with _lock:
-                pm = self.server.portfolio
+                pm = _get_pm()
                 if body.get("action") == "reduce_position" and body.get("code"):
                     p = pm.get_position(body["code"])
                     if p:
@@ -345,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         status = HTTPStatus.OK if result.get("ok") else self._status_from_error(result)
         self._write_json(status, result)
 
-        if result.get("ok") and body.get("action") and not pm.is_virtual:
+        if result.get("ok") and body.get("action"):
             title, body_text = _format_notify(body["action"], result, body)
             # 稳定去重 key：剔除动态数量/价格，保留 action+code
             throttle_key = f"portfolio_web:{body['action']}:{body.get('code', '')}"
@@ -364,19 +391,16 @@ class Handler(BaseHTTPRequestHandler):
         from .utils import _lock
 
         with _lock:
-            pm = self.server.portfolio
+            pm = _get_pm()
             is_example = pm.is_example
-        from .utils import _notify_enabled
-
-        nm = _get_notifier() if not pm.is_virtual else None
+        nm = _get_notifier()
         payload = {
             "ok": True,
             "version": VERSION,
             "uptime_sec": round(time.time() - _server_start, 1),
             "example": is_example,
-            "virtual": pm.is_virtual,
             "notify": {
-                "enabled": _notify_enabled and not pm.is_virtual,
+                "enabled": _notify_enabled,
                 "channels": nm.get_active_channels() if nm else [],
             },
         }
@@ -384,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_index(self):
         """首页。"""
-        pairs = _collect_code_name_map(self.server.portfolio)
+        pairs = _collect_code_name_map()
         datalist = "\n".join(
             (
                 f'<option value="{html.escape(c)}">{html.escape(c)} — {html.escape(n)}</option>'
@@ -399,10 +423,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_list(self):
         """列表接口（附带实时行情）。"""
-        from .utils import _lock
+        from .utils import _lock, _virtual_mode
 
         with _lock:
-            pm = self.server.portfolio
+            pm = _get_pm()
             data = pm.to_dict()
             summary = pm.summary()
 
@@ -478,7 +502,7 @@ class Handler(BaseHTTPRequestHandler):
                 "positions": enriched_positions,
                 "watchlist": enriched_watchlist,
                 "summary": summary,
-                "virtual": pm.is_virtual,
+                "virtual": _virtual_mode,
             },
         }
         self._write_json(HTTPStatus.OK, payload)
@@ -493,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             with _lock:
-                pm = self.server.portfolio
+                pm = _get_pm()
                 pos = pm.get_position(code)
                 watch = pm.get_watch(code)
         except ValidationError:
@@ -508,13 +532,15 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_trades(self):
         """交易日志接口。"""
         try:
-            tl = self.server.portfolio.trade_log()
-            history = tl.query(limit=50)
+            import portfolio.web.utils as utils
+
+            tl = utils._get_pm().trade_log()
+            history = tl.query()
             stats = tl.stats()
             payload = {
                 "ok": True,
                 "data": {
-                    "history": history,
+                    "history": history[-50:],  # 最近 50 条
                     "stats": stats,
                 },
             }
@@ -545,11 +571,7 @@ def make_server(host: str, port: int, data_file: Optional[str] = None, virtual: 
     _reset_pm_for_tests()
     _rebuild_allowed_origins(host, port)
     ThreadingHTTPServer.allow_reuse_address = True
-    # 每个服务固定账户，后续启动其他端口不会切换已有请求的读写目标。
-    pm = _get_pm()
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.portfolio = pm
-    return server
+    return ThreadingHTTPServer((host, port), Handler)
 
 
 def main():
@@ -604,7 +626,7 @@ def main():
 
     bound_host, bound_port = cast("tuple[str, int]", server.server_address)
     token = _ensure_token()
-    mode_label = "虚拟持仓（模拟盘）" if server.portfolio.is_virtual else "实盘持仓"
+    mode_label = "虚拟持仓（模拟盘）" if args.virtual else "实盘持仓"
     is_public = args.host == "0.0.0.0"
     # 公网绑定时不在 stdout 打印完整 token（HTTP 明文可被同网段嗅探），
     # 仅提示访问方式与 token 文件位置；本机绑定可带 token 便于直接打开。
@@ -618,8 +640,9 @@ def main():
             flush=True,
         )
     else:
+        # 2026-11-30 review B-1：stdout 只打印脱敏 URL（完整 token 见 token 文件/浏览器已自动打开）
         print(
-            f"Portfolio Web 启动: http://{bound_host}:{bound_port}/?token={token}",
+            f"Portfolio Web 启动: http://{bound_host}:{bound_port}/?token={token[:8]}…",
             flush=True,
         )
     print(f"  模式: {mode_label}", flush=True)
@@ -628,20 +651,24 @@ def main():
         f"  Token: {token[:8]}…（完整 token 见 ~/.config/stock-analyzer/portfolio_web.token）",
         flush=True,
     )
-    print(f"  数据文件: {server.portfolio.data_path}", flush=True)
+    print(
+        f"  数据文件: {args.data_file or Path(__file__).parent.parent.parent / 'data' / 'portfolio.json'}",
+        flush=True,
+    )
 
     if not args.no_open:
         url = f"http://{bound_host}:{bound_port}/?token={token}"
+        masked_url = f"http://{bound_host}:{bound_port}/?token={token[:8]}…"
         try:
             webbrowser.open(url)
-            print(f"  浏览器已打开: {url}", flush=True)
+            print(f"  浏览器已打开: {masked_url}（URL 已脱敏）", flush=True)
         except Exception:
-            print(f"  浏览器打开失败，请手动访问: {url}", flush=True)
+            print(f"  浏览器打开失败，请手动访问: {masked_url}", flush=True)
 
     import portfolio.web.utils as _utils
 
-    _utils._notify_enabled = args.notify and not server.portfolio.is_virtual
-    if _utils._notify_enabled:
+    if args.notify:
+        _utils._notify_enabled = True
         nm = _get_notifier()
         if nm:
             channels = nm.get_active_channels()

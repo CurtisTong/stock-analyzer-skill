@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from multi_stock_backtest import _universe_fingerprint  # noqa: E402
 from strategies import oos_validation
 from strategies.oos_validation import (
+    OOS_FILE,
     OOS_MIN_STOCKS,
     OOS_MIN_WIN_RATE,
     build_oos_note,
@@ -53,13 +55,13 @@ def _isolate_oos_file(tmp_path: Path):
 class TestEvaluateOosThreshold:
     """evaluate_oos 阈值边界：n_stocks ≥ 30 + win_rate ≥ 50 + total_ret > 0"""
 
-    def test_above_all_thresholds_yields_threshold_met(self):
-        """三个阈值都达标 → threshold_met"""
-        assert evaluate_oos(60.0, 50, 5.0) == "threshold_met"
+    def test_above_all_thresholds_yields_oos_verified(self):
+        """三个阈值都达标 → oos_verified"""
+        assert evaluate_oos(60.0, 50, 5.0) == "oos_verified"
 
-    def test_win_rate_exactly_at_threshold_yields_threshold_met(self):
-        """win_rate 恰好等于 50.0 → threshold_met（边界包含）"""
-        assert evaluate_oos(OOS_MIN_WIN_RATE, OOS_MIN_STOCKS, 0.1) == "threshold_met"
+    def test_win_rate_exactly_at_threshold_yields_oos_verified(self):
+        """win_rate 恰好等于 50.0 → oos_verified（边界包含）"""
+        assert evaluate_oos(OOS_MIN_WIN_RATE, OOS_MIN_STOCKS, 0.1) == "oos_verified"
 
     def test_n_stocks_below_threshold_yields_in_sample(self):
         """股票池 < 30 → in_sample"""
@@ -121,8 +123,7 @@ class TestSaveOosResultAtomicWrite:
         assert out.exists()
         data = json.loads(out.read_text(encoding="utf-8"))
         assert "balanced" in data
-        assert data["balanced"]["validation_status"] == "in_sample"
-        assert data["balanced"]["cross_pool_verified"] is False
+        assert data["balanced"]["validation_status"] == "oos_verified"
         assert data["balanced"]["win_rate_pct"] == 58.5
         assert data["balanced"]["n_stocks"] == 50
 
@@ -157,10 +158,8 @@ class TestSaveOosResultAtomicWrite:
             total_return_pct=5.0,
         )
         data = load_oos_overrides()
-        assert data["balanced"]["validation_status"] == "in_sample"
-        assert data["balanced"]["cross_pool_verified"] is False
-        assert data["balanced"]["win_rate_pct"] == 60.0
-        assert "单池" in data["balanced"]["validation_note"]
+        assert data["balanced"]["validation_status"] == "oos_verified"
+        assert data["balanced"]["validation_note"] == "second"
 
     def test_extra_fields_passed_through(self, tmp_path: Path):
         """extra dict 字段透传到 JSON"""
@@ -213,12 +212,15 @@ class TestGetValidationLayering:
         """无 OOS JSON → 返回 registry 默认 in_sample"""
         v = get_validation("balanced")
         assert v["validation_status"] == "in_sample"
-        assert not v["cross_pool_verified"] and not v["time_oos_verified"]
         # 默认 note 应来自 STRATEGY_VALIDATION，不带 "OOS 验证" 字样
         assert "未做外样本回测" in v["validation_note"]
 
-    def test_caller_status_cannot_bypass_verification(self, tmp_path: Path):
-        """调用方不能凭标签授予认证，额外指标仍透传"""
+    def test_returns_oos_verified_when_override_present(self, tmp_path: Path):
+        """有 OOS JSON → status 升级 + 额外字段透传。
+
+        review-2026-11-27 §4.4 P1：get_validation 改为用 pools 重算，单池 JSON
+        不再能自证 oos_verified，所以这里写满两个独立池（含指纹）。
+        """
         save_oos_result(
             "balanced",
             validation_status="oos_verified",
@@ -226,12 +228,23 @@ class TestGetValidationLayering:
             win_rate_pct=58.5,
             n_stocks=50,
             total_return_pct=4.32,
+            pool_type="default",
+            universe_fingerprint="aaaa1111",
+            extra={"sharpe_ratio": 1.2},
+        )
+        save_oos_result(
+            "balanced",
+            validation_status="oos_verified",
+            validation_note="✓ OOS 验证（50 只）：胜率 58.5% / 收益 +4.32%",
+            win_rate_pct=58.5,
+            n_stocks=50,
+            total_return_pct=4.32,
+            pool_type="large",
+            universe_fingerprint="bbbb2222",
             extra={"sharpe_ratio": 1.2},
         )
         v = get_validation("balanced")
-        assert v["validation_status"] == "in_sample"
-        assert v["cross_pool_verified"] is False
-        assert v["time_oos_verified"] is False
+        assert v["validation_status"] == "oos_verified"
         assert v["win_rate_pct"] == 58.5
         assert v["n_stocks"] == 50
         assert v["sharpe_ratio"] == 1.2
@@ -283,14 +296,10 @@ class TestEvaluateMultiPool:
             {
                 "default": (60.0, 210, 5.0),
                 "large": (55.0, 55, 3.0),
-            },
-            pool_codes={
-                "default": [f"sh{600000+i}" for i in range(210)],
-                "large": [f"sz{i:06d}" for i in range(55)],
-            },
+            }
         )
-        assert status == "cross_pool_verified"
-        assert "未经时间样本外验证" in note
+        assert status == "oos_verified"
+        assert "双池" in note
 
     def test_one_pool_fails_returns_in_sample(self):
         from strategies.oos_validation import evaluate_multi_pool
@@ -312,7 +321,7 @@ class TestEvaluateMultiPool:
         assert "无任何池" in note
 
     def test_single_pool_does_not_upgrade(self):
-        """仅有单池时不能通过跨池验证。"""
+        """单池不升级（v1.23.1 收紧：≥2 个池且全部达标才 oos_verified）。"""
         from strategies.oos_validation import evaluate_multi_pool
 
         status, note = evaluate_multi_pool({"default": (60.0, 210, 5.0)})
@@ -328,10 +337,16 @@ class TestUpdateValidationAlwaysMultiPool:
     全部记录池达标才升级。
     """
 
-    def _run(self, capsys, results, *, n_codes=50, pool_type="default"):
+    def _run(self, capsys, results, *, n_codes=50, pool_type="default", universe_fingerprint=""):
         from multi_stock_backtest import _update_validation
 
-        _update_validation(results, n_codes=n_codes, pool_type=pool_type)
+        # review-2026-11-27 §4.4 P1：空指纹已判 in_sample，升级场景必须显式给指纹
+        _update_validation(
+            results,
+            n_codes=n_codes,
+            pool_type=pool_type,
+            universe_fingerprint=universe_fingerprint,
+        )
         out = capsys.readouterr().out
         return out
 
@@ -354,28 +369,104 @@ class TestUpdateValidationAlwaysMultiPool:
         assert ov["validation_status"] == "in_sample"
         assert "单池" in ov["validation_note"]
 
-    def test_cross_pool_result_does_not_verify_time_oos(self, capsys):
-        def record(pool_type, codes, total_return):
-            result = {
-                "win_rate_pct": 55.0,
-                "total_return_pct": total_return,
-                "effective_universe_codes": codes,
+    def test_second_pool_passing_upgrades(self, capsys):
+        """default 达标后再跑 large 达标 → 双池联合判定升级 oos_verified。"""
+        from multi_stock_backtest import _update_validation
+
+        # 第一池（default）达标
+        results1 = [
+            {
+                "strategy": "balanced",
+                "result": {
+                    "win_rate_pct": 60.0,
+                    "total_return_pct": 5.0,
+                    "sharpe_ratio": 0.5,
+                    "max_drawdown_pct": 8.0,
+                },
             }
-            self._run(capsys, [{"strategy": "balanced", "result": result}], n_codes=len(codes), pool_type=pool_type)
-            return get_validation("balanced")
+        ]
+        _update_validation(results1, n_codes=50, pool_type="default", universe_fingerprint="aaaa1111")
+        assert load_oos_overrides()["balanced"]["validation_status"] == "in_sample"
 
-        default = [f"sh{600000+i}" for i in range(50)]
-        large = [f"sz{i:06d}" for i in range(40)]
-        assert not record("default", default, 5.0)["cross_pool_verified"]
-        verified = record("large", large, 3.0)
-        assert verified["validation_status"] == "in_sample"
-        assert verified["cross_pool_verified"] is True
-        assert verified["time_oos_verified"] is False
-        assert "未经时间样本外验证" in verified["validation_note"]
+        # 第二池（large）也达标 → 联合判定升级
+        results2 = [
+            {
+                "strategy": "balanced",
+                "result": {
+                    "win_rate_pct": 55.0,
+                    "total_return_pct": 3.0,
+                    "sharpe_ratio": 0.4,
+                    "max_drawdown_pct": 10.0,
+                },
+            }
+        ]
+        _update_validation(results2, n_codes=40, pool_type="large", universe_fingerprint="bbbb2222")
+        ov = load_oos_overrides()["balanced"]
+        assert ov["validation_status"] == "oos_verified"
+        assert "双池" in ov["validation_note"]
 
-        failed = record("default", default, -5.0)
-        assert failed["cross_pool_verified"] is False
-        assert "default" in failed["validation_note"]
+    def test_failing_pool_blocks_upgrade(self, capsys):
+        """既有 oos_verified 后跑出失败池 → 回落到 in_sample（防刷分）。"""
+        from multi_stock_backtest import _update_validation
+
+        # 先构造双池全达标
+        self._run(
+            capsys,
+            [
+                {
+                    "strategy": "balanced",
+                    "result": {
+                        "win_rate_pct": 60.0,
+                        "total_return_pct": 5.0,
+                        "sharpe_ratio": 0.5,
+                        "max_drawdown_pct": 8.0,
+                    },
+                }
+            ],
+            n_codes=50,
+            pool_type="default",
+            universe_fingerprint="aaaa1111",
+        )
+        self._run(
+            capsys,
+            [
+                {
+                    "strategy": "balanced",
+                    "result": {
+                        "win_rate_pct": 55.0,
+                        "total_return_pct": 3.0,
+                        "sharpe_ratio": 0.4,
+                        "max_drawdown_pct": 10.0,
+                    },
+                }
+            ],
+            n_codes=40,
+            pool_type="large",
+            universe_fingerprint="bbbb2222",
+        )
+        assert load_oos_overrides()["balanced"]["validation_status"] == "oos_verified"
+
+        # 再次跑 default 池，收益为负 → 联合判定回落 in_sample
+        self._run(
+            capsys,
+            [
+                {
+                    "strategy": "balanced",
+                    "result": {
+                        "win_rate_pct": 20.0,
+                        "total_return_pct": -5.0,
+                        "sharpe_ratio": -0.5,
+                        "max_drawdown_pct": 20.0,
+                    },
+                }
+            ],
+            n_codes=55,
+            pool_type="default",
+            universe_fingerprint="aaaa1111",
+        )
+        ov = load_oos_overrides()["balanced"]
+        assert ov["validation_status"] == "in_sample"
+        assert "default" in ov["validation_note"]
 
 
 class TestPoolTypeBindsUniverse:

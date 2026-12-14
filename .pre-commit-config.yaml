@@ -68,6 +68,27 @@ repos:
         types: [python]
         stages: [pre-commit]
 
+      # === review 2026-11-30 §13.5-4：补齐 CI 有、pre-commit 缺的 2 条门禁 ===
+      - id: check-changelog
+        name: CHANGELOG [Unreleased] 段唯一性校验（CI 镜像）
+        # 与 ci.yml "CHANGELOG [Unreleased] 段唯一性校验" 同一命令。
+        # 残留第二个 [Unreleased] 段时 gen_changelog --append 会落到旧段堆叠条目。
+        entry: python3 scripts/dev/gen_changelog.py --check
+        language: system
+        pass_filenames: false
+        files: ^CHANGELOG\.md$
+        stages: [pre-commit]
+
+      - id: lint-silent-excepts
+        name: 静默吞错 lint（CI 镜像，--strict 阻断）
+        # 与 ci.yml "静默吞错 lint（P0-4c：全仓清零后改为阻断）" 同一命令。
+        # 默认 advisory，--strict 才 exit 1；生产代码新增裸 except Exception: 即拦截。
+        entry: python3 scripts/dev/lint_silent_excepts.py --strict
+        language: system
+        pass_filenames: false
+        files: ^(scripts|experts)/.*\.py$
+        stages: [pre-commit]
+
       # === v1.16.0 Batch 1.5 新增 4 个 CI 镜像 local hook ===
       - id: mypy-allowlist
         name: mypy 类型检查（CI 6 脚本 + 11 目录白名单）
@@ -116,13 +137,38 @@ repos:
         stages: [pre-commit]
         require_serial: false
 
+      # === review 2026-11-30 §13.5-4/5：文档导航与声明数字单源门禁（CI 镜像）===
+      - id: check-docs-links
+        name: docs/INDEX.md 相对链接可达性校验（CI 镜像）
+        # 文档重命名/归档移动后断链没有运行时症状，把导航面做成提交前门禁。
+        entry: python3 scripts/dev/check_docs_links.py --check
+        language: system
+        pass_filenames: false
+        files: ^(docs/.*\.md|scripts/dev/check_docs_links\.py)$
+        stages: [pre-commit]
+
+      - id: check-doc-numbers
+        name: 对外声明数字单源对账（CI 镜像）
+        # 实测值 = AST fetcher 类数 / pytest --collect-only / tests 文件数 / docs 份数；
+        # 与 positioning、README、product-architecture、INDEX 中的声明比对。
+        # 只有相关文件变化时触发（docs/README/fetchers/tests），避免无谓的 collect 开销。
+        entry: python3 scripts/dev/check_doc_numbers.py --check
+        language: system
+        pass_filenames: false
+        files: >-
+          ^(docs/.*\.md|README\.md|scripts/fetchers/.*\.py|tests/.*\.py|scripts/dev/check_doc_numbers\.py|scripts/dev/check_docs_links\.py)$
+        stages: [pre-commit]
+
       # === docs/next-tasks.md 任务 D：CI ↔ pre-commit mypy 白名单同步校验 ===
       - id: sync-ci-precommit
-        name: CI ↔ pre-commit mypy 白名单同步校验
+        name: CI ↔ pre-commit ↔ release 门禁同步校验
+        # 含 3 条 mypy 白名单 + checks 漂移门禁集合 + release validate 覆盖度
+        # + CI-only 白名单（覆盖率趋势，依赖同 job XML，故意不镜像到本地）
         entry: python3 scripts/dev/sync_ci_precommit.py --check
         language: system
         pass_filenames: false
-        types: [python]
+        files: >-
+          ^(\.github/workflows/.*\.ya?ml|\.pre-commit-config\.yaml|scripts/dev/sync_ci_precommit\.py)$
         stages: [pre-commit]
 
       - id: sync-version
@@ -135,7 +181,14 @@ repos:
 
       - id: check-allowed-tools
         name: SKILL.md allowed-tools 路径校验（CI 镜像）
-        entry: python3 scripts/dev/check_allowed_tools.py --ci
+        # review 2026-11-27 §4.10（P1）：check_allowed_tools.py 校验
+        # Read(./scripts/data/portfolio.json) 路径存在，而该文件被 .gitignore 忽略，
+        # 只有 CI 的 setup-test 才从 tests/fixtures/portfolio_sample.json 复制 →
+        # 干净 checkout 里本 hook 必然 3 条 ❌ exit 1，新人只能 --no-verify 绕过。
+        # 选用侵入更小的方案 (a)：hook 内先按与 setup-test 相同的规则补运行时文件
+        #（只写 gitignore 路径，不改任何 tracked 内容），不改 check_allowed_tools.py
+        # 的校验语义——路径真缺失（fixture 也没了）仍会明确报错，不会被降级吞掉。
+        entry: bash -c 'mkdir -p scripts/data && { [ -f scripts/data/portfolio.json ] || cp tests/fixtures/portfolio_sample.json scripts/data/portfolio.json; } 2>/dev/null || true; exec python3 scripts/dev/check_allowed_tools.py --ci'
         language: system
         pass_filenames: false
         types: [python]
