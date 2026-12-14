@@ -57,9 +57,9 @@
 
 一个把 A 股分析能力封装成 12 条 `/xxx` 斜杠命令的插件包，支持 **Claude Code / Codex / DeepSeek Harness**。日常只用两条命令：`/portfolio health` 体检、`/market quick` 复盘。
 
-> DeepSeek Harness 用户无需额外安装：项目根 `.dsh/skills/` 随仓库追踪，打开本项目即在会话中发现 11 个模型可调用技能（`/backtest` 沿用 `disable-model-invocation: true`，需显式输入）。契约见 `tests/contracts/test_dsh_skill_support.py`。
+> 12 个技能沿用当前会话模型，支持直接描述需求或使用命令。比如“回测均衡策略近 60 天，对比沪深 300”，或“请长短线专家讨论 sh600519 的多空分歧”。DeepSeek Harness 可从仓库内的 `.dsh/skills/` 发现全部技能，无需额外安装。
 
-> `/stock <代码>` 跑 5 层分析。具体耗时取决于数据源响应；网络差或 watchdog 超时（默认 1800s）会延后，部分字段可能降级。
+> `/stock <代码>` 默认给快评；要看五层证据可以直接要求完整分析。数据不全时会提示缺口。选股脚本 `screener.py` 的整体超时默认 1800 秒，触发后不会返回部分名单。
 
 <table>
 <tr>
@@ -243,7 +243,7 @@ $ python3 scripts/strategy_performance.py report              # 10. 月度报告
 | 新能力                              | 怎么用                                                                                               | 价值                                             |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | 🎯 **专家圆桌决策引擎**             | `/stock sh600989 debate` 自动跑 8 位专家 → 加权投票 → 方向 + 信心 + 仓位                             | 把"LLM 推理的模糊判断"转成"可解释、可复盘的决策" |
-| 🧠 **专家自校准**                   | debate 完成后自动写 `data/expert_calibration.json`，下轮信心指数自动校准                             | 用历史准确率反推"该不该信这一次"                 |
+| 🧠 **专家自校准**                   | 正式圆桌可写入预测供后续校准，自然语言试算默认不记录                             | 用历史准确率反推"该不该信这一次"                 |
 | 🌎 **美股参考板块**                 | `/market full` 自动拉 `us:^gspc` / `us:^ixic` / `us:spy` 等收盘数据（**需 `pip install yfinance`**） | 隔夜美股 + VIX 提前一天判断 A 股开盘情绪         |
 | 📈 **全市场股票池（~5000 只）**     | `/screener init full-market` 一次性拉全 A 股，按板块预筛后进 screener                                | 真正"全市场扫描"，不再被默认 20 只限死           |
 | 🛰️ **通达信局域网数据源（v1.7.1）** | `pip install pytdx` + 本地通达信客户端开启 7709 端口后，行情/K 线自动走 pytdx（v1.24.0 起优先级降至 quote=4/kline=5，公开服务器行情命令 2026-09 已失效；局域网用户可手动调回） | 局域网直连，速度快、无限频，适合盘中频繁查询     |
@@ -615,7 +615,7 @@ claude skills list | grep stock     # 看到 12 个 skill 即成功
 python3 -m unittest tests.contracts.test_dsh_skill_support -v  # DSH: 12 条入口 + frontmatter 契约
 ```
 
-DeepSeek Harness 无需命令验证：打开本仓库后 `/` 菜单出现 `stock` / `market` / `portfolio` 等即可；`/backtest` 也是有效命令，只是不进入模型自动选择的目录。
+DeepSeek Harness 可在 `/` 菜单检查 `stock`、`market`、`portfolio`、`backtest` 等入口。自然语言触发需要客户端已加载相应技能。
 
 ---
 
@@ -797,7 +797,7 @@ python3 scripts/monitor.py --cleanup
 - 实时数据依赖外部 API 稳定性，端点变更时改 `scripts/fetchers/` 即可
 - 预置股票池为静态快照，全市场最新数据需联网刷新
 - 多因子权重基于经验设定，回测模块（v1.5.0+）支持卡玛/盈亏比/夏普等 11 项指标验证，但未做大规模参数寻优
-- 回测财务数据存在前瞻偏差防护：quality 因子按 report_date + 90 天披露延迟过滤，仅使用交易日已公开披露的财报。valuation/liquidity 因子基于历史 K 线价格，严格无前瞻
+- 回测质量因子按法定披露截止日筛选多期财报，非标准报告期回退到 90 天延迟。缺失或无法解析报告期仍可能引入前瞻偏差。
 - 资金面数据（融资融券 / 股东户数）每日更新，受交易所披露节奏限制
 - 美股数据依赖 `yfinance` 包（可选），未安装时自动跳过
 - 校准数据同步依赖 `gh` CLI，未配置 GitHub 认证时 `--auto` 模式不可用

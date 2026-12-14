@@ -4,7 +4,7 @@
 
 ## 1. 单股分析 - `/stock`
 
-默认给快评。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
+按意图选择模式，可直接要求快评、完整分析、专家讨论或纯技术分析。默认给快评；正式圆桌在数据允许时会记录预测，仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
 
 ```text
 /stock <股票名称或代码>              # 快速分析（默认）
@@ -25,7 +25,8 @@
 ## 2. 大盘复盘 - `/market`
 
 ```text
-/market              # 完整复盘（默认）
+/market              # 快评（默认）
+/market full         # 完整复盘
 /market quick        # 3 分钟快评
 /market intraday     # 分时复盘
 ```
@@ -49,6 +50,7 @@
 /screener --strategy growth_momentum  # 成长动量
 /screener --strategy defensive   # 防守低波
 /screener --strategy turning_point  # 拐点修复
+/screener --strategy ma_volume_momentum  # 量价动量
 /screener --sector 资源          # 指定板块筛选
 /screener init                   # 初始化股票池（原 /stock-init）
 /screener init force             # 强制重新初始化
@@ -62,7 +64,7 @@
 /portfolio              # 健康检查（默认）
 /portfolio health       # 健康检查
 /portfolio rebalance    # 调仓建议
-/portfolio compare      # 持仓对比
+/portfolio health --full  # 持仓明细；标的比较用 stock 或 sector
 ```
 
 ## 6. 深度研究 - `/research`
@@ -122,6 +124,10 @@ NL → `/portfolio` 标准命令映射；执行仍由 `/portfolio` 完成。
 /learn technical                   # 技术指标（MA/MACD/KDJ）
 ```
 
+## 12. 功能索引 - `/stock-help`
+
+按使用目标查入口、参数与组合示例，不执行分析。
+
 ## 进阶场景对照
 
 | 场景           | 推荐 skill                  | 说明                           |
@@ -144,11 +150,11 @@ NL → `/portfolio` 标准命令映射；执行仍由 `/portfolio` 完成。
 
 1. `/market quick` — 了解隔夜消息和市场预期
 2. `/portfolio health` — 检查持仓健康状态
-3. `/portfolio web` — 启动 Web 录入服务（持仓 CRUD + 推送通道）
+3. `/portfolio-web` — 启动 Web 录入服务（持仓 CRUD + 推送通道）
 
 ### 盘后（收盘后）
 
-1. `/market` — 完整复盘
+1. `/market full` — 完整复盘
 2. `/portfolio health` — 检查弱势持仓
 3. `/stock <弱势持仓> technical` — 技术面复查
 4. `/screener` — 寻找替代候选

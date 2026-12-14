@@ -161,63 +161,17 @@
 
 ---
 
-## 五、使用流程（stock skill debate 模式）
+## 五、圆桌执行与核验
 
-1. **获取数据**：使用 `scripts/data/` 获取目标股票完整数据
-2. **获取大盘数据**：使用 `get_quote("sh000001")` 或 `get_quote("sh510300")` 判断市场环境
-3. **专家打分**：每位专家按各自 `§九 评分矩阵` 对目标股票独立打分（使用步骤1的数据）
-4. **应用调整**：根据市场环境（步骤2）调整长线/短线权重
-5. **冲突解决**：按 §三 规则处理分歧，特别注意巴菲特警示和养家情绪周期
-6. **输出结果**：按 §四 格式输出，含评分表、方向、风险、仓位
+组别和是否记录按 [stock 技能](../skills/stock/SKILL.md) 决定。源码仓库中，以下命令只试算，不写预测：
 
-**代码示例：**
-
-```python
-from data import get_quote, get_finance, get_kline
-import statistics
-
-# 1. 获取股票数据
-quote = get_quote("sh600989")
-fin = get_finance("sh600989")[0]
-bars = get_kline("sh600989", scale=240, datalen=30)
-
-# 2. 获取大盘数据判断市场环境
-index_quote = get_quote("sh000001")
-prev_close = index_quote.get("prev_close", 0)
-current_price = index_quote.get("price", 0)
-
-# 判断市场状态
-if prev_close > 0:
-    change_pct = (current_price / prev_close - 1) * 100
-    if change_pct > 3:
-        market_state = "牛市"
-        long_weight = 0.40
-        short_weight = 0.60
-    elif change_pct < -3:
-        market_state = "熊市"
-        long_weight = 0.65
-        short_weight = 0.35
-    else:
-        market_state = "震荡"
-        long_weight = 0.55
-        short_weight = 0.45
-
-# 3. 计算专家评分（以巴菲特为例）
-roe = float(fin.get("ROEJQ", 0))
-pe = float(quote.get("pe", 0))
-
-# 巴菲特评分矩阵
-buffett_scores = {
-    "基本面": 100 if roe >= 20 else (75 if roe >= 15 else (40 if roe >= 10 else 0)),
-    "估值": 100 if pe <= 15 else (60 if pe <= 25 else (25 if pe <= 40 else 0)),
-}
-
-# 4. 计算综合分
-# ... (按 decide.md 规则计算)
-
-# 5. 输出结果
-print(f"市场状态: {market_state} | 长线权重: {long_weight} | 短线权重: {short_weight}")
+```bash
+python3 scripts/dev/experts_cli.py sh600989 --debate --no-record -j
 ```
+
+- 默认使用 8 位活跃专家。仅看长线或短线时分别加 `--long` 或 `--short`。以实际返回的参加者、弃权、投票和校准结果为准。
+- 引擎使用 `market_anchor` 的市场状态与权重。不能凭一个指数的日涨跌重判环境，也不能用历史档案替代活跃专家。
+- 逐个检查返回数组中的 `error`。按 §三解释冲突，按 §四展示有依据的结果。数据质量不允许结论时，只说明事实、风险和缺口。
 
 ---
 
@@ -303,11 +257,11 @@ capped = max(0, min(100, 一致性分))
 > 累计胜率/赔率/教训）、`_meta`（数据来源说明）、`_migrated`（legacy 专家
 > 迁移标记）。专家条目按 active 集过滤，legacy 8 人不参与校准。
 
-每次 debate 模式运行后，Claude Code 应将后续验证结果回写到此文件。
+仅对已记录的预测使用校准工具回写验证结果，不手工改动校准文件。
 
 ### 6.5 校准防漂移闭环
 
-- **自动记录**：debate 模式经 `record_prediction` 自动写入预测记录（含 `verify_after` 到期日）。
+- **预测记录**：`run_debate(record=True)` 经 `record_prediction` 写入预测，返回 `_pred_id`。自然语言试算和复核用 `--no-record`，不重复记录。
 - **自动验证**：`scripts/calibration.py verify` 拉取真实价格回调校验到期的预测并更新校准数据；
   定时任务建议每日收盘后执行：
 
@@ -393,28 +347,11 @@ capped = max(0, min(100, 一致性分))
 
 ## 八、否决机制与已知数据缺失
 
-### 8.0 反思教训注入打分（v1.25 回流闭环）
+### 8.0 使用历史校准教训
 
-反思记忆（`experts/calibration.py` 的 `lessons`，每位专家滚动保留最近 5 条错误结算）
-必须在**打分前**注入该专家的上下文，而不是只在报告尾部渲染：
+独立打分前用 `python3 scripts/calibration.py lessons --limit 2` 读取近期教训，核对同类偏差是否适用于本次证据。若适用，解释对判断或分数的影响；不适用时保留本次数据支持的判断。不要为了显示已参考教训而机械改分、反向投票或套用固定话术。
 
-```
-# debate 打分前执行：
-python3 scripts/calibration.py lessons --limit 2
-```
-
-注入纪律：
-
-| 环节 | 要求 |
-| ---- | ---- |
-| 打分前 | 每位专家的打分上下文必须包含其近 ≤2 条教训（无教训的专家跳过） |
-| reason 措辞 | 有教训的专家，`reason` 中需体现"本轮已修正/注意上轮盲区"的表述（如"上轮在题材股上追高被套，本轮对纯题材信号降权"） |
-| 分数影响 | 教训必须**可能改变分数**——若注入教训前后该专家的分数与 reason 完全不变，视为未注入 |
-| 不追悔 | 教训是"修正盲区"，不是"惩罚"：不得因上轮错误机械反向（上轮看错不代表本轮反向就对） |
-
-> v1.24.0 落地时教训只在 `decide.py` 投票后挂到 `_lessons` 渲染（报告尾部的
-> "上轮教训"段），打分环节从未见过它——回流缺口已于 v1.25 通过
-> `calibration.py lessons` 子命令 + 本节纪律补上。
+`experts/decide.py` 在聚合投票后把可用教训附入 `_lessons`。报告中区分引擎实际给分与补充解读，不把返回的教训当作已改变本轮量化分的证明。
 
 ### 8.1 三套否决机制
 

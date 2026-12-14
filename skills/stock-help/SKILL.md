@@ -1,9 +1,7 @@
 ---
 name: stock-help
-description: Stock Analyzer 帮助索引。触发词：新手、第一次用、怎么用、有哪些功能、能干嘛、使用说明、命令清单、技能列表、怎么开始。显示所有 12 个 skills 和使用说明。
+description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查找功能、参数和组合用法。投资概念教学用 learn。
 version: 1.35.0
-model: glm-5.2
-disable-model-invocation: false
 ---
 
 # /stock-help · Stock Analyzer 帮助
@@ -70,7 +68,7 @@ disable-model-invocation: false
 | `/portfolio-natural` | `<自然语言>`                | 自然语言 → 命令映射               |
 | `/stock-help`        |                             | 本帮助页（meta 索引）             |
 
-> 📌 股票代码格式：`sh600519`（沪）/ `sz000858`（深）/ `bj920001`（北交所）/ `600519`（自动推断）/ `600519.SH`（后缀容错）。名称写法（"贵州茅台"）暂不支持直接入参。
+> 📌 股票代码格式：`sh600519`（沪）/ `sz000858`（深）/ `bj920001`（北交所）/ `600519`（自动推断）/ `600519.SH`（后缀容错）。对话里可用名称，核实代码和市场后再传给 CLI。
 
 ## 4 个组合使用流程
 
@@ -126,7 +124,7 @@ disable-model-invocation: false
 
 ## 当用户触发此 skill 时
 
-`/stock-help` 是 meta 索引 skill（已被恢复为可被 Claude 主动调用），本身不执行分析。
+`/stock-help` 是只读索引。用户可以直接描述任务，例如“回测均衡策略最近 60 天”或“让长短线专家讨论 sh600519”。请求用法说明时只展示示例，不执行分析。
 触发后流程：
 
 1. 第一次使用或询问如何开始时，展示[欢迎卡](../_shared/references/welcome.md)，不重复列出整张命令表。

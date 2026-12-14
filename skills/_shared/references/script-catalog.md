@@ -1,6 +1,6 @@
 # 脚本目录
 
-> **Claude Code 运行时工作目录即为项目根目录**（含 `scripts/`），无须 `cd`。
+> 命令以包含 `scripts/` 和 `skills/` 的包根目录为基准。全局加载技能时先核实实际工作目录，避免在其他仓库误跑同名脚本。
 
 ## 多代码批量调用约定（重要）
 
@@ -90,7 +90,7 @@ done
 
 ## JSON 输出
 
-所有数据获取脚本支持 `-j` 输出 JSON，便于二次计算（排序、过滤、聚合）。
+按各入口的 `--help` 或 `commands.json` 确认参数与输出形状。需要完整性信息时，支持的入口可用 `-j --json-envelope`。`chan.py` 是缠论算法兼容模块，不是取数 CLI。
 
 ## 开发辅助脚本（`scripts/dev/`，不纳入自动生成表）
 
@@ -101,4 +101,4 @@ done
 | `python3 scripts/dev/experts_cli.py <code> --debate` | 完整 debate 闭环：量化评分 → 市场环境 → run_debate（回灌校准因子 + 投票聚合 + 落库预测）→ decide.md §四 格式化报告 | `--no-record`（试跑不落库）/`--long`/`--short`/`-j` |
 | `python3 scripts/dev/experts_cli.py <code> --reasoning` | 专家评分明细（含三元组：原始分 × 权重 = 贡献值），供报告直接引用 | `--long`/`--short` |
 
-> 这些脚本是 SKILL.md 推荐用法的"快捷方式"，上层 skill 可直接调用。
+> 源码与 npm 包均提供 `multi_fetch.py` 和 `experts_cli.py`，其他开发脚本不随 npm 包分发。自然语言圆桌试算使用 `--debate --no-record`，正式预测的记录规则见 [stock 技能](../../stock/SKILL.md)。

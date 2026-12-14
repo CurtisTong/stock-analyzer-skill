@@ -146,7 +146,7 @@ flowchart LR
 | 标点       | 优先用半角 `,.;:` ，标点不空格                                             | 中文逗号/全角数字配半角空格   |
 | 数字格式   | 千分位逗号（`1,650`），百分号空格后接（`+18%`），货币符号前缀（`¥1,652`） | 数字无单位（"现价 1,652"）  |
 
-> 详细首尾两行模板见 [skills/_shared/references/output-template.md](../skills/_shared/references/output-template.md)。
+> 分析报告的开头与页脚见 [skills/_shared/references/output-template.md](../skills/_shared/references/output-template.md)。
 
 ## 六、代表场景（v2.2.0 案例）
 
@@ -169,7 +169,7 @@ flowchart LR
 - 项目历史角色定义见 [CHANGELOG.md §"v1.3.3"](../CHANGELOG.md)：「本包最独特的卖点」+「stock-debate 独立成行 + 🌟 视觉强调」
 - 三方审查背景见 [implementation-plan-2026-q3-q4.md §"概览"](./archive/designs/implementation-plan-2026-q3-q4.md#概览)
 - 视觉与用户双视角串联使用见 [docs/user_expert.md](./user_expert.md)
-- 输出模板首尾两行见 [skills/_shared/references/output-template.md](../skills/_shared/references/output-template.md)
+- 输出规范见 [skills/_shared/references/output-template.md](../skills/_shared/references/output-template.md)
 - 2026-10-31 季度审查：状态行补修订日期、输出模板错指修正（methodology.md §四 → output-template.md）、13→12 skill 注记、补 2026-10 三个代表案例
 - 不重写前端约束见 [implementation-plan-2026-q3-q4.md §"不做清单"](./archive/designs/implementation-plan-2026-q3-q4.md#不做清单防止范围蔓延)
 - WCAG 对比度标准见 [W3C WCAG 2.1 §1.4.3](https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html)

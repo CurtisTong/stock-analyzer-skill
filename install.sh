@@ -135,7 +135,7 @@ for s in "${SKILLS[@]}"; do
 done
 echo ""
 echo "Claude Code / Codex 重启后生效；DeepSeek Harness 打开本项目即自动发现 .dsh/skills/。"
-echo "（DSH 的 /backtest 沿用源 frontmatter 的 disable-model-invocation: true，需用户显式输入 /backtest 调用。）"
+echo "可直接描述任务，例如“回测均衡策略近 60 天”，也可输入 /backtest。"
 echo ""
 echo "🚀 3 步快速上手："
 echo ""
