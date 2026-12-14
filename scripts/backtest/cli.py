@@ -370,19 +370,24 @@ def _print_report_meta(meta: dict | None):
 def _with_data_quality(payload):
     """P0-4b：回测结果加 data_quality（K 线域）。
 
-    回测的输入只有 K 线：拿不到 total_return_pct 或返回 error 视为 kline failed，
-    其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
+    回测的输入只有 K 线：拿不到单次或滚动 OOS 收益，或返回 error，视为 kline
+    failed；其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
     """
     if not isinstance(payload, dict):
         return payload
     from common import data_quality as dq
 
-    failed = bool(payload.get("error")) or payload.get("total_return_pct") is None
+    # walk-forward 用 oos_total_return_pct 汇报 OOS 结果，不能按单次回测键名判失败。
+    has_result = payload.get("total_return_pct") is not None or payload.get("oos_total_return_pct") is not None
+    failed = bool(payload.get("error")) or not has_result
+    # 滚动验证部分窗口失败时仍有 OOS 汇总，但只能算降级证据。
+    partial = has_result and bool(payload.get("errors"))
     return dq.envelope(
         payload,
         required=("kline",),
         field_map={"kline": ()},
         failed=("kline",) if failed else (),
+        degraded=("kline",) if partial else (),
     )
 
 
