@@ -1,6 +1,6 @@
 ---
 name: stock
-description: 单股分析。触发词：帮我看看XX、分析一下XX、XX怎么样、XX能买吗、看看XX的技术面、技术分析XX、XX估值如何、XX基本面、专家讨论XX。用于个股快速/完整五层分析、技术分析（均线/MACD/KDJ/BOLL/RSI/缠论/战法）、估值判断、8人专家圆桌多空辩论（16份人设中 8 active = 5长线+3短线）。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
+description: 单股分析。触发词：帮我看看XX、分析一下XX、XX怎么样、XX能买吗、看看XX的技术面、技术分析XX、XX估值如何、XX基本面、专家讨论XX、历史预测、研究决策复盘。用于个股快速/完整五层分析、技术分析（均线/MACD/KDJ/BOLL/RSI/缠论/战法）、估值判断、8人专家圆桌多空辩论（16份人设中 8 active = 5长线+3短线）。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.33.1
 model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
@@ -14,6 +14,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 ```text
 /stock <股票名称或代码> [quick|full|debate|technical] [长线|短线]
+/stock <股票名称或代码> history [--due-only] [--limit N]
 ```
 
 - `quick`（默认）：基本面+估值+技术面，3分钟出结论
@@ -25,6 +26,12 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 - `--brief`：精简模式，一句话结论 + 关键数据 + 操作建议（<500字），可与上述模式组合
 
 > `/stock` 不带参数时走 `quick`；需要专家圆桌必须显式写 `debate`。
+
+### 研究复盘与决策记录
+
+- `/stock <代码> history` 或“上次为什么看好、现在验证到哪一步了”使用 `python3 scripts/calibration.py history --stock <代码> -j`。只读本地历史，可加 `--limit 5` 或 `--due-only`。先展示原判断、失效条件和到期复核项，再按 `pred_id` 对应正式预测，分窗口说明实际收益和专家对错。缺少关联时分别列出，不按相近日期猜测。
+- 仅在用户明确要求保存研究判断时执行 `python3 scripts/calibration.py decision --stock <代码> --reason <依据> --invalidation <可核验的失效条件> --review-date <YYYY-MM-DD>`。逐项使用用户确认的内容并安全引用参数。只有明确关联已核验的同股正式预测时才加 `--pred-id`。缺少必要信息先补齐，不用试算结果创建正式预测。
+- 历史查询不触发 `verify`、行情请求、记账或写入。到达复核日只提示人工核对，不能据此认定逻辑失效。若用户还要求验证当前基本面，另取现时证据，与当时依据分开。收益与当时判断是否成立分别说明，旧记录缺少的期限明细写“未记录”。
 
 ### 龙虎榜（短线可选）
 

@@ -326,6 +326,20 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 
 > 定位口径：策略外样本全部未达标时对外表述必须保留 `in_sample` 事实（见 `docs/positioning.md` §六依据），不得把样本内胜率当作收益承诺。
 
+## 个股研究复盘
+
+`python3 scripts/calibration.py history --stock sh600519 -j` 返回 `stock`、`predictions` 和 `decisions`。按日期或追加顺序从新到旧展示。`--limit` 分别限制两个列表，`--due-only` 保留已到复核日的记录、其关联预测以及有到期未结算专家的预测。只查询本地文件，不自动取价或写入。
+
+`window_results` 按计划到期日分组，保留实际收益率（百分数）、实际方向、总体命中和各专家当时的评分、方向、命中。`pending_experts` 包含尚未结算者，`due_experts` 是其中已到期者。核对每段表现时以窗口明细为准，旧记录的顶层收益只代表原有摘要，`actual_window_end` 缺失时不能推断对应期限。验证使用窗口内首末交易日收盘价，缺少端点时保留待验证状态。查询没有记录会返回空列表，文件损坏则报错。
+
+仅在明确需要追加本地研究记录时使用下方示例。使用同一股票的正式预测 ID 可额外传 `--pred-id`。保存研究记录不会新建预测或改变持仓。
+
+```bash
+python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金流改善' --invalidation '连续两个报告期经营现金流为负' --review-date 2027-04-30 -j
+```
+
+每次执行都会在 `data/decision_journal.jsonl` 追加新记录。文件使用 `0600` 权限及 `fcntl` 文件锁，适用于 macOS 和 Linux。计划复核日按本地日期计算，`due=true` 仅表示已到期。记录由本机保管，不随预测库同步。研究材料含有个人判断，不要在命令参数中写入账户凭据。
+
 ## 错误码与常见问题
 
 ### 中文乱码

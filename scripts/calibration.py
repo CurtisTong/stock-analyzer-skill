@@ -33,11 +33,85 @@ from experts.calibration import (
     verify_predictions,
     get_calibration_report,
     get_pending_predictions,
+    get_prediction_history,
+    normalize_history_stock,
     compute_calibration_factor,
     compute_group_calibration,
     get_kline_return,
     get_lessons,
 )
+
+
+def cmd_decision(args):
+    """仅在显式执行 decision 时追加研究依据，不触发预测或交易。"""
+    from experts.decision_journal import record_decision
+
+    row = record_decision(args.stock, args.reason, args.invalidation, args.review_date, args.pred_id)
+    if args.json_output:
+        print(json.dumps(row, ensure_ascii=False, indent=2))
+        return
+    print(f"已保存 {row['stock']} 的研究记录 {row['id']}，复核日 {row['review_date']}")
+
+
+def _outcome(value):
+    return {True: "命中", False: "未命中", None: "待核"}.get(value, "待核")
+
+
+def _show_prediction(item):
+    score = item["composite_score"]
+    score_text = f"{score:g} 分" if score is not None else "评分未记录"
+    pending = item["pending_experts"]
+    status = "已结算" if item["verified"] else f"{len(pending)} 位待结算，其中 {len(item['due_experts'])} 位已到期"
+    print(f"\n{item['date']}  {item['direction'] or '方向未记录'} · {score_text} · {status}")
+    print(f"  预测 ID  {item['id'] or '未记录'}")
+    for end, window in item["window_results"].items():
+        print(
+            f"  截至 {end}  {window['actual_return']:+.2f}% · {window['actual_direction']} · 总体{_outcome(window['correct'])}"
+        )
+        for name, vote in window["experts"].items():
+            print(f"    {name}  {vote['score']:g} 分 · {vote['direction']} · {_outcome(vote['correct'])}")
+    if not item["window_results"] and (item["verified"] or item["actual_return"] is not None):
+        value = item["actual_return"]
+        text = f"{value:+.2f}%" if value is not None else "未记录"
+        print(f"  旧记录收益 {text}，分窗口结果未记录")
+    for name in pending:
+        end = item["expert_horizons"].get(name) or item["verify_after"] or "日期未记录"
+        state = "到期待取价" if name in item["due_experts"] else "待验证"
+        print(f"  {name}  {end} · {state}")
+
+
+def cmd_history(args):
+    """只读展示原始判断、失效条件和按到期日保存的验证结果。"""
+    from experts.decision_journal import list_decisions
+
+    stock = normalize_history_stock(args.stock)
+    decisions = list_decisions(stock, due_only=args.due_only)[::-1]
+    predictions = get_prediction_history(stock)
+    if args.due_only:
+        linked = {row["pred_id"] for row in decisions if row["pred_id"]}
+        predictions = [p for p in predictions if p["id"] in linked or p["due_experts"]]
+    if args.limit is not None:
+        if args.limit < 1:
+            raise ValueError("--limit 必须为正整数")
+        predictions = predictions[: args.limit]
+        decisions = decisions[: args.limit]
+    if args.json_output:
+        payload = {"stock": stock, "predictions": predictions, "decisions": decisions}
+        print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    print(f"{stock} 研究复盘 · {len(decisions)} 条研究记录 · {len(predictions)} 条预测")
+    if not decisions and not predictions:
+        print("暂无到期复核项" if args.due_only else "暂无本地记录")
+        return
+    for row in decisions:
+        state = "已到复核日" if row["due"] else "尚未到期"
+        print(f"\n{row['created_at'][:10]}  复核日 {row['review_date']} · {state}")
+        print(f"  判断依据  {row['reason']}\n  失效条件  {row['invalidation']}")
+        if row["pred_id"]:
+            print(f"  关联预测  {row['pred_id']}")
+    for item in predictions:
+        _show_prediction(item)
+    print("\n仅展示本地历史记录，未重新取价。历史表现不构成投资建议。")
 
 
 def cmd_record(args):
@@ -274,6 +348,20 @@ def main():
         "-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS, help="输出 JSON"
     )
 
+    history = sub.add_parser("history", help="只读复盘单股研究记录及各期限预测结果")
+    history.add_argument("--stock", required=True, help="股票代码，建议带交易所前缀")
+    history.add_argument("--limit", type=int, help="研究记录和预测各自最多展示最近 N 条")
+    history.add_argument("--due-only", action="store_true", help="只看已到复核日的记录、关联预测及到期未结算预测")
+    history.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
+    decision = sub.add_parser("decision", help="追加研究记录，不改变持仓与预测")
+    decision.add_argument("--stock", required=True, help="股票代码，建议带交易所前缀")
+    decision.add_argument("--reason", required=True, help="判断依据")
+    decision.add_argument("--invalidation", required=True, help="可核验的判断失效条件")
+    decision.add_argument("--review-date", required=True, help="计划复核日期 YYYY-MM-DD")
+    decision.add_argument("--pred-id", help="关联同一标的的本地正式预测 ID")
+    decision.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -286,8 +374,13 @@ def main():
         "factor": cmd_factor,
         "pending": cmd_pending,
         "lessons": cmd_lessons,
+        "history": cmd_history,
+        "decision": cmd_decision,
     }
-    cmds[args.command](args)
+    try:
+        cmds[args.command](args)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

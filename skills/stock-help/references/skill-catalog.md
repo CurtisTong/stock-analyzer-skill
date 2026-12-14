@@ -13,6 +13,8 @@
 /stock <股票名称或代码> debate       # 8 人专家圆桌辩论（5 长线 + 3 短线）
 /stock <股票名称或代码> debate 长线  # 仅长线 5 人专家
 /stock <股票名称或代码> debate 短线  # 仅短线 3 人专家
+/stock <股票代码> history          # 只读研究记录、失效条件和各期限验证结果
+/stock <股票代码> history --due-only # 已到复核日或仍待结算的到期项
 /stock <股票代码> technical        # 技术分析（原 /technical）
 /stock <股票代码> technical quick  # 快速技术扫描
 /stock <股票代码> technical full   # 完整报告+缠论+战法

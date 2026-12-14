@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-14T06:57:57Z",
+    "generated_at": "2026-12-14T08:35:12Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 42,
     "version": "2",
@@ -371,6 +371,11 @@
         "-j",
         "--json",
         "--limit",
+        "--due-only",
+        "--reason",
+        "--invalidation",
+        "--review-date",
+        "--pred-id",
         "--sources",
         "--no-cache",
         "--debug"
@@ -456,6 +461,42 @@
           "required": false,
           "type": "int",
           "help": "每位专家最多显示的教训条数（默认全部）"
+        },
+        {
+          "flags": [
+            "--due-only"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "只看已到复核日的记录、关联预测及到期未结算预测"
+        },
+        {
+          "flags": [
+            "--reason"
+          ],
+          "required": true,
+          "help": "判断依据"
+        },
+        {
+          "flags": [
+            "--invalidation"
+          ],
+          "required": true,
+          "help": "可核验的判断失效条件"
+        },
+        {
+          "flags": [
+            "--review-date"
+          ],
+          "required": true,
+          "help": "计划复核日期 YYYY-MM-DD"
+        },
+        {
+          "flags": [
+            "--pred-id"
+          ],
+          "required": false,
+          "help": "关联同一标的的本地正式预测 ID"
         },
         {
           "flags": [

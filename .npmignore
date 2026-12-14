@@ -2,6 +2,11 @@
 scripts/data/portfolio.json
 scripts/data/portfolio_virtual.json
 scripts/data/trade_log.json
+scripts/data/.portfolio-accounts/
+scripts/data/portfolio_oplog.json
+scripts/data/guardrails_state.json
+data/expert_calibration*.json*
+data/decision_journal.jsonl
 
 # ===== 运行时缓存（用户环境下生成，不属于 skill 资产）=====
 .cache/
