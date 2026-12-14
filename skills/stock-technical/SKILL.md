@@ -1,8 +1,7 @@
 ---
 name: stock-technical
-description: 纯技术分析子模块（从 /stock 拆分）。触发词：技术面分析 XX、纯技术角度看 XX、K 线分析 XX、缠论分析 XX、战法识别 XX。支持均线/MACD/KDJ/BOLL/RSI/缠论/本土战法。
+description: 具体标的的技术面分析。用于解读 K 线、均线、MACD、KDJ、BOLL、RSI、量能、筹码、缠论和战法，判断支撑阻力及失效条件。需要综合估值和基本面时用 stock。
 version: 1.35.0
-model: glm-5.2
 allowed-tools: Bash(python3 scripts/technical.py *) Bash(python3 scripts/kline.py *) Read(./skills/_shared/references/*.md)
 ---
 
@@ -47,8 +46,7 @@ allowed-tools: Bash(python3 scripts/technical.py *) Bash(python3 scripts/kline.p
 
 使用中文输出。技术分析必须基于最新 K 线数据（`scripts/kline.py`），不要凭历史记忆判断。
 
-输出遵循统一模板：首行技术面定调（看多/看空/震荡），尾行数据时间戳 + 数据源。
-详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。`conclusions_allowed=false` 时只列已核实数据和缺口，不给方向判断。
 
 子模块细分：
 

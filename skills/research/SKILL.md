@@ -1,16 +1,13 @@
 ---
 name: research
-description: 深度研究。触发词：深度研究一下XX、财务分析XX、排雷XX、DCF估值、写一份研究报告、XX的投资价值分析、对比XX和XX、XX能不能长期持有、XX的盈利质量怎么样。财务建模（DCF/杜邦/排雷）和全维度投资研究报告。
+description: 深度研究、财务排雷、杜邦分解、DCF 估值与敏感性分析。用于评估盈利质量、长期投资价值、跨公司对比或撰写完整研究报告。日常单股快评与专家圆桌用 stock。
 version: 1.35.0
-model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
 # 深度研究
 
-> ⚠️ **NOTE**：本 skill 无独立 Python 入口（scripts/research.py 不存在，不要尝试直接运行，会 ModuleNotFoundError），由 Claude 通过 `allowed-tools` 委派到 `finance.py` / `quote.py` / `kline.py` / `technical.py` / `market_anchor.py` / `events.py` / `sector.py` / `announcements.py` / `stock.py` 等脚本组合调用。
-
-财务建模 + 全维度投资研究报告。两个子命令覆盖不同深度。
+本技能通过现有脚本组合研究证据，无独立的 `scripts/research.py` 入口。聚焦财务质量、排雷或估值时用 `financial`；要求综合研究或跨标的尽调时用 `report`。
 
 ## Usage
 
@@ -28,9 +25,9 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 ## Instructions
 
-使用简洁中文。先给核心结论和置信度，再给关键数据、模型假设和行动项。
+使用中文。明确研究对象、期限和要检验的假设。完整报告当次给出核心判断、支持与反对证据、敏感性和失效条件；简报压缩展示，不跳过核验。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
 ## 共享约定
 
@@ -67,7 +64,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ### Step 2: 收集财务数据
 
 ```bash
-python3 scripts/finance.py SH600989 -j       # 最近 4 季财务数据
+python3 scripts/finance.py SH600989 --periods 8 -j  # 请求最近 8 期，以实际返回为准
 python3 scripts/quote.py sh600989 -j          # 实时行情（PE/PB/市值）
 python3 scripts/announcements.py 600989       # 最新公告
 python3 scripts/announcements.py 600989 reports  # 券商研报
@@ -110,15 +107,14 @@ ROE = 净利率 × 资产周转率 × 权益乘数
 
 高净利率 → 护城河/品牌溢价 | 高周转率 → 运营效率型 | 高杠杆 → 风险驱动型（需警惕去杠杆）。
 
-**对账要求（硬约束）**：手工重建的 ROE 与 `finance.py` 输出的原始 ROEJQ 偏差
-> 2pp 时必须标注"对账偏差"并核查口径（东财净利率基于营业收入、ROE 基于
+**对账要求**：手工重建的 ROE 与 `finance.py` 输出的原始 ROEJQ 偏差超过 2pp 时必须标注"对账偏差"并核查口径（东财净利率基于营业收入、ROE 基于
 平均净资产，口径差本身约 1-2pp；年报期偏差最大——重建用期末/时点数，
 ROEJQ 是加权平均口径）。编程入口：`strategies/factors/dupont.py:dupont_analysis(fin)`
 （含 total_assets/net_assets 回推与 2pp 对账，单测锁定）。优先用年报期数据。
 
 #### DCF 简化估值
 
-假设条件（需明确列出）：
+下表仅示意情景设计。按标的实际历史区间、行业特性和可验证假设确定参数，给出变化对估值的影响。缺少可靠现金流时说明为何不能给出估值。
 
 | 假设 | 基准 | 乐观 | 悲观 |
 | --- | --- | --- | --- |
@@ -137,21 +133,17 @@ ROEJQ 是加权平均口径）。编程入口：`strategies/factors/dupont.py:du
 
 个股/行业/市场？时间维度？投资风格（价值/成长/趋势/逆向）？分析深度（快速扫描 / 标准报告 / 深度尽调）？
 
-### Step 2: 获取基础数据（强制 9 项）
+### Step 2: 核对证据覆盖
 
-> ⚠️ **强制调用**：以下脚本**缺一不可**，遗漏任一项将导致报告置信度自动下调至"低"。
+按研究对象选择证据，记录来源、时点和缺口。复用同一标的、期间、复权口径与时点下可核验的结果。`stock.py` 已汇总行情、财务摘要、技术信号和评分，不能替代完整财报或原始 K 线。缺失、过期、粒度不够或信号冲突时补查。无依赖的查询可并行。
 
-```bash
-python3 scripts/quote.py <代码> -j                   # 1. 行情
-python3 scripts/finance.py <SH/SZ代码> -j            # 2. 财务
-python3 scripts/kline.py <代码> 240 60               # 3. K线
-python3 scripts/technical.py <代码> --classify       # 4. 技术分析（指标维度）
-python3 scripts/announcements.py <代码> [reports]    # 5. 公告/研报
-python3 scripts/events.py <代码> --days 60 -j        # 6. ★ 事件日历（业绩预告/分红/解禁/股东变动）必调
-python3 scripts/market_anchor.py --no-portfolio -j   # 7. ★ 市场环境锚定（大盘+板块+宽度）必调
-python3 scripts/sector.py <板块名> -j                # 8. ★ 板块强度（行业景气与轮动位置）多股时必调
-python3 scripts/stock.py <代码> -j                   # 9. ★ 综合评分（系统评级+买卖信号+5维融合）必调
-```
+| 研究内容 | 证据入口与边界 |
+| --- | --- |
+| 完整个股研究 | `python3 scripts/stock.py <代码> -j` 取得画像、综合评分和完整性；明确所用行情、财务、K 线及技术信号。 |
+| 估值、盈利质量 | 需多期财报时用 `python3 scripts/finance.py <代码> --periods 8 -j`；对比同业、核对行情用 `python3 scripts/quote.py <代码> -j --json-envelope`。 |
+| 图形、技术争议 | 按需查 `python3 scripts/kline.py <代码> 240 60 -j --json-envelope` 和 `python3 scripts/technical.py <代码> --classify -j`。 |
+| 个股事件和公告 | `python3 scripts/events.py <代码> --days 60 -j --json-envelope` 及 `python3 scripts/announcements.py <数字代码> -j --json-envelope`；卖方预期另查 `reports`。区分没有记录与请求失败。 |
+| 市场与板块 | `python3 scripts/market_anchor.py --no-portfolio -j` 提供大盘环境。个股相对强度需附股票代码；行业研究与多股比较核对 `python3 scripts/sector.py <板块> -j`。 |
 
 **事件日历规则**：`forecast_type=increase` 且 `change_midpoint > 50%` → 评级上跳候选（**需经信号冲突检测后生效**）；`decrease` 且 `< -30%` → 下调候选；公告日期 < 7 天 → 强催化，需在"核心观点"显著标注。
 
@@ -159,30 +151,21 @@ python3 scripts/stock.py <代码> -j                   # 9. ★ 综合评分（�
 
 **综合评分规则**：`stock.py` 综合评分是**多维度融合的最终结论**，与单维数据可能冲突；单维信号（业绩/事件/技术）与综合评分矛盾时**必须触发信号冲突检测**（见 Guardrails 规则 3.5）；综合评分 < 50 → **禁止评级上跳到 BUY**（除非 3 个以上独立维度强支撑）。
 
-### Step 3: 分模块分析（复用 `/stock full`，不重复实现）
+### Step 3: 融合分析
 
-直接调用 [`/stock <代码> full`](../stock/SKILL.md) 取其五层分析输出（结构见 `skills/_shared/contracts/stock.schema.json`；fundamental.rating 等按 `../_shared/references/five-layer.md` 从 finance/score 字段推导），仅融合以下增量证据：
-
-| 增量模块 | 数据来源 | 备注 |
-| --- | --- | --- |
-| 市场环境 | `scripts/market_anchor.py --no-portfolio -j` | 必须用此脚本获取 `regime`/`breadth`/`sector_strength` |
-| 板块景气 | `scripts/sector.py <板块> -j` | 叠加 `sector_view` 上下文 |
-| 事件催化 | `scripts/events.py <代码> --days 60 -j` | 业绩预告必须显式纳入评级考量 |
-| 持仓约束 | `/portfolio health`（如适用） | 叠加仓位计划上下文 |
-| 同业基准 | `scripts/quote.py <可比公司代码> -j` | 多股对比必须引用行业龙头 PE/PB 锚 |
-| 组合相关性 | `scripts/portfolio_correlation.py -j` | 多股配置权重需基于相关性矩阵 |
+个股报告复用 [五层框架](../_shared/references/five-layer.md) 与 `skills/_shared/contracts/stock.schema.json` 字段映射。已有 `/stock full` 结果时补足缺口，避免重跑或拼接两份报告。行业和市场研究按研究范围验证，不借单只股票的评分代替整体结论。用户要求组合配置时才引入持仓约束与 `python3 scripts/portfolio_correlation.py -j`。
 
 ### Step 4: 输出格式
 
 ```
 ═══════════════════════════════════════
   研究报告: 名称(代码)
-  投资建议: buy/hold/sell/observe
+  综合研判: 主要发现与适用条件
   置信度: 高/中/低 | 数据日期: YYYY-MM-DD
 ═══════════════════════════════════════
 
-## 核心观点（3-5 行）
-## 事件催化 (event_catalysts)          ★ 必出
+## 核心观点与关键反证
+## 事件催化 (event_catalysts)          个股报告必出
 ## 信号冲突声明 (signal_conflict)     ★ 强制（见 Guardrails 规则 3.5）
 ## 模块证据（市场/板块/基本面/估值/技术面/风险收益）
 ## 风险映射 (risk_map)
@@ -211,16 +194,16 @@ python3 scripts/stock.py <代码> -j                   # 9. ★ 综合评分（�
 - 综合建议需要体现分歧（看多 vs 看空），不做单一叙事。
 - 所有投资建议需附带"不构成投资建议"声明。
 
-### 强制流程规则
+### 证据与结论边界
 
-- **9 项基础数据必调**：quote / finance / kline / technical / announcements / **events / market_anchor / sector / stock**。任一缺失则报告置信度自动下调至"低"。
+- **按覆盖度判断**：缺少适用的关键证据时标明缺口、影响与低置信度，不以执行脚本的数量评分。`conclusions_allowed=false` 时只列事实与待确认项，不给评级、方向或仓位。成功查询但无相关事件不算取数失败。
 - **业绩预告必看（带冲突检测）**：`forecast_type=increase` 且 `change_midpoint > 50%` 时**触发评级上跳候选**，但**必须经规则 3.5 信号冲突检测后**才生效。预减规则对称。
 - **市场环境必查**：禁止用 `quote.py sh000001` 涨跌判断大盘强弱，必须用 `market_anchor.py` 的 `regime` 字段。`regime=sideways` 时定性必须为"震荡"而非"强势"。
 - **板块强度必查**：多股对比必须用 `sector.py` 查询板块强度，不能凭印象给"产业链联动"结论。
 - **同业基准必引**：估值对比至少引用 1 个行业龙头（如锂电→宁德时代 PE 锚），否则 PE/PB 数字无解读意义。
-- **事件催化章节必出**：报告必须包含 `event_catalysts` 章节，列出 30/60 天内的业绩预告、解禁、股东变动等关键事件。
+- **事件催化**：个股报告必须包含 `event_catalysts` 章节，列出 30/60 天内的业绩预告、解禁、股东变动等关键事件。
 - **配置权重必量化**：组合配置权重需基于 `portfolio_correlation.py` 相关性矩阵或显式给出量化依据，禁止"3:2:5"等直觉数字。
-- **综合评分必用**：必须调用 `stock.py` 获取"综合评分 + 系统评级 + 买卖信号"。综合评分是系统多维融合结果，**不可绕过**。
+- **个股综合评分**：完整个股报告使用 `stock.py` 的实际返回；评分为空时说明原因，不另造评分或绕过数据完整性限制。
 
 ### 规则 3.5 — 信号冲突检测（防止机械上跳评级）
 
@@ -252,7 +235,7 @@ python3 scripts/stock.py <代码> -j                   # 9. ★ 综合评分（�
 + KDJ 超买(K≥80)   → HOLD上限      → 等待           → observe
 ```
 
-**强制声明**：报告必须包含 `## 信号冲突声明` 章节，判定后给出"无冲突 / 中等冲突 / 高冲突"结论。
+**信号冲突声明**：报告中列出判定依据与影响。缺少判定所需数据时写“待核实”，不要当作“无冲突”。
 
 ```
 ## 信号冲突声明 (signal_conflict)

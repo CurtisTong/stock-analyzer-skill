@@ -1,8 +1,7 @@
 ---
 name: screener
-description: 选股策略。触发词：推荐几只股票、帮我选股、有什么好股票、筛股票、找便宜的好公司、哪些股票值得买、初始化股票池、刷新股票池。支持6种策略（均衡/质量价值/成长动量/防守低波/拐点修复/量价动量）多因子筛选，含股票池初始化。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
+description: A 股多因子选股、板块内筛选、生成候选清单或初始化与刷新股票池。支持均衡、质量价值、成长动量、防守低波、拐点修复和量价动量。验证策略历史表现用 backtest。AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.35.0
-model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/init_pool.py *) Bash(python3 scripts/refresh_pool.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Read(./scripts/data/sector_stocks.json) Read(./skills/_shared/references/*.md)
 ---
 
@@ -41,14 +40,14 @@ A 股选股策略系统：先排雷，再打分，最后给可执行跟踪清单
 
 使用中文。先输出入选名单和策略结论，再解释因子分、剔除原因和交易计划。涉及最新行情时必须运行脚本，不要凭记忆选股。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
 ### 一键深度分析（v2.4.0 新增）
 
-screener 输出后，对 Top 1-3 候选股自动提示可执行 `/stock <code>` 深度分析。用户说"分析一下"或"详细看看"时，自动对 Top 3 逐一执行五层分析：
+用户只要筛选名单时，给出排名依据和风险。要求联动分析时按用户指定标的或数量展开；未指定数量时可用 `--analyze` 默认的前 3 只。已有五层结果时直接复用，两种调用方式选其一：
 
 ```bash
-# screener 输出后，对 Top 3 自动执行
+# 已有筛选结果时，按需分析候选
 python3 scripts/stock.py <top1_code>
 python3 scripts/stock.py <top2_code>
 python3 scripts/stock.py <top3_code>
@@ -117,7 +116,7 @@ python3 scripts/quote.py sh000001,sh510300,sh510500,sh518880 -j
 
 ### Step 1: 运行选股脚本
 
-Claude Code 运行时工作目录即为项目根目录：
+以下命令从项目根目录运行：
 
 ```bash
 python3 scripts/screener.py --strategy balanced --top 10
@@ -175,10 +174,10 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 | 排名 | 代码 | 名称 | 行业 | 板块 | 总分 | 质量 | 估值 | 动量 | 流动性 | 波动率 | 红利 | 筹码 | PE | ROE | RSI | 20日% | 趋势 | 量价 |
 
 ## 跟踪条件
-- 买入触发:
+- 观察触发:
 - 失效条件:
-- 止损/降仓:
-- 仓位上限:
+- 下行风险:
+- 参考仓位上限（数据允许时）:
 ```
 
 ### Step 4: A 股约束

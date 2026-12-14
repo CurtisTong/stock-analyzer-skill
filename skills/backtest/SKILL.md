@@ -1,9 +1,7 @@
 ---
 name: backtest
-description: 策略回测。触发词：回测一下、策略效果怎么样、哪个策略好、验证选股策略、回测收益、对比策略表现、优化策略权重。验证6种策略的历史胜率/总收益/夏普/最大回撤等核心指标，支持基准对比、权重优化与 Walk-forward OOS 验证。
+description: 策略回测。用于验证选股策略的历史表现、比较策略与基准、分析收益和最大回撤、优化权重或做滚动样本外验证。仅问回测概念或指标含义时用 learn。
 version: 1.35.0
-model: glm-5.2
-disable-model-invocation: true
 allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/references/*.md) Read(./experts/*.md)
 ---
 
@@ -31,30 +29,32 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 /backtest --optimize                         # 优化权重（目标最大化夏普比率）
 /backtest --walk-forward                     # Walk-forward 滚动窗口 OOS 验证
 /backtest --walk-forward --oos-end-date 2026-11-27  # 历史截止（= --eval-end-date 同义别名）：日期轴与评估窗口只取到该日，不要求当日有收盘 bar
-/backtest --scenarios                        # 牛/震/熊情景分析
+/backtest --all --scenarios                  # 各策略近 1/3/6 月的多窗口对比
 /backtest --capital 100000 --commission 0.00025  # 成本参数（v1.25+：本金/佣金/印花税/滑点/最低佣金）
 ```
 
 ## 数据完整性字段（P0-4b）
 
-`--json` 的 dict 型结果（单策略回测 / 权重优化 / walk-forward）顶层带 `data_quality`：K 线不可用（返回 `error` 或缺少 `total_return_pct`）→ `kline` 域 `failed`，`conclusions_allowed=false`，此时不得据此给仓位建议或"可以买/加仓"类结论；`--all` 的多策略对比仍是裸数组（形状不变）。
+`--json` 模式从标准输出解析 JSON，进度和警告查看标准错误。核对退出码、`error`、`data_quality` 和 `data_warnings`。有效结果按模式区分：单策略检查 `total_return_pct`；滚动验证要求有效窗口及 `oos_total_return_pct`；权重优化要求非空 `all_results` 和有效的 `best_sharpe`（`-999` 是失败标记）。`conclusions_allowed=false` 时只报告事实和缺口，不给仓位或交易判断。
+
+`--all --json` 成功时返回按策略名索引的对象和 `disclaimer`，不把免责声明当作策略。若无有效策略，程序以状态码 1 退出，检查 `error_code` 和 `strategies`。逐项核对失败、指标、降级和验证状态，失败项不当作零收益。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 
 ## Instructions
 
-使用中文输出。先给结论（推荐策略 + 关键指标），再给数据证据。回测必须运行 `scripts/backtest.py`，不要凭记忆编造历史收益。
+明确要求回测、验证历史表现或对比策略时，按用户给定的股票池、策略、区间、基准和成本运行 `scripts/backtest.py`。例如“回测均衡策略近 60 天，对比沪深 300”对应 `python3 scripts/backtest.py --strategy balanced --days 60 --benchmark sh000300`。缺省值在报告中说明。只问原理、参数或解读已有结果时直接解释，不启动新回测。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+用中文说明实际区间、样本、成本、基准和关键指标。区分样本内、滚动样本外与策略验证状态，说明主要回撤和失效场景。只有用户需要时才比较全部策略、优化权重或运行额外场景。若同时要求多种独立模式，按 CLI 分支分别运行，不把未执行的模式写成已验证。
 
 ## Workflow Coordination
 
 - 上游来自 `screener`：验证选股策略的实际表现。
 - 上游来自 `market`：选择"适用市场"匹配的策略进行回测。
 - 下游到 `stock`：对回测表现最好的策略 Top 1-3 候选做五层验证。
-- 下游到 `portfolio`：根据回测结果决定调仓。
+- 下游到 `portfolio`：应用户要求分析组合影响，回测本身不改变持仓。
 
-输出包含：核心指标 + 各策略对比 + 优化后权重建议 + 报告尾行时间戳/数据源标记。
+对比、优化权重和情景分析只展示实际执行的结果。
 
 ## 执行命令
 
@@ -64,9 +64,9 @@ python3 scripts/backtest.py [参数]
 
 ## Output Format
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
-**单策略模式**依次输出（12 行指标 + 收益曲线 + 回撤图；与 CLI 打印逐行对应，不虚构列）：
+**单策略模式**按问题选取下列实际返回的指标。展示 CLI 原文时保持字段和顺序：
 
 - **总收益 / 平均收益 / 最大收益 / 最小收益**
 - **胜率**：正收益轮次占比
@@ -90,7 +90,7 @@ quality_value         +15.20   2.10    2.60    0.55    -7.50   61.9
 基准 sh000300         +10.00      -       -       -       -      -
 ```
 
-> 注意：年化收益率在引擎内部计算（用于卡玛/索提诺）但不打印；按模板渲染时**不得虚构「年化」列**。`--walk-forward` 的 OOS 窗口原因与 `--scenarios` 的情景收益均为独立输出段。
+> 注意：年化收益率在引擎内部计算（用于卡玛/索提诺）但不打印；按模板渲染时**不得虚构「年化」列**。`--walk-forward` 核实有效窗口与错误。`--scenarios` 仅在 `--all` 分支比较多个时间窗口，不能将其直接标为牛、震、熊。
 
 ## 策略说明
 
@@ -100,12 +100,12 @@ quality_value         +15.20   2.10    2.60    0.55    -7.50   61.9
 ## Guardrails
 
 **⚠️ 核心限制：**
-- 回测使用历史 K 线数据，但财务数据为当前快照（quality 因子有**轻微前瞻偏差**）。
+- 使用历史 K 线。质量因子按交易日筛选多期财报，优先按法定披露截止日判断可见性，并非逐笔核验实际公告日。报告期缺失或无法解析时仍存在前瞻偏差风险。
 - 回测收益不代表未来表现，仅供参考。
 - 默认使用股票池中的股票，可通过 `--codes` 指定。
 - `--optimize` 可能过拟合历史数据，建议 cross-validate 后再用于实盘。
-- 数据源失败时返回低置信度结论，不臆造历史价格。
-- 单次回测结果请至少对比 3 个市场环境（牛/震/熊）下表现再下结论。
+- 数据源失败时报告缺口，不臆造历史价格。`conclusions_allowed=false` 时仅列事实和待核项。
+- 单一区间只说明该样本表现。判断跨市场稳健性需要不同市场环境的可核实样本和样本外结果。
 
 ## 辅助专家引用
 

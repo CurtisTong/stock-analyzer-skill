@@ -37,7 +37,11 @@ cd stock-analyzer-skill
 
 ### 方式三：DeepSeek Harness（无需安装）
 
-在 DSH 中打开仓库即可：项目根 `.dsh/skills/` 已随仓库追踪，12 条入口指向 `skills/` 权威源；DSH 会话会自动发现技能，无需 `install.sh` 或重启。`/backtest` 保留源 frontmatter 的 `disable-model-invocation: true`，不会出现在模型自动选择目录里，但用户显式输入 `/backtest` 仍可调用。
+在 DSH 中打开仓库即可。项目根 `.dsh/skills/` 随仓库追踪，12 个入口均指向 `skills/`，包括 `backtest`，无需安装脚本。
+
+### 用自然语言或命令开始
+
+技能沿用当前会话模型。可以说“回测均衡策略近 60 天，对比沪深 300”，也可以输入 `/backtest --strategy balanced --days 60 --benchmark sh000300`。要看完整分析或专家分歧，直接说明即可，例如“请长短线专家一起讨论 sh600519”。
 
 ## 验证安装
 

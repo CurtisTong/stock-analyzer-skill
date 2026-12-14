@@ -6,8 +6,9 @@
 ## 文件清单
 
 | Schema | 用途 | 输出方 | 消费方 |
-| --- | --- |
+| --- | --- | --- | --- |
 | `stock.schema.json` | 个股五层分析完整输出 | `/stock full` / `/stock debate` | `/portfolio` / `/research` |
+| `technical.schema.json` | 技术指标和信号 | `/stock-technical` | `/stock` / `/research` |
 | `market.schema.json` | 大盘复盘输出 | `/market` | `/portfolio` / `/research` |
 | `sector.schema.json` | 板块分析输出 | `/sector` | `/portfolio` / `/research` |
 | `portfolio.schema.json` | 持仓健康/调仓输出 | `/portfolio` | `/portfolio-web` |
@@ -20,8 +21,8 @@
 ```markdown
 ## 输出格式
 
-输出符合 [`skills/_shared/contracts/stock.schema.json`](./stock.schema.json)，
-首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `_shared/references/output-template.md`。
+JSON 输出按 [stock 契约](../_shared/contracts/stock.schema.json) 返回，不加入展示文字。
+分析报告保留数据完整性首行，在正文开头回答问题，页脚注明来源、时间和风险。见 [统一输出规范](../_shared/references/output-template.md)。
 ```
 
 ### Python 校验

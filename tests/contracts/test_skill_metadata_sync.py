@@ -1,9 +1,9 @@
 """
-SKILL.md 元数据校验：13 个 skill 的 frontmatter 与结构一致性。
+SKILL.md 元数据校验：项目技能的 frontmatter 与结构一致性。
 
 校验项：
-  1. frontmatter 必填字段存在（name、description）
-  2. frontmatter 可选字段（version、model、allowed-tools）合理
+  1. frontmatter 必填字段存在（name、description、version）
+  2. 技能沿用会话模型，可由模型或用户调用，工具路径有效
   3. name 字段跟目录名一致
   4. description 长度 ≤ 250 字符（社区最佳实践）
   5. description 不含硬编码命令字面量（/skill-name）
@@ -40,12 +40,6 @@ EXPECTED_SKILLS = {
     "learn",
     "research",
 }
-
-# 命令式 skill：允许 disable-model-invocation 且 description 可短
-COMMAND_LIKE_SKILLS = {"backtest", "stock-help"}
-
-# 推荐的 model 值
-ALLOWED_MODELS = {"haiku", "sonnet", "opus", "glm-5.2"}
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -84,7 +78,7 @@ def get_skill_files():
 
 
 def test_all_expected_skills_present():
-    """13 个 skill 都存在。"""
+    """技能目录与清单一致。"""
     actual = {p.parent.name for p in get_skill_files()}
     missing = EXPECTED_SKILLS - actual
     extra = actual - EXPECTED_SKILLS
@@ -136,13 +130,18 @@ def test_description_no_command_trigger_pattern(skill_path):
 
 
 @pytest.mark.parametrize("skill_path", get_skill_files(), ids=lambda p: p.parent.name)
-def test_model_field_valid(skill_path):
-    """如果指定 model，必须是 haiku/sonnet/opus。"""
-    text = skill_path.read_text(encoding="utf-8")
-    fm = parse_frontmatter(text)
-    model = fm.get("model")
-    if model is not None:
-        assert model in ALLOWED_MODELS, f"{skill_path.parent.name}: model={model} 不在 {ALLOWED_MODELS}"
+def test_skill_uses_session_model(skill_path):
+    """项目技能不覆盖用户选择的会话模型。"""
+    fm = parse_frontmatter(skill_path.read_text(encoding="utf-8"))
+    assert "model" not in fm, "删除技能级 model 绑定，沿用当前会话模型"
+
+
+@pytest.mark.parametrize("skill_path", get_skill_files(), ids=lambda p: p.parent.name)
+def test_skill_invocation_modes(skill_path):
+    """保留自然语言路由和显式斜杠命令两种入口。"""
+    fm = parse_frontmatter(skill_path.read_text(encoding="utf-8"))
+    assert fm.get("disable-model-invocation", False) is False
+    assert fm.get("user-invocable", True) is True
 
 
 # <SYNC-SKILL-VERSIONS:START>
