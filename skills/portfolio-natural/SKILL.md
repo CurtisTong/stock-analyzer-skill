@@ -1,7 +1,7 @@
 ---
 name: portfolio-natural
 description: 将“我买了”“卖了一半”“再加一手”“清仓”等口语记账请求解析为持仓命令，补齐歧义并确认后交给 portfolio。查看持仓风险或讨论调仓方案直接用 portfolio。
-version: 1.36.0
+version: 1.37.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/portfolio_web.py *) Read(./scripts/data/portfolio.json) Read(./skills/_shared/references/*.md)
 ---
 

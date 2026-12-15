@@ -1,7 +1,7 @@
 ---
 name: stock-help
 description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查找功能、参数和组合用法。投资概念教学用 learn。
-version: 1.36.0
+version: 1.37.0
 ---
 
 # /stock-help · Stock Analyzer 帮助
