@@ -3,18 +3,28 @@
 from common import data_quality as dq
 from portfolio.attribution import BENCHMARK_CODE, portfolio_attribution
 from portfolio.health_report import _fetch_technical_features
+from portfolio.quotes import QuoteSnapshot, watchlist_quote_note
 from portfolio.review_data import DailyHistory
 from portfolio.stress import MIN_RETURN_DAYS, stress_test
 
 
 def daily_review(
-    manager, quotes: dict, *, days: int = 20, risk_days: int = 120, benchmark: str = BENCHMARK_CODE
+    manager,
+    quotes: dict,
+    *,
+    days: int = 20,
+    risk_days: int = 120,
+    benchmark: str = BENCHMARK_CODE,
+    use_cache: bool = True,
 ) -> dict:
     if days < 2 or risk_days < MIN_RETURN_DAYS:
         raise ValueError(f"归因至少 2 根日线，压力测试至少 {MIN_RETURN_DAYS} 个收益日")
     positions = manager.get_positions()
     account = "示例持仓" if manager.is_example else ("模拟盘" if manager.is_virtual else "实盘")
-    history = DailyHistory(max(60, days, risk_days + 1))
+    if not isinstance(quotes, QuoteSnapshot):
+        codes = [p["code"] for p in positions + manager.get_watchlist() if p.get("code")]
+        quotes = QuoteSnapshot(quotes, codes)
+    history = DailyHistory(max(60, days, risk_days + 1), use_cache=use_cache)
     technical = _fetch_technical_features(positions, quotes, history=history)
     health = manager.health_report(quotes=quotes, technical_features=technical, auto_technical=False)
     attribution = portfolio_attribution(positions, quotes, benchmark, days, history=history)
@@ -51,9 +61,9 @@ def daily_review(
         degraded.append("kline")
     if checks:
         degraded.append("portfolio")
-    sources = {str(q["source"]) for q in quotes.values() if isinstance(q, dict) and q.get("source")}
+    sources = {str(source) for source in quality["winners_by_code"].values() if source}
     providers = {source for row in history.evidence.values() for source in row["sources"]}
-    count = len(positions)
+    count = len(quality["requested_codes"])
     missing_codes = set(health["missing_quote_codes"] + health["degraded_quote_codes"])
     domains = ("quote", "kline", "portfolio")
     result = dq.envelope(
@@ -75,6 +85,7 @@ def daily_review(
         degraded=degraded,
         row_stats={"quote": (len(missing_codes), count)},
     )
+    result["data_quality"].update(quotes.coverage(positions))
     result["conclusions_allowed"] = result["data_quality"]["conclusions_allowed"]
     return result
 
@@ -88,6 +99,8 @@ def format_daily_review(result: dict) -> str:
         lines.extend(f"- {item}" for item in result["checks"][:4])
         if len(result["checks"]) > 4:
             lines.append(f"另有 {len(result['checks']) - 4} 项，完整清单见 `daily -j`。")
+    if note := watchlist_quote_note(health):
+        lines.append(note)
     if totals["pnl"] is not None:
         lines.append(f"持仓市值 {totals['value']:,.0f} 元，浮动盈亏 {totals['pnl']:+,.0f} 元。")
     else:

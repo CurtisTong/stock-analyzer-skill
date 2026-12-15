@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
-from .types import QUOTE_VALUATION_FIELDS, Quote, KlineBar, FinanceRecord, FinanceMeta
+from .types import QUOTE_VALUATION_FIELDS, Quote, QuoteBatch, QuoteEvidence, KlineBar, FinanceRecord, FinanceMeta
 from .config import get_config
 
 
@@ -131,8 +131,7 @@ def get_last_fallback_chain(domain: str = "quote", code: str | None = None) -> l
     code: 指定标的时返回**该标的**的链（v1.24.0 复审修复）。不传则返回
     该域最近一次 fetch 的链（兼容旧行为）。
 
-    注意：缓存命中路径不经过 manager，不会产生新的降级事件——此时应传
-    code 查询该标的自己的历史链，而不是拿到别的标的的链。
+    这里只提供管理器历史。报价请求（包括缓存、批量）以 Quote.evidence 为准。
     """
     try:
         _load_fetchers()
@@ -152,7 +151,7 @@ def get_last_success_provider(domain: str = "quote", code: str | None = None) ->
 
     降级链只回答"谁失败、为什么切"，本函数回答"最后是谁供的数"，
     供 data_quality.sources 与报告首行展示真实数据源。
-    缓存命中路径不经过 manager，返回 None（此时应显示"缓存"或"未记录"）。
+    缓存和批量请求不刷新此历史，报价来源以 Quote.evidence 为准。
     """
     try:
         _load_fetchers()
@@ -168,6 +167,11 @@ def get_last_success_provider(domain: str = "quote", code: str | None = None) ->
 
 def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
     """获取单只股票行情。"""
+    return _get_quote_with_failures(code, use_cache)[0]
+
+
+def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, list[dict]]:
+    """批量请求即使没有可返回的 Quote 也能保留失败链。"""
     _load_fetchers()
     assert _quote_manager is not None
     get_config()
@@ -188,19 +192,27 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
             # 见 get_finance() 同款模式（缓存 result 而非 to_dict()）。
             # P1-3：请求侧代码是权威身份，缓存命中也必须透传（否则 sh000001
             # 会被缓存里的裸代码归一化成 sz000001）。
-            return _dict_to_quote(cached, code)
+            quote = _dict_to_quote(cached, code)
+            quote.fetch_time = cached.get("fetch_time") or ""
+            cached_chain = cached.get("_fallback_chain")
+            chain = cached_chain if isinstance(cached_chain, list) else None
+            quote.evidence = QuoteEvidence(quote.source, chain, cache_hit=True)
+            return quote, []
 
-    result = _quote_manager.fetch(code)
-    if result is None or not isinstance(result, dict):
-        return None
+    result, provider, chain = _quote_manager.fetch_with_evidence(code)
+    if not isinstance(result, dict):
+        return None, chain
 
     # P1（2026-11-27 review §4.3）：取数时刻在**进入缓存之前**固化。
     # 直连路径（use_cache=False）与缓存写盘共用同一份 dict，保证两条路径的
     # fetch_time 都是"数据取回时刻"，而不是"解析/读取时刻"。
     result = _stamp_fetch_time(result)
+    result["source"] = result.get("source") or provider or ""
+    result["_fallback_chain"] = chain
 
     # P1-3：以请求侧归一化代码为身份，fetcher 回包 code 只做校验/日志。
     quote = _dict_to_quote(result, code)
+    quote.evidence = QuoteEvidence(quote.source, chain)
 
     if use_cache and quote.has_basic_data():
         # 缓存 fetcher 原始 dict（未归一化），读取时由 _dict_to_quote 单次归一化，
@@ -209,7 +221,7 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
         # fetch_time 才不会被 _dict_to_quote 的 `or _now_iso()` 兜底成读取时刻。
         cache.set_json(key, result)
 
-    return quote
+    return quote, []
 
 
 # 批量行情阈值：小于该数量走逐只并行（简单、已缓存），大于等于走腾讯批量
@@ -247,7 +259,11 @@ def _get_quotes_tencent_batch(codes: list) -> dict:
         try:
             # P1（§4.3）：批量路径同样固化取数时刻（本路径不落盘，但 Quote.fetch_time
             # 必须与真实取数时刻一致，不能被解析时刻替代）。
-            out[normalize_quote_code(requested)] = _dict_to_quote(_stamp_fetch_time(d), requested)
+            stamped = _stamp_fetch_time(d)
+            stamped["source"] = "tencent"
+            quote = _dict_to_quote(stamped, requested)
+            quote.evidence = QuoteEvidence(quote.source, [])
+            out[normalize_quote_code(requested)] = quote
         except Exception as exc:
             from common.exceptions import log_silent_fallback
 
@@ -266,22 +282,20 @@ def get_quotes(codes: list, use_cache: bool = True) -> list:
     """
     from common import parallel_map, normalize_quote_code
 
-    n = len(codes)
-    if n >= _TENCENT_BATCH_THRESHOLD:
-        normalized = [normalize_quote_code(c) for c in codes]
-        batch = _get_quotes_tencent_batch(normalized)
-        missing = [c for c in normalized if c not in batch]
-        if missing:
-            timeout = min(30 + (len(missing) // 500) * 10, 120)
-            results = parallel_map(lambda c: get_quote(c, use_cache), missing, timeout=timeout)
-            for q in results.values():
-                if q is not None:
-                    batch[normalize_quote_code(q.code)] = q
-        return list(batch.values())
-
-    timeout = min(30 + (n // 500) * 10, 120)
-    results = parallel_map(lambda c: get_quote(c, use_cache), codes, timeout=timeout)
-    return [q for q in results.values() if q is not None]
+    normalized = [normalize_quote_code(c) for c in codes]
+    batch = _get_quotes_tencent_batch(normalized) if len(codes) >= _TENCENT_BATCH_THRESHOLD else {}
+    missing = [c for c in normalized if c not in batch]
+    failures = {}
+    if missing:
+        timeout = min(30 + (len(missing) // 500) * 10, 120)
+        results = parallel_map(lambda c: _get_quote_with_failures(c, use_cache), missing, timeout=timeout)
+        for code, result in results.items():
+            quote, chain = result or (None, [])
+            if quote is None:
+                failures[code] = chain
+            else:
+                batch[code] = quote
+    return QuoteBatch(batch.values(), failures)
 
 
 # ---------- P2-3/P2-7：收盘后"当日盘中 K 线"缓存穿透 ----------
@@ -605,6 +619,35 @@ def _is_valid_records(records) -> bool:
     return False
 
 
+def _finance_records(raw: list, periods: int, *, cached: bool) -> tuple[list[FinanceRecord], FinanceMeta]:
+    """缓存和直取使用同一套原始单位转换、时点与期数判定。"""
+    invalid: set[str] = set()
+    records = [_dict_to_finance(row, invalid_fields=invalid) for row in raw if isinstance(row, dict)]
+    if len(records) < len(raw):
+        invalid.add("record")
+    source = str(records[0].source or "") if records else ""
+    truncated = len(records) < periods
+    fallback = source if truncated and "akshare" in source.lower() else ""
+    if not _is_valid_records(records):
+        invalid.update(f for f in _CORE_VALID_FIELDS if not any(getattr(r, f, None) for r in records))
+    # 没有抓取时间的旧缓存不能用读取时刻冒充取数时间。
+    if cached:
+        for row, record in zip((item for item in raw if isinstance(item, dict)), records):
+            if not row.get("fetch_time"):
+                record.fetch_time = ""
+    return records, FinanceMeta(
+        source=source,
+        fallback_source=fallback,
+        requested_periods=periods,
+        actual_periods=len(records),
+        is_periods_truncated=truncated,
+        is_degraded=bool(invalid or fallback or not records),
+        degraded_fields=sorted(invalid),
+        cache_hit=cached,
+        fetch_time=records[0].fetch_time if records else "",
+    )
+
+
 def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[list, "FinanceMeta"]:
     """获取财务数据 + 元信息。
 
@@ -642,35 +685,22 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
     key = cache.cache_key_for_stock("finance", code, periods=periods)
     zero_key = f"{key}_zero"
 
-    meta = FinanceMeta(
-        requested_periods=periods,
-        actual_periods=0,
-        fetch_time=_now_iso(),
-        cache_hit=False,
-    )
-
     if use_cache:
         cached = cache.get_json(key, cfg.finance_cache_ttl)
         # P1-2 (2026-11-21 review §3.1 #2)：用 is not None 区分“未命中”与“缓存了空列表/空内容”。
         # 原 if cached: 让空列表/falsy 载荷永远穿透，防穿透短缓存与 TTL 全部失效。
-        if cached is not None:
-            records = [_dict_to_finance(r) for r in cached]
+        if isinstance(cached, list):
+            records, meta = _finance_records(cached, periods, cached=True)
             if _is_valid_records(records):
-                meta.cache_hit = True
-                meta.actual_periods = len(records)
-                meta.source = records[0].source if records else ""
                 return records, meta
         # P1-2：主 key 未命中 **或** 命中但全无效，都要读 zero_key 防穿透短缓存。
         # 原实现把 zero_key 检查嵌在 `if cached:` 内且用 `if zero_cached:` 判空，
         # 而写入的是 []——主 key 未命中（全源失败路径只写 zero_key）时永远不会读，
         # 空列表又 falsy，导致 5 分钟短缓存双重失效，全市场预取放大为雪崩重试。
         zero_cached = cache.get_json(zero_key, 300)  # 5 分钟短缓存
-        if zero_cached is not None:
-            meta.cache_hit = True
-            records = [_dict_to_finance(r) for r in zero_cached]
-            meta.actual_periods = len(records)
+        if isinstance(zero_cached, list):
+            records, meta = _finance_records(zero_cached, periods, cached=True)
             meta.is_degraded = True
-            meta.degraded_fields = list(_CORE_VALID_FIELDS)
             return records, meta
 
     result = _finance_manager.fetch(code, periods=periods)
@@ -678,7 +708,7 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
         # fetch 返回空（所有源无响应）写 zero_key 防穿透
         if use_cache:
             cache.set_json(zero_key, [])
-        meta.is_degraded = True
+        _, meta = _finance_records([], periods, cached=False)
         meta.last_error = str(_finance_manager.last_error) if _finance_manager.last_error else "all sources empty"
         return [], meta
 
@@ -697,24 +727,9 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
     # 的 `or _now_iso()` 改写成"读取时刻"，财务数据的实际新鲜度不可追溯。
     result = _stamp_fetch_time(result)
 
-    records = [_dict_to_finance(r) for r in result if isinstance(r, dict)]
-    meta.actual_periods = len(records)
-    meta.source = records[0].source if records else ""
-    if not _is_valid_records(records):
-        # 部分字段缺失：标记 degraded 但不缓存（让 manager 切源重试）
-        meta.is_degraded = True
-        for f in _CORE_VALID_FIELDS:
-            if not any(getattr(r, f, None) for r in records):
-                meta.degraded_fields.append(f)
+    records, meta = _finance_records(result, periods, cached=False)
+    if not _is_valid_records(records) or meta.degraded_fields:
         return records, meta
-
-    # 检查是否被截断（actual < requested）
-    if len(records) < periods:
-        meta.is_periods_truncated = True
-        # 推断降级源：akshare 固定返回 4 期，>4 请求时被截断即降级
-        if "akshare" in (meta.source or "").lower():
-            meta.fallback_source = meta.source
-            meta.is_degraded = True
 
     if use_cache and records:
         # 缓存原始 fetcher 输出（元单位），非 to_dict()（亿元），
@@ -1032,14 +1047,15 @@ def _normalize_period_type(raw: str) -> str:
     return _PERIOD_TYPE_MAP.get(raw.strip(), "")
 
 
-def _dict_to_finance(d: dict) -> FinanceRecord:
+def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> FinanceRecord:
     """将 fetcher 返回的 dict 转为 FinanceRecord，支持东财原始字段名映射。
 
     (2026-07-21): 数值字段在 fetcher 缺数据时返回 None（不再 0.0），
     区分"未披露/字段映射失败"和"真为 0"。
     业务层须 None-aware：见 business/、strategies/factors/ 等消费方。
     """
-    to_float, to_int = _get_common_helpers()
+    from common.data_quality import finite_number
+
     FIELD_MAP = _FINANCE_FIELD_MAP
 
     def _find(candidates, default=""):
@@ -1048,27 +1064,32 @@ def _dict_to_finance(d: dict) -> FinanceRecord:
                 return d[k]
         return default
 
-    def _maybe_float(candidates) -> float | None:
+    def _maybe_float(field: str) -> float | None:
         """None 透传：缺数据/字段映射失败时返回 None，不再 0.0。
 
         与 to_float(default=0.0) 的关键区别：None 不会被静默还原为 0.0。
         """
-        v = _find(candidates)
-        return None if v in (None, "", "-") else to_float(v)
+        v = _find(FIELD_MAP[field])
+        if v in (None, "", "-"):
+            return None
+        number = finite_number(v.replace(",", "") if isinstance(v, str) else v)
+        if number is None and invalid_fields is not None:
+            invalid_fields.add(field)
+        return float(number) if number is not None else None
 
     # 绝对值字段：东财返回"元"，/1e8 转亿元（保留 2 位）；缺数据 → None
     _YI = 1e8
 
-    def _yi(candidates) -> float | None:
-        raw = _maybe_float(candidates)
+    def _yi(field: str) -> float | None:
+        raw = _maybe_float(field)
         return None if raw is None else round(raw / _YI, 2)
 
-    total_revenue = _yi(FIELD_MAP["total_revenue"])
-    parent_net_profit = _yi(FIELD_MAP["parent_net_profit"])
-    deducted_net_profit = _yi(FIELD_MAP["deducted_net_profit"])
-    total_liability = _yi(FIELD_MAP["total_liability"])
-    inventory = _yi(FIELD_MAP["inventory"])  # 存货（元->亿）
-    debt_ratio = _maybe_float(FIELD_MAP["debt_ratio"])
+    total_revenue = _yi("total_revenue")
+    parent_net_profit = _yi("parent_net_profit")
+    deducted_net_profit = _yi("deducted_net_profit")
+    total_liability = _yi("total_liability")
+    inventory = _yi("inventory")  # 存货（元->亿）
+    debt_ratio = _maybe_float("debt_ratio")
 
     # 计算字段：会计恒等式 资产=负债+权益，无需总股本
     # 边界保护：debt_ratio 缺失/<=0/>100 时不推导，避免除零或负净资产
@@ -1081,21 +1102,21 @@ def _dict_to_finance(d: dict) -> FinanceRecord:
     return FinanceRecord(
         report_date=str(_find(FIELD_MAP["report_date"]))[:10],
         period_type=_normalize_period_type(str(_find(FIELD_MAP["period_type"]))),
-        eps=_maybe_float(FIELD_MAP["eps"]),
-        roe=_maybe_float(FIELD_MAP["roe"]),
-        revenue_yoy=_maybe_float(FIELD_MAP["revenue_yoy"]),
-        net_profit_yoy=_maybe_float(FIELD_MAP["net_profit_yoy"]),
-        gross_margin=_maybe_float(FIELD_MAP["gross_margin"]),
-        net_margin=_maybe_float(FIELD_MAP["net_margin"]),
+        eps=_maybe_float("eps"),
+        roe=_maybe_float("roe"),
+        revenue_yoy=_maybe_float("revenue_yoy"),
+        net_profit_yoy=_maybe_float("net_profit_yoy"),
+        gross_margin=_maybe_float("gross_margin"),
+        net_margin=_maybe_float("net_margin"),
         debt_ratio=debt_ratio,
-        bps=_maybe_float(FIELD_MAP["bps"]),
-        ocf_per_share=_maybe_float(FIELD_MAP["ocf_per_share"]),
-        goodwill=_maybe_float(FIELD_MAP["goodwill"]),
-        pledge_ratio=_maybe_float(FIELD_MAP["pledge_ratio"]),
-        goodwill_ratio=_maybe_float(FIELD_MAP["goodwill_ratio"]),
-        consecutive_dividend_years=to_int(_find(FIELD_MAP["consecutive_dividend_years"])),
-        major_shareholder_reduction=_maybe_float(FIELD_MAP["major_shareholder_reduction"]),
-        violation_penalty=_maybe_float(FIELD_MAP["violation_penalty"]),
+        bps=_maybe_float("bps"),
+        ocf_per_share=_maybe_float("ocf_per_share"),
+        goodwill=_maybe_float("goodwill"),
+        pledge_ratio=_maybe_float("pledge_ratio"),
+        goodwill_ratio=_maybe_float("goodwill_ratio"),
+        consecutive_dividend_years=int(_maybe_float("consecutive_dividend_years") or 0),
+        major_shareholder_reduction=_maybe_float("major_shareholder_reduction"),
+        violation_penalty=_maybe_float("violation_penalty"),
         audit_opinion=str(_find(FIELD_MAP["audit_opinion"])),
         source=d.get("source", ""),
         # P1（§4.3）：财务同样由 get_finance() 的 _stamp_fetch_time() 固化取数时刻，
@@ -1109,15 +1130,15 @@ def _dict_to_finance(d: dict) -> FinanceRecord:
         total_assets=total_assets,
         net_assets=net_assets,
         # 偿债能力 + 季度环比（保留 2 位小数，与绝对值精度一致）
-        quick_ratio=(None if (v := _maybe_float(FIELD_MAP["quick_ratio"])) is None else round(v, 2)),
-        current_ratio=(None if (v := _maybe_float(FIELD_MAP["current_ratio"])) is None else round(v, 2)),
-        deducted_np_yoy=(None if (v := _maybe_float(FIELD_MAP["deducted_np_yoy"])) is None else round(v, 2)),
-        deducted_np_q_yoy=(None if (v := _maybe_float(FIELD_MAP["deducted_np_q_yoy"])) is None else round(v, 2)),
-        revenue_qoq=(None if (v := _maybe_float(FIELD_MAP["revenue_qoq"])) is None else round(v, 2)),
-        profit_qoq=(None if (v := _maybe_float(FIELD_MAP["profit_qoq"])) is None else round(v, 2)),
+        quick_ratio=(None if (v := _maybe_float("quick_ratio")) is None else round(v, 2)),
+        current_ratio=(None if (v := _maybe_float("current_ratio")) is None else round(v, 2)),
+        deducted_np_yoy=(None if (v := _maybe_float("deducted_np_yoy")) is None else round(v, 2)),
+        deducted_np_q_yoy=(None if (v := _maybe_float("deducted_np_q_yoy")) is None else round(v, 2)),
+        revenue_qoq=(None if (v := _maybe_float("revenue_qoq")) is None else round(v, 2)),
+        profit_qoq=(None if (v := _maybe_float("profit_qoq")) is None else round(v, 2)),
         # 存货/营运能力
-        inventory_turnover=(None if (v := _maybe_float(FIELD_MAP["inventory_turnover"])) is None else round(v, 4)),
-        inventory_days=(None if (v := _maybe_float(FIELD_MAP["inventory_days"])) is None else round(v, 1)),
+        inventory_turnover=(None if (v := _maybe_float("inventory_turnover")) is None else round(v, 4)),
+        inventory_days=(None if (v := _maybe_float("inventory_days")) is None else round(v, 1)),
         inventory=inventory,
     )
 

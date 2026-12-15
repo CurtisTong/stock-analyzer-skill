@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 from common.cli_base import create_parser, handle_errors
-from common.exceptions.silent_fallback import log_silent_fallback
+from portfolio.quotes import QuoteSnapshot
+from portfolio.review_data import DailyHistory
 
 
 def _load_account(virtual: bool):
@@ -30,22 +31,14 @@ def _load_account(virtual: bool):
     return manager.get_positions(), kind
 
 
-def _quotes(codes: list) -> dict:
-    """批量取最新行情；失败时为对应持仓缺失，交由下游披露覆盖率。"""
-    from common.data_quality import envelope_rows
-    from common.utils import normalize_quote_code
-    from data import get_quotes
+def _quotes(codes: list, *, use_cache: bool = True) -> dict:
+    return QuoteSnapshot.fetch(codes, use_cache=use_cache)
 
-    if not codes:
-        return {}
-    try:
-        requested = list(dict.fromkeys(normalize_quote_code(code) for code in codes))
-        rows = [q.to_dict() for q in get_quotes(requested) if q]
-    except Exception as exc:
-        log_silent_fallback("portfolio_review.get_quotes", exc)
-        return {}
-    selected = envelope_rows(rows, expected_codes=requested)["rows"]
-    return {row["code"]: row for row in selected}
+
+def _review_quotes(entries, no_cache):
+    codes = [p["code"] for p in entries if p.get("code")]
+    quotes = _quotes(codes, use_cache=False) if no_cache else _quotes(codes)
+    return quotes if isinstance(quotes, QuoteSnapshot) else QuoteSnapshot(quotes, codes)
 
 
 def cmd_daily(args):
@@ -56,8 +49,15 @@ def cmd_daily(args):
     if args.days < 2 or args.risk_days < MIN_RETURN_DAYS:
         raise ValueError(f"归因至少 2 根日线，压力测试至少 {MIN_RETURN_DAYS} 个收益日")
     manager = PortfolioManager(virtual=args.virtual)
-    codes = [p["code"] for p in manager.get_positions() + manager.get_watchlist() if p.get("code")]
-    result = daily_review(manager, _quotes(codes), days=args.days, risk_days=args.risk_days, benchmark=args.benchmark)
+    no_cache = getattr(args, "no_cache", False)
+    result = daily_review(
+        manager,
+        _review_quotes(manager.get_positions() + manager.get_watchlist(), no_cache),
+        days=args.days,
+        risk_days=args.risk_days,
+        benchmark=args.benchmark,
+        use_cache=not no_cache,
+    )
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     else:
@@ -70,13 +70,17 @@ def cmd_attribution(args):
     if args.days < 2:
         raise ValueError("归因窗口至少为 2 根日线")
     positions, account = _load_account(args.virtual)
+    no_cache = getattr(args, "no_cache", False)
+    quotes = _review_quotes(positions, no_cache)
     result = portfolio_attribution(
         positions,
-        _quotes([p["code"] for p in positions if p.get("code")]),
+        quotes,
         benchmark=args.benchmark,
         period_days=args.days,
+        history=DailyHistory(args.days, use_cache=False) if no_cache else None,
     )
     result["account"] = account
+    result["quote_quality"] = quotes.coverage(positions)
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return
@@ -90,6 +94,7 @@ def cmd_stress(args):
     if args.days < MIN_RETURN_DAYS:
         raise ValueError(f"压力测试回看至少 {MIN_RETURN_DAYS} 个交易日，当前 {args.days}")
     positions, account = _load_account(args.virtual)
+    no_cache = getattr(args, "no_cache", False)
     customs = []
     if args.market_shock is not None or args.sector_shock is not None:
         customs.append(
@@ -101,14 +106,17 @@ def cmd_stress(args):
                 "sector_shock": (args.sector_shock or 0) / 100,
             }
         )
+    quotes = _review_quotes(positions, no_cache)
     result = stress_test(
         positions,
-        _quotes([p["code"] for p in positions if p.get("code")]),
+        quotes,
         benchmark=args.benchmark,
         days=args.days,
         customs=customs,
+        history=DailyHistory(args.days + 1, use_cache=False) if no_cache else None,
     )
     result["account"] = account
+    result["quote_quality"] = quotes.coverage(positions)
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return
@@ -168,6 +176,7 @@ def main():
     stress.add_argument("--label", help="自定义情景名称")
     stress.add_argument("--top", type=int, default=3, help="每情景展示主要贡献个数（默认 3）")
     for command in (daily, attribution, stress):
+        command.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS, help="禁用行情与日线缓存")
         command.add_argument("--benchmark", default="sh000300", help="基准指数代码（默认沪深300）")
         command.add_argument("--virtual", action="store_true", help="使用模拟盘账户（默认实盘）")
         command.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)

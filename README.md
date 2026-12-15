@@ -719,17 +719,15 @@ scripts/
 <details>
 <summary><b>Q：数据源挂了怎么办？</b></summary>
 
-```text
-【症状】某个 /stock 或 /market 命令长时间无输出；或某些字段显示 N/A、提示"数据缺失"。
-【根因】多为某个上游 API 临时限频或故障（约 30% 交易所限频，70% 本地网络/DNS）——这是工具侧的数据源问题，不是你操作错了。
-【下一步】
- ① 等 60 秒再跑一次，熔断器会在这段时间恢复；
- ② 仍缺数据时切到预置快照：python3 scripts/init_pool.py --default；
- ③ 查看各数据源当前状态：python3 scripts/monitor.py --sources；
- ④ 持续失败请带「命令 + 报错原文」到 GitHub issue 上报。
+先看报告中的缺失标的和降级原因。需要进一步区分配置问题和返回内容异常时，可单独检查一个标的。
+
+```bash
+python3 scripts/monitor.py --sources -j                            # 查看配置和熔断状态，不联网
+python3 scripts/monitor.py --probe --code 600519 --domain quote -j  # 实际检查报价
+python3 scripts/finance.py -c 600519,000001 --periods 4 -j --json-envelope
 ```
 
-内置 fetcher 会按优先级自动故障转移（行情域实测顺序：腾讯 → 东财 → 新浪 → 雪球 → 同花顺 → efinance → AkShare → tushare → pytdx → yfinance），单源失败一般不影响整体。
+`--probe` 可选 `quote`、`kline` 或 `finance`，省略 `--domain` 时检查三项。自动化任务可加 `--strict`，出现缺失或降级时退出码为 1。批量核对财报时，`finance_meta` 会列出每只股票的报告期数和待核原因。
 
 </details>
 

@@ -75,25 +75,32 @@ python3 scripts/quote.py @data/watchlist.txt             # 从文件读取
 python3 scripts/quote.py sh600989 -j                    # JSON 输出
 ```
 
+批量核对时加 `-j --json-envelope`。`data_quality.requested_codes` 按首次请求顺序去重。`missing_codes` 表示无有效价格，`degraded_codes` 表示有价但存在降级或时效问题。`winners_by_code`、`sources_detail_by_code` 记录本次报价的实际来源与失败原因。`cache_hit_by_code`、`unknown_chain_codes` 在有缓存证据时提供。旧缓存缺少降级链时，不能当成直接取数成功。
+
 ### finance.py - 财务数据查询
 
 ```bash
-python3 scripts/finance.py <code> [-c <codes>] [-j]
+python3 scripts/finance.py SH600989 --periods 4
+python3 scripts/finance.py -c SH600989,SZ000807 -j --json-envelope
+python3 scripts/finance.py 600519 --periods 8 -j --no-cache
 ```
 
-参数：
+- 默认取最近 4 期。`--periods` 需要正整数。代码按交易所前缀归一化后去重。
+- `-j` 保留以证券代码为键的财报列表。`-j --json-envelope` 额外提供 `records`、`finance_meta`、`data_quality` 与免责声明。`--no-cache` 跳过财务磁盘缓存。
+- `finance_meta` 逐股记录来源、抓取时间、缓存命中、报告日期、实际行数、独立报告期数和 `reasons`。重复、乱序、未来或已过期的报告期会限制结论。金额字段沿用亿元口径，未披露与无效数值输出 `null`。
+- 部分缺失时保留其他股票的记录，按 `missing_codes`、`degraded_codes` 核对缺口。全部无数据时退出码为 1，JSON 中包含 `error` 与 `error_code`。
 
-- `<code>`：股票代码（必须大写 SH/SZ，如 SH600989）
-- `-c <codes>`：逗号分隔的批量代码列表
-- `-j`：JSON 格式输出
-
-示例：
+### monitor.py - 诊断指定标的的数据源
 
 ```bash
-python3 scripts/finance.py SH600989
-python3 scripts/finance.py -c SH600989,SZ000807         # 批量查询
-python3 scripts/finance.py SH600989 -j                  # JSON 输出
+python3 scripts/monitor.py --sources -j
+python3 scripts/monitor.py --probe --code 600519 -j
+python3 scripts/monitor.py --probe --code 600519 --domain kline --strict -j
 ```
+
+默认检查、`--sources` 和 `--cache` 不发起行情请求，也不主动清理缓存。`--cache` 的 `expired_files` 统计修改时间超过 6 小时的文件，各数据域实际读取时仍使用自己的缓存时限。显式 `--cleanup` 才清理过期和超限文件。
+
+`--probe` 绕过本地行情缓存。默认检查 `sh600519` 的报价、5 根前复权日线、4 期财报。可用 `--domain quote|kline|finance` 限定一个数据域。`domains` 逐域返回 `status`、来源、行数、耗时和原因。`ok` 代表样本通过校验，`degraded` 代表有数据但质量受限，`failed` 代表缺失或无法使用。`summary.failed` 包含所有未通过的域，另见 `degraded_domains` 和 `unavailable_domains`。默认返回诊断结果，加 `--strict` 后任何域未通过均退出 1。单个标的的诊断结果不能代表全市场可用性。
 
 ### kline.py - K 线数据查询
 
@@ -365,6 +372,8 @@ python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金�
 
 `python3 scripts/portfolio_review.py` 提供四个只读子命令。账户分析默认读取实盘，`--virtual` 读取模拟盘。`profile` 单独读取专家校准记录。
 
+`daily`、`attribution` 与 `stress` 支持 `--no-cache`，同时跳过报价和日线磁盘缓存。同一次日报仍复用已取得的数据。`health.watchlist_quote_quality` 单独列出自选股缺失和降级，相关价位暂停判断，持仓覆盖率只计算持仓。
+
 `daily --days 20 --risk-days 120 --benchmark sh000300 -j` 返回 `account`、`health`、`attribution`、`stress` 和 `checks`。`quote_times` 给出报价抓取时间，`history` 逐证券记录来源、复权标记、根数、末日与失败原因。每个代码在本次复盘中仅获取一次日线，按各模块需要截取末尾窗口。以顶层 `data_quality` 和 `conclusions_allowed` 判断能否形成综合结论。示例账户、缺失必要数据或采用替代假设时只披露事实与待核项。
 
 `attribution --days 20 --benchmark sh000300 -j` 返回 `period_days/start/end`、`benchmark`（`code/return_pct/status`）、`portfolio`（`return_pct/value/covered_value/coverage_pct`）、逐持仓 `weight/return_pct/contribution_pct/status`、`excess_return_pct`、`missing` 与 `conclusions_allowed`。按当前市值权重回看前复权日线首末收盘价，未计历史交易和现金流。20 根日线对应 19 个收益间隔。短窗口、错期和无有效报价的持仓单列，成本仅可估计基数。覆盖率低于 80% 或存在无法估值的持仓时禁止方向结论。基准不可得时超额为 `null` 且禁止方向结论。`contribution_pct` 为对组合收益的百分点贡献，不是相对基准的选择效应。
@@ -376,6 +385,8 @@ python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金�
 历史 VaR 摘要（`PortfolioManager.risk_summary`）为单股 VaR 加权相加，未计相关性，输出 `note` 说明上限近似及缺失波动估算的标的。Brinson 库函数在缺真实行业收益或权重时拒绝输出效应数字，只提示改用真实归因命令。
 
 ## 错误码与常见问题
+
+使用 `common.cli_base.handle_errors` 的命令遇到未处理的运行异常时，`-j` 模式输出包含 `error` 和 `error_code` 的 JSON 对象。超时、限频、通用计算失败和用户中断分别对应 `timeout`、`rate_limited`、`compute_failed`、`interrupted`。`--debug` 的堆栈仅写入标准错误。参数解析错误遵循 argparse 的退出码 2。
 
 ### 中文乱码
 

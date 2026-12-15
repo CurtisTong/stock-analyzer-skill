@@ -6,6 +6,7 @@
   python3 scripts/monitor.py --cache      # 缓存状态
   python3 scripts/monitor.py --sources    # 数据源配置状态（enabled+熔断；**不探活**）
   python3 scripts/monitor.py --probe      # 真实探活：quote/kline/finance 各打一次真实请求
+  python3 scripts/monitor.py --probe --code 600519 --domain kline --strict -j
   python3 scripts/monitor.py --cleanup    # 清理过期缓存
   python3 scripts/monitor.py --json   # 输出结构化 JSON 日志
   python3 scripts/monitor.py -j       # 同上（-j/--json/--log-json 等价）
@@ -20,12 +21,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import CACHE_DIR, cache_cleanup
-from common.exceptions.silent_fallback import log_silent_fallback
+from business.source_health import PROBES, probe_sources
+from common.validators import validate_code
 
 
 def check_cache_status() -> dict:
     """检查缓存目录状态。返回结构化数据。"""
-    result = {
+    result: dict = {
         "total_files": 0,
         "total_size_kb": 0.0,
         "expired_files": 0,
@@ -34,19 +36,21 @@ def check_cache_status() -> dict:
     if not CACHE_DIR.exists():
         return result
 
-    files = list(CACHE_DIR.glob("*.cache"))
-    total_size = sum(f.stat().st_size for f in files)
-    expired = sum(1 for f in files if time.time() - f.stat().st_mtime > 21600)
-
-    result["total_files"] = len(files)
-    result["total_size_kb"] = round(total_size / 1024, 1)
-    result["expired_files"] = expired
-
-    # 按前缀统计
+    now = time.time()
+    total_size = 0
     prefixes: dict[str, int] = {}
-    for f in files:
-        prefix = f.name.split("_")[0] if "_" in f.name else "other"
+    for file in CACHE_DIR.glob("*.cache"):
+        try:
+            stat = file.stat()
+        except FileNotFoundError:
+            # 其他进程可能已在扫描期间清理缓存。
+            continue
+        total_size += stat.st_size
+        result["total_files"] += 1
+        result["expired_files"] += int(now - stat.st_mtime > 21600)
+        prefix = file.name.split("_", 1)[0] if "_" in file.name else "other"
         prefixes[prefix] = prefixes.get(prefix, 0) + 1
+    result["total_size_kb"] = round(total_size / 1024, 1)
     result["by_prefix"] = prefixes
 
     return result
@@ -82,79 +86,29 @@ def check_sources() -> dict:
     return result
 
 
-def check_probe() -> dict:
-    """真实探活：对 quote / kline / finance 各打一次真实取数，返回可用性与耗时。
-
-    2026-11-30 review §6.1 P1-2：``--sources`` 只读 `enabled + 熔断器状态`
-    （新进程恒 CLOSED），腾讯 K 线恒 501、akshare 恒 AttributeError 时仍全绿，
-    而 `skills/_shared/references/guardrails.md` 却指示 LLM 用它"探活"。
-    本函数是**唯一**回答"这个源现在能不能出数"的入口（显式 --probe 才走网络）。
-    """
-    import time
-
-    results: dict = {}
-    from finance import fetch as fetch_finance
-    from kline import fetch as fetch_kline
-    from quote import fetch_batch
-
-    steps = {
-        "quote": lambda: fetch_batch(["sh600519"], use_cache=False),
-        "kline": lambda: fetch_kline("sh600519", 240, 5, use_cache=False),
-        "finance": lambda: fetch_finance("sh600519", use_cache=False),
-    }
-    for domain, fn in steps.items():
-        started = time.time()
-        try:
-            payload = fn()
-            rows = len(payload) if isinstance(payload, (list, tuple)) else (1 if payload else 0)
-            source = ""
-            if isinstance(payload, (list, tuple)) and payload:
-                first = payload[0]
-                if isinstance(first, dict):
-                    source = str(first.get("source") or "")
-                elif isinstance(first, (list, tuple)) and first:
-                    source = str(getattr(first[0], "source", "") or "")
-                else:
-                    source = str(getattr(first, "source", "") or "")
-            results[domain] = {
-                "ok": rows > 0,
-                "elapsed_s": round(time.time() - started, 2),
-                "rows": rows,
-                "source": source,
-                "error": "" if rows > 0 else "empty（无数据）",
-            }
-        except Exception as e:  # noqa: BLE001 - 探活需报告任意失败原因
-            log_silent_fallback(f"monitor.check_probe.{domain}", e)
-            results[domain] = {
-                "ok": False,
-                "elapsed_s": round(time.time() - started, 2),
-                "rows": 0,
-                "source": "",
-                "error": f"{type(e).__name__}: {e}"[:240],
-            }
-    ok_count = sum(1 for v in results.values() if v["ok"])
-    return {
-        "probed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "domains": results,
-        "summary": {"total": len(results), "ok": ok_count, "failed": len(results) - ok_count},
-    }
+def check_probe(code: str = "sh600519", domain: str | None = None) -> dict:
+    """仅在显式 --probe 时进行实际取数和质量校验。"""
+    return probe_sources(code, domain)
 
 
 def format_probe(report: dict) -> str:
     """格式化真实探活结果。"""
-    lines = [f"🔎 真实探活（{report['probed_at']}）"]
+    lines = [f"🔎 {report['code']} 数据探活（{report['probed_at']}）"]
     lines.append("=" * 64)
     lines.append(f"  {'数据域':<10}{'结果':<8}{'耗时':<10}{'数据源':<12}说明")
     lines.append("-" * 64)
     for domain, info in report["domains"].items():
-        status = "✅ ok" if info["ok"] else "❌ 失败"
+        status = {"ok": "✅ 正常", "degraded": "⚠️ 降级", "failed": "❌ 失败"}[info["status"]]
+        stamp = info.get("data_time") or info.get("last_day") or info.get("report_date")
         note = f"{info['rows']} 行" if info["ok"] else info["error"]
+        if stamp:
+            note += f" · {stamp}"
         lines.append(f"  {domain:<10}{status:<8}{info['elapsed_s']:<10}{info['source']:<12}{note}")
     summary = report["summary"]
     lines.append("-" * 64)
-    lines.append(f"  合计: {summary['ok']}/{summary['total']} 可用，{summary['failed']} 失败")
+    lines.append(f"  合计: {summary['ok']}/{summary['total']} 通过，{summary['failed']} 未通过")
     if summary["failed"]:
-        lines.append("  ⚠️ 存在不可用数据域：依赖该域的分析会降级，请按错误原因换源或稍后重试")
+        lines.append("  仅对本次查询的标的和窗口有效，请先核对未通过的项目。")
     return "\n".join(lines)
 
 
@@ -266,7 +220,7 @@ def run_health_check(log_json: bool = False) -> None:
         print("--- 缓存状态 ---")
         print(f"  文件数: {cache_info['total_files']}")
         print(f"  总大小: {cache_info['total_size_kb']} KB")
-        print(f"  过期数: {cache_info['expired_files']}")
+        print(f"  超过 6 小时的文件数: {cache_info['expired_files']}")
         if cache_info["by_prefix"]:
             print("  按类型分布:")
             for prefix, count in sorted(cache_info["by_prefix"].items()):
@@ -304,14 +258,18 @@ def build_parser() -> argparse.ArgumentParser:
     写法（dest 仍是 log_json，语义不变：输出结构化 JSON 日志）。
     """
     parser = argparse.ArgumentParser(description="数据源健康检查和缓存监控")
-    parser.add_argument("--cache", action="store_true", help="显示缓存状态")
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--cache", action="store_true", help="显示缓存状态")
+    modes.add_argument(
         "--sources",
         action="store_true",
         help="显示数据源配置状态（enabled+熔断，不探活；探活用 --probe）",
     )
-    parser.add_argument("--probe", action="store_true", help="真实探活 quote/kline/finance（真实网络请求）")
-    parser.add_argument("--cleanup", action="store_true", help="清理过期缓存")
+    modes.add_argument("--probe", action="store_true", help="真实探活 quote/kline/finance（真实网络请求）")
+    modes.add_argument("--cleanup", action="store_true", help="清理过期缓存")
+    parser.add_argument("--code", help="探活的 A 股代码，默认 sh600519")
+    parser.add_argument("--domain", choices=tuple(PROBES), help="只探测指定数据域")
+    parser.add_argument("--strict", action="store_true", help="探活有失败或降级时退出码为 1")
     parser.add_argument(
         "-j",
         "--json",
@@ -324,12 +282,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    from common.cache import cleanup_tmp_files, cleanup_by_size
-
-    cleanup_tmp_files()
-    cleanup_by_size(max_size_mb=500)  # 启动时惰性清理超限缓存
-
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if not args.probe and (args.code is not None or args.domain or args.strict):
+        parser.error("--code、--domain 和 --strict 需与 --probe 一起使用")
+    if args.code is not None and (not validate_code(args.code) or ":" in args.code):
+        parser.error("--code 需要有效的 A 股证券代码")
 
     if args.cache:
         cache_info = check_cache_status()
@@ -338,17 +296,19 @@ def main() -> None:
         else:
             print(f"缓存文件数: {cache_info['total_files']}")
             print(f"缓存总大小: {cache_info['total_size_kb']} KB")
-            print(f"过期文件数: {cache_info['expired_files']}")
+            print(f"超过 6 小时的文件数: {cache_info['expired_files']}")
             if cache_info["by_prefix"]:
                 print("\n按类型分布:")
                 for prefix, count in sorted(cache_info["by_prefix"].items()):
                     print(f"  {prefix}: {count} 个")
     elif args.probe:
-        report = check_probe()
+        report = check_probe(args.code or "sh600519", args.domain)
         if args.log_json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             print(format_probe(report))
+        if args.strict and report["summary"]["failed"]:
+            sys.exit(1)
     elif args.sources:
         sources_info = check_sources()
         if args.log_json:
@@ -356,7 +316,10 @@ def main() -> None:
         else:
             print(format_sources_table(sources_info))
     elif args.cleanup:
-        cleaned = cache_cleanup()
+        from common.cache import cleanup_by_size, cleanup_tmp_files
+
+        cleanup_tmp_files()
+        cleaned = cache_cleanup() + cleanup_by_size(max_size_mb=500)
         # review §4.11：此前 -j 只覆盖真健康检查/cache/sources 三条分支，
         # --cleanup 在 JSON 模式下仍打中文行（"接受却忽略"）。补齐 JSON 分支。
         if args.log_json:

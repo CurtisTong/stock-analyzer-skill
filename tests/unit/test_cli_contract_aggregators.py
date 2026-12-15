@@ -77,9 +77,9 @@ FAILURE_CASES = [
     # retried=True：输入侧依赖真实取数链（K 线/回测池），允许有限环境性重试。
     pytest.param(
         "screener.py",
-        ("-j", "--codes", "sh999999", "--strategy", "balanced"),
+        ("-j", "--codes", "sh999999", "--strategy", "balanced", "--no-macro", "--no-regime"),
         False,
-        id="screener-empty-result",  # 宏观 RED 由 halted_by_risk 合法替代，无需重试
+        id="screener-empty-result",  # 宏观 RED 另有独立用例
     ),
     pytest.param("announcements.py", ("-j", "sh999999"), False, id="announcements-invalid-code"),
     pytest.param("events.py", ("-j", "sh999999"), False, id="events-invalid-code"),
@@ -126,8 +126,8 @@ def test_aggregator_no_data_emits_json_error_and_nonzero(script, args, retried):
     retried=True 的用例只是把"数据源瞬时抖动导致 stdout 为空/非 JSON"这类
     **环境性失败**重试掉；JSON 结构 / error_code 集合 / 退出码断言不变。
     """
-    if script == "backtest.py":
-        # 固定失败输入，避免每个权重和窗口都去外部查询无效代码。保留真实 CLI、引擎及进程退出码。
+    if script in ("backtest.py", "screener.py"):
+        # 固定无数据场景的取数边界，保留真实 CLI、业务流程及进程退出码。
         cp = subprocess.run(
             [
                 PY,
@@ -137,8 +137,13 @@ import runpy, sys
 from pathlib import Path
 sys.argv = sys.argv[1:]
 sys.path.insert(0, str(Path(sys.argv[0]).parent))
-import data
-data.get_kline = lambda *args, **kwargs: []
+if Path(sys.argv[0]).name == "screener.py":
+    from business import screening_pipeline
+    screening_pipeline.fetch_batch_dicts = lambda codes: []
+    screening_pipeline.prefetch_finance_all = lambda codes: {}
+else:
+    import data
+    data.get_kline = lambda *args, **kwargs: []
 runpy.run_path(sys.argv[0], run_name="__main__")
 """,
                 str(ROOT / "scripts" / script),
@@ -155,6 +160,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     # 失败时 stdout 必须是合法 JSON（重试用例在解析失败时自动带重试记录）
     payload = cp.json() if retried else json.loads(cp.stdout)
     assert payload.get("error"), f"{script} 缺少 error 字段: {payload}；{_note(cp)}"
+    if script == "screener.py":
+        assert cp.returncode == 1 and payload["error_code"] == "no_data"
     # 2026-12-02：宏观 RED 暂停选股是独立语义（halted_by_risk + exit 2），
     # 与 no_data/compute_failed 一样不得是 rc0 + 空结构。
     assert payload.get("error_code") in ("no_data", "compute_failed", "halted_by_risk"), f"{payload}；{_note(cp)}"

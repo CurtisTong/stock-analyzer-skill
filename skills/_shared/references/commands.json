@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-15T01:09:30Z",
+    "generated_at": "2026-12-15T02:59:11Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 52,
     "version": "2",
@@ -1306,6 +1306,7 @@
         "-c",
         "--codes",
         "--periods",
+        "--json-envelope",
         "-j",
         "--json",
         "--sources",
@@ -1329,6 +1330,14 @@
           "default": 4,
           "type": "int",
           "help": "返回期数（默认 4 季；full/debate 模式建议 8 季）"
+        },
+        {
+          "flags": [
+            "--json-envelope"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "附逐股财报期数、时效、来源和数据质量（与 -j 合用）"
         },
         {
           "flags": [
@@ -2023,6 +2032,9 @@
         "--sources",
         "--probe",
         "--cleanup",
+        "--code",
+        "--domain",
+        "--strict",
         "-j",
         "--json",
         "--log-json"
@@ -2059,6 +2071,28 @@
           "required": false,
           "action": "store_true",
           "help": "清理过期缓存"
+        },
+        {
+          "flags": [
+            "--code"
+          ],
+          "required": false,
+          "help": "探活的 A 股代码，默认 sh600519"
+        },
+        {
+          "flags": [
+            "--domain"
+          ],
+          "required": false,
+          "help": "只探测指定数据域"
+        },
+        {
+          "flags": [
+            "--strict"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "探活有失败或降级时退出码为 1"
         },
         {
           "flags": [
@@ -2379,10 +2413,10 @@
         "--min-samples",
         "-j",
         "--json",
+        "--no-cache",
         "--benchmark",
         "--virtual",
         "--sources",
-        "--no-cache",
         "--debug"
       ],
       "params": [
@@ -2462,6 +2496,14 @@
         },
         {
           "flags": [
+            "--no-cache"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "禁用行情与日线缓存"
+        },
+        {
+          "flags": [
             "--benchmark"
           ],
           "required": false,
@@ -2483,14 +2525,6 @@
           "required": false,
           "action": "store_true",
           "help": "显示可用数据源"
-        },
-        {
-          "flags": [
-            "--no-cache"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "禁用缓存，强制实时获取"
         },
         {
           "flags": [

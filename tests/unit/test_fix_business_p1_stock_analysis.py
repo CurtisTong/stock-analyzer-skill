@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -344,6 +344,7 @@ def _fake_kline():
     return [
         KlineBar(
             day=f"2026-09-{i + 1:02d}",
+            adjust="qfq",
             open=10.0 + i * 0.05,
             high=10.2 + i * 0.05,
             low=9.8 + i * 0.05,
@@ -368,6 +369,8 @@ def _run_analyze(records, meta):
             "check_finance_freshness",
             partial(finance_freshness.check_finance_freshness, today=date(2026, 11, 28)),
         ),
+        patch("dev.clock.market_now", return_value=datetime(2026, 11, 28, 15)),
+        patch.object(sa, "check_daily_kline", partial(sa.check_daily_kline, today=date(2026, 9, 30))),
         patch.object(sa, "get_shared_executor", return_value=fake_ex),
         patch.object(sa, "profile_stock", return_value={"type": "普通股", "industry": "化工"}),
         patch.object(sa, "_analyze_technical", return_value={"ma": "多头"}),

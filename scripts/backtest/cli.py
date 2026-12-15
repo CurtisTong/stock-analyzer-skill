@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common import normalize_quote_code, DATA_DIR
 from common.cli_base import attach_disclaimer
 from strategies import get_strategy, list_strategies, get_validation
+from ._run_inputs import incomplete_batches, reuse_inputs
 from .metrics import run_backtest, deflated_sharpe_ratio
 
 # v1.24.0 过拟合诊断阈值：同因子最优档与基准档的夏普差（尖峰），
@@ -155,6 +157,7 @@ def _print_factor_disclosure(report: dict) -> None:
         )
 
 
+@reuse_inputs()
 def compare_strategies(
     codes: list,
     top_n: int = 5,
@@ -198,6 +201,23 @@ def compare_strategies(
     return results
 
 
+_WINDOW_FIELDS = ("total_return_pct", "sharpe_ratio", "win_rate_pct")
+
+
+def _valid_metric(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _validation_window(report: dict) -> dict:
+    error = report.get("error")
+    metrics = {k: report.get(k) if not error and _valid_metric(report.get(k)) else None for k in _WINDOW_FIELDS}
+    missing = [key for key, value in metrics.items() if value is None]
+    if missing:
+        return {**metrics, "available": False, "error": error or f"缺少有效指标 {', '.join(missing)}"}
+    return {**metrics, "available": True}
+
+
+@reuse_inputs()
 def optimize_weights(
     codes: list,
     strategy_name: str,
@@ -209,7 +229,7 @@ def optimize_weights(
     """
     简单网格搜索优化策略权重。
 
-    在当前权重基础上，对 quality/valuation/momentum/liquidity 各 ±5% 做网格搜索。
+    对各因子做 ±5% 网格搜索，敏感性曲线保留每一档。
     权重通过 run_backtest(weights=...) 参数传入，**不修改全局 STRATEGIES**，
     避免并发场景下的数据竞争（issue: backtest 直接修改全局字典）。
 
@@ -219,45 +239,66 @@ def optimize_weights(
     """
     # 全因子优化（修复：原只取 4 键，volatility/chip/dividend/event 合计
     # 34% 权重被置零，"优化"实为 4 因子策略 vs 7 因子基线的对比）
-    base_keys = [k for k in get_strategy(strategy_name) if k not in ("label", "two_stage", "analyst")]
-    original_weights = {k: get_strategy(strategy_name)[k] for k in base_keys}
-
-    best_score = -999
+    strategy = get_strategy(strategy_name)
+    original_weights = {k: v for k, v in strategy.items() if k not in ("label", "two_stage", "analyst")}
+    base_keys = list(original_weights)
+    best_score = -math.inf
     best_weights = original_weights.copy()
+    best_days = days
     results = []
+    trials = {}
 
-    steps = [-0.05, 0, 0.05]
+    def evaluate(weights, window):
+        from business.screening_service import after_close_require_date
 
+        # 本轮代码、持有期规则和成本固定。跨收盘时不能复用盘中的试验结果。
+        key = (window, after_close_require_date(240), tuple(sorted(weights.items())))
+        if key in trials:
+            return trials[key]
+        before = incomplete_batches()
+        report = run_backtest(strategy_name, codes, top_n, window, 3, weights=weights, **cost_kwargs)
+        if (
+            before == incomplete_batches()
+            and not report.get("error")
+            and all(_valid_metric(report.get(k)) for k in _WINDOW_FIELDS)
+        ):
+            # 只保留摘要，避免持有逐笔成交和全截面选股明细。
+            trials[key] = {k: report.get(k) for k in (*_WINDOW_FIELDS, "evaluated_days")}
+        return report
+
+    # 默认策略携带 label，可能触发市场状态混合。不能把它等同于显式传入的数值权重。
     _progress(f"  基准权重: {original_weights}")
     base_report = run_backtest(strategy_name, codes, top_n, days, 3, **cost_kwargs)
     # 权重只影响排名，无法补齐输入日线。有效股票池为空时无需重复请求整组行情。
     if base_report.get("error") and base_report.get("effective_universe_size") == 0:
         return {**base_report, "strategy": strategy_name, "all_results": [], "trial_count": 0}
-    base_score = base_report.get("sharpe_ratio", 0)
-    _progress(f"  基准夏普: {base_score:.2f}")
+    base_score = base_report.get("sharpe_ratio")
+    errors = []
+    if base_report.get("error") or not _valid_metric(base_score):
+        base_score = None
+        errors.append(f"基准回测不可用，{base_report.get('error') or '缺少有效夏普'}")
+        _progress(f"  {errors[-1]}")
+    else:
+        _progress(f"  基准夏普: {base_score:.2f}")
 
     for key in base_keys:
-        for step in steps:
+        for step in (-0.05, 0, 0.05):
             test_weights = original_weights.copy()
             test_weights[key] = max(0.05, test_weights[key] + step)
 
             total = sum(test_weights.values())
             test_weights = {k: v / total for k, v in test_weights.items()}
 
-            # 通过 weights 参数传入，不修改全局 STRATEGIES（避免并发数据竞争）
-            report = run_backtest(strategy_name, codes, top_n, days, 3, weights=test_weights, **cost_kwargs)
-
-            # 回测失败（error）时该次试验无效，不计入试验分布：
-            # 缺失的 sharpe_ratio 若按 0 计入会把 SR0 抬高、污染 DSR
-            if "error" in report:
+            report = evaluate(test_weights, days)
+            score = report.get("sharpe_ratio")
+            if report.get("error") or not _valid_metric(score) or not _valid_metric(report.get("total_return_pct")):
                 continue
-            score = report.get("sharpe_ratio", 0)
 
             results.append(
                 {
-                    "weights": {k: round(v, 3) for k, v in test_weights.items()},
+                    "weights": test_weights,
                     "sharpe": score,
-                    "return": report.get("total_return_pct", 0),
+                    "return": report["total_return_pct"],
                     "perturbed_key": key,
                     "step": step,
                 }
@@ -266,13 +307,23 @@ def optimize_weights(
             if score > best_score:
                 best_score = score
                 best_weights = test_weights.copy()
+                best_days = report.get("evaluated_days") or days
 
-    result = {
+    if not results:
+        return {"strategy": strategy_name, "error": "权重优化无有效试验", "all_results": [], "trial_count": 0}
+
+    # DSR 按未舍入向量去重。基准已在网格出现时取网格分数，不额外增加一次试验。
+    baseline = [{"weights": original_weights, "sharpe": base_score}] if base_score is not None else []
+    distinct_trials = _distinct_trial_sharpes(results + baseline)
+    for row in results:
+        row["weights"] = {k: round(v, 3) for k, v in row["weights"].items()}
+
+    result: dict = {
         "strategy": strategy_name,
         "best_weights": {k: round(v, 3) for k, v in best_weights.items()},
         "best_sharpe": round(best_score, 3),
-        "baseline_sharpe": round(base_score, 3),
-        "improvement": round(best_score - base_score, 3),
+        "baseline_sharpe": round(base_score, 3) if base_score is not None else None,
+        "improvement": round(best_score - base_score, 3) if base_score is not None else None,
         "all_results": results,
     }
 
@@ -281,17 +332,13 @@ def optimize_weights(
     # 这两个指标把选择偏差显式报告出来，而不是只给一个漂亮的最优数字。
     result["sensitivity"] = _sensitivity_by_key(results, base_keys)
     result["overfit_warnings"] = _overfit_warnings(results, best_score, base_score)
-    # DSR 的试验次数必须是"互不相同的权重向量"个数：
-    # step=0 对每个因子都等于基准权重、step=-0.05 对 0.05 权重因子是 no-op，
-    # 重复行会虚增 N、抬高期望最大夏普（SR0），让 DSR 失真。
-    distinct_trials = _distinct_trial_sharpes(results)
-    dsr = deflated_sharpe_ratio(distinct_trials + [base_score], best_score, days)
-    result["trial_count"] = len(distinct_trials) + 1
+    dsr = deflated_sharpe_ratio(distinct_trials, best_score, best_days)
+    result["trial_count"] = len(distinct_trials)
     if dsr is not None:
         result["deflated_sharpe"] = dsr
         if dsr < 0.95:
             result["overfit_warnings"].append(
-                f"deflated Sharpe={dsr:.3f} < 0.95：{days} 日窗口 × {result['trial_count']} 次试验下，"
+                f"deflated Sharpe={dsr:.3f} < 0.95：{best_days} 日窗口 × {result['trial_count']} 次试验下，"
                 "最优夏普很可能主要是选择偏差，不构成策略有效的证据"
             )
 
@@ -299,16 +346,15 @@ def optimize_weights(
     if validate:
         validation = {}
         for vdays in (60, 120, 240):
-            vreport = run_backtest(strategy_name, codes, top_n, vdays, 3, weights=best_weights, **cost_kwargs)
-            validation[str(vdays)] = {
-                "total_return_pct": vreport.get("total_return_pct", 0),
-                "sharpe_ratio": vreport.get("sharpe_ratio", 0),
-                "win_rate_pct": vreport.get("win_rate_pct", 0),
-            }
-        robust = all(v["total_return_pct"] > 0 for v in validation.values())
+            window = _validation_window(evaluate(best_weights, vdays))
+            validation[str(vdays)] = window
+            if not window["available"]:
+                errors.append(f"{vdays} 日验证不可用，{window['error']}")
         result["cross_window_validation"] = validation
-        result["robust"] = robust
+        result["robust"] = None if errors else all(v["total_return_pct"] > 0 for v in validation.values())
 
+    if errors:
+        result["errors"] = errors
     _attach_validation(result)
     return result
 
@@ -707,19 +753,27 @@ def main():
                 sys.exit(1)
             print(f"\n最优权重: {result['best_weights']}")
             print(f"最优夏普: {result['best_sharpe']:.3f}")
-            print(f"基准夏普: {result['baseline_sharpe']:.3f}")
-            print(f"提升: {result['improvement']:+.3f}")
+            if result["baseline_sharpe"] is None:
+                print("基准夏普和提升幅度不可用")
+            else:
+                print(f"基准夏普: {result['baseline_sharpe']:.3f}")
+                print(f"提升: {result['improvement']:+.3f}")
             if "cross_window_validation" in result:
                 print("\n📐 跨窗口验证（60/120/240 日）:")
                 for vdays, v in result["cross_window_validation"].items():
+                    if not v["available"]:
+                        print(f"  {vdays}日不可用，{v['error']}")
+                        continue
                     print(
                         f"  {vdays}日: 收益 {v['total_return_pct']:+.2f}% "
                         f"夏普 {v['sharpe_ratio']:.2f} 胜率 {v['win_rate_pct']:.1f}%"
                     )
-                if result.get("robust"):
+                if result.get("robust") is None:
+                    print("数据不完整，无法判断跨窗口稳健性")
+                elif result["robust"]:
                     print("✅ 优化权重通过跨窗口验证（三窗口均为正收益）")
                 else:
-                    print("⚠️  优化权重未通过跨窗口验证（存在负收益窗口），" "不建议实盘使用——单窗口优化可能过拟合历史")
+                    print("⚠️  优化权重未通过跨窗口验证（存在非正收益窗口），不建议实盘使用")
             # v1.24.0 过拟合诊断输出
             if result.get("deflated_sharpe") is not None:
                 print(f"\n🧪 Deflated Sharpe: {result['deflated_sharpe']:.4f}（>0.95 才能排除选择偏差）")
@@ -732,12 +786,13 @@ def main():
                 print("⚠️  过拟合警示:")
                 for w in warnings:
                     print(f"  - {w}")
-            else:
+            elif not result.get("errors"):
                 print("✅ 敏感性检查通过：无尖峰/离群警示")
             _print_report_meta(
                 {
                     "generated_at": datetime.now().isoformat(timespec="seconds"),
                     "data_sources": ["K线(多源聚合)"],
+                    "is_degraded": bool(result.get("errors")),
                 }
             )
 

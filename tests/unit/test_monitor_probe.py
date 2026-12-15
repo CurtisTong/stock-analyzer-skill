@@ -1,18 +1,15 @@
-"""monitor.py 真实探活（--probe）回归（2026-11-30 review §6.1 P1-2）。
-
-修复前 `--sources` 只读 enabled+熔断状态（新进程恒全绿），腾讯 K 线恒 501、
-akshare 恒 AttributeError 时仍显示"可用"，而 guardrails 指示 LLM 用它探活。
-
-注意：scripts/monitor.py 与 scripts/monitor/ 包同名，Python 会优先加载包，
-本测试用 importlib 直接加载顶层文件（同 test_monitor_cli.py 的做法）。
-"""
-
-from __future__ import annotations
+"""通过数据层注入合成记录，验证探活、只读诊断和退出码。"""
 
 import importlib.util
+import json
+import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+
+import data
+from data.types import FinanceMeta, FinanceRecord, KlineBar, Quote
 
 PKG_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -25,34 +22,38 @@ def monitor_cli():
     return mod
 
 
-def _patch_domains(monkeypatch, quote_fn, kline_fn, finance_fn):
-    import finance
-    import kline
-    import quote
+@pytest.fixture
+def sources(monkeypatch):
+    monkeypatch.setattr("dev.clock.market_now", lambda: datetime(2026, 12, 15, 15, 5))
+    quote = Quote(code="sh600519", source="tencent", price=10, fetch_time="2026-12-15T15:05:00")
+    klines = [
+        KlineBar(day=f"2026-12-{day:02d}", open=10, close=10, low=9, high=11, volume=100, source="sample", adjust="qfq")
+        for day in (9, 10, 11, 14, 15)
+    ]
+    finance = [
+        FinanceRecord(report_date=day, eps=1, source="sample")
+        for day in ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")
+    ]
+    monkeypatch.setattr(data, "get_quote", lambda code, use_cache: quote)
+    monkeypatch.setattr(data, "get_kline", lambda code, **kwargs: klines)
+    monkeypatch.setattr(data, "get_finance", lambda code, **kwargs: (finance, FinanceMeta(source="sample")))
+    return quote, klines, finance
 
-    monkeypatch.setattr(quote, "fetch_batch", lambda codes, use_cache=True: quote_fn())
-    monkeypatch.setattr(kline, "fetch", lambda *a, **k: kline_fn())
-    monkeypatch.setattr(finance, "fetch", lambda *a, **k: finance_fn())
 
-
-def test_check_probe_all_ok(monitor_cli, monkeypatch):
-    _patch_domains(
-        monkeypatch,
-        lambda: [{"source": "tencent"}],
-        lambda: [{"day": "2026-11-27", "source": "eastmoney"}],
-        lambda: [{"source": "eastmoney"}],
-    )
+def test_check_probe_all_ok(monitor_cli, sources):
     report = monitor_cli.check_probe()
     assert report["summary"] == {"total": 3, "ok": 3, "failed": 0}
     assert report["domains"]["quote"]["source"] == "tencent"
+    assert report["domains"]["finance"]["report_date"] == "2026-09-30"
+    assert report["domains"]["kline"]["last_day"] == "2026-12-15"
     assert "✅" in monitor_cli.format_probe(report)
 
 
-def test_check_probe_reports_failure(monitor_cli, monkeypatch):
-    def _boom():
+def test_check_probe_reports_failure(monitor_cli, sources, monkeypatch):
+    def boom(*args, **kwargs):
         raise RuntimeError("HTTP 501 WAF")
 
-    _patch_domains(monkeypatch, lambda: [{"source": "tencent"}], _boom, lambda: [{"source": "eastmoney"}])
+    monkeypatch.setattr(data, "get_kline", boom)
     report = monitor_cli.check_probe()
     assert report["summary"]["ok"] == 2
     assert report["summary"]["failed"] == 1
@@ -60,22 +61,79 @@ def test_check_probe_reports_failure(monitor_cli, monkeypatch):
     assert "❌" in monitor_cli.format_probe(report)
 
 
-def test_check_probe_empty_is_failure(monitor_cli, monkeypatch):
-    _patch_domains(monkeypatch, lambda: [], lambda: [{"source": "sina"}], lambda: [{"source": "eastmoney"}])
+def test_check_probe_empty_is_failure(monitor_cli, sources, monkeypatch):
+    monkeypatch.setattr(data, "get_quote", lambda *a, **k: None)
     report = monitor_cli.check_probe()
     assert report["domains"]["quote"]["ok"] is False
     assert "empty" in report["domains"]["quote"]["error"]
 
 
 @pytest.mark.parametrize("argv_flag", [["--probe"], ["--probe", "-j"]])
-def test_main_probe_flag_runs(monitor_cli, monkeypatch, capsys, argv_flag):
-    _patch_domains(
-        monkeypatch,
-        lambda: [{"source": "tencent"}],
-        lambda: [{"source": "eastmoney"}],
-        lambda: [{"source": "eastmoney"}],
-    )
-    monkeypatch.setattr("sys.argv", ["monitor.py", *argv_flag])
+def test_main_probe_flag_runs(monitor_cli, sources, monkeypatch, capsys, argv_flag):
+    monkeypatch.setattr(sys, "argv", ["monitor.py", *argv_flag])
     monitor_cli.main()
     out = capsys.readouterr().out
     assert "quote" in out and "kline" in out and "finance" in out
+
+
+def test_strict_probe_blocks_bad_rows_but_keeps_evidence(monitor_cli, sources, monkeypatch, capsys):
+    quote, bars, records = sources
+    quote.fetch_time = "2026-12-15T14:59:00"
+    bars[-1].adjust = "none"
+    records[1].report_date = records[0].report_date
+    monkeypatch.setattr(sys, "argv", ["monitor.py", "--probe", "--strict", "-j"])
+    with pytest.raises(SystemExit) as exc:
+        monitor_cli.main()
+    assert exc.value.code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["summary"]["ok"] == 0 and result["unavailable_domains"] == []
+    assert result["degraded_domains"] == ["quote", "kline", "finance"]
+    assert "报价过期" in result["domains"]["quote"]["error"]
+    assert result["domains"]["kline"]["adjust"] == "mixed"
+    assert "报告期重复" in result["domains"]["finance"]["error"]
+
+
+def test_nonempty_unusable_samples_are_not_healthy(monitor_cli, sources):
+    quote, bars, records = sources
+    quote.price = float("nan")
+    for bar in bars:
+        bar.close = 0
+    for row in records:
+        row.eps = None
+    result = monitor_cli.check_probe()
+    assert result["unavailable_domains"] == ["quote", "kline", "finance"]
+    json.dumps(result, allow_nan=False)
+
+
+def test_targeted_probe_skips_unrequested_domains(monitor_cli, monkeypatch, capsys):
+    calls = []
+
+    def fetch(code, **kwargs):
+        calls.append((code, kwargs))
+        return []
+
+    monkeypatch.setattr(data, "get_quote", lambda *a, **k: pytest.fail("不应请求报价"))
+    monkeypatch.setattr(data, "get_finance", lambda *a, **k: pytest.fail("不应请求财报"))
+    monkeypatch.setattr(data, "get_kline", fetch)
+    monkeypatch.setattr(sys, "argv", ["monitor.py", "--probe", "--code", "000001", "--domain", "kline", "-j"])
+    monitor_cli.main()
+    assert calls == [("sz000001", {"scale": 240, "datalen": 5, "use_cache": False, "adjust": "qfq"})]
+    assert json.loads(capsys.readouterr().out)["summary"] == {"total": 1, "ok": 0, "failed": 1}
+
+
+@pytest.mark.parametrize("flags", [["--cache"], ["--sources"], [], ["--help"], ["--strict"], ["--cache", "--cleanup"]])
+def test_read_only_diagnostics_never_clean_cache(monitor_cli, monkeypatch, tmp_path, capsys, flags):
+    monkeypatch.setattr(monitor_cli, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(monitor_cli, "check_sources", lambda: {})
+    monkeypatch.setattr(monitor_cli, "check_source_scores", lambda: {"scores": [], "summary": {}})
+    for cleanup in ("cleanup_by_size", "cleanup_tmp_files"):
+        monkeypatch.setattr(data.cache, cleanup, lambda **kwargs: pytest.fail("只读操作不清理缓存"))
+    monkeypatch.setattr(monitor_cli, "cache_cleanup", lambda: pytest.fail("参数冲突不执行清理"))
+    monkeypatch.setattr(sys, "argv", ["monitor.py", *flags, "-j"])
+    if "--help" in flags or "--strict" in flags or "--cleanup" in flags:
+        with pytest.raises(SystemExit) as exc:
+            monitor_cli.main()
+        assert exc.value.code == (0 if "--help" in flags else 2)
+    else:
+        monitor_cli.main()
+        json.loads(capsys.readouterr().out)

@@ -50,34 +50,34 @@ def create_parser(description: str, **kwargs) -> argparse.ArgumentParser:
 
 @contextmanager
 def handle_errors():
-    """统一错误处理上下文管理器。
-
-    捕获异常并输出中文友好消息，替代各脚本的 try/except 模式。
-    当 STOCK_DEBUG 环境变量为 1 时（或 --debug 在 parse 前设置该变量），
-    打印完整 traceback 以便定位根因，而非仅输出通用提示。
-    """
-    debug = os.environ.get("STOCK_DEBUG", "") == "1"
+    """已明确退出码的业务失败直接透传，兜底异常遵循调用方指定的输出格式。"""
+    flags = sys.argv[1:]
+    if "--" in flags:
+        flags = flags[: flags.index("--")]
+    json_output = "--json" in flags or "-j" in flags
     try:
         yield
     except KeyboardInterrupt:
-        print("\n⏹ 已中断", file=sys.stderr)
-        sys.exit(130)
-    except Exception as e:
-        log_silent_fallback("cli_base.handle_errors", e)
-        # v1.20.1: ScreenerTimeoutError 已在 _run_main 内处理(打印 + sys.exit(2)),
-        # 此处仅兜底未被业务捕获的 TimeoutError（一般是 inner socket 15s）。
-        from common.exceptions import ScreenerTimeoutError
+        emit_error("⏹ 已中断", json_output, code="interrupted", exit_code=130)
+    except Exception as exc:
+        from common.exceptions import RateLimitError, ScreenerTimeoutError
 
-        if isinstance(e, ScreenerTimeoutError):
-            print(f"\n⚠️ {e.message}", file=sys.stderr)
-            sys.exit(2)
+        # 异常文本可能包含请求参数，普通日志只记录异常类型。
+        log_silent_fallback(f"cli_base.handle_errors.{type(exc).__name__}", fallback_reason="命令执行失败")
+        debug = "--debug" in flags or os.environ.get("STOCK_DEBUG") == "1"
         if debug:
             import traceback
 
             traceback.print_exc()
-        else:
-            print(sandwich_error(e), file=sys.stderr)
-        sys.exit(1)
+        message = sandwich_error(exc)
+        if isinstance(exc, ScreenerTimeoutError):
+            emit_error(exc.message, json_output, code="timeout", exit_code=2)
+        code = "compute_failed"
+        if isinstance(exc, TimeoutError):
+            code = "timeout"
+        elif isinstance(exc, RateLimitError):
+            code = "rate_limited"
+        emit_error(message, json_output, code=code)
 
 
 # 错误"三明治"结构（user_expert §3.3）：[症状 | 根因 | 下一步]。

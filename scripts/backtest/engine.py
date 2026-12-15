@@ -33,6 +33,8 @@ from classifier import infer_industry
 from common.exceptions import DataNotReadyError
 from common.exceptions.silent_fallback import log_silent_fallback
 
+from ._run_inputs import KlineRequest, fetch_many, index_bars as load_index_bars
+
 logger = logging.getLogger(__name__)
 
 # 因子计算所需的最小历史 K 线根数（回测评估起点）。
@@ -566,7 +568,8 @@ def simulate_strategy(ctx: SimContext):
     as_of = datetime.fromisoformat(ctx.eval_end_date) if ctx.eval_end_date else datetime.now()
     stale_cutoff = (as_of - timedelta(days=stale_days)).strftime("%Y-%m-%d")
 
-    raw_kline = parallel_fetch_dict(codes, _fetch_kline, label="backtest:kline")
+    request = KlineRequest(get_kline, datalen, require_date=after_close_date)
+    raw_kline = request.fetch(codes, lambda missing: parallel_fetch_dict(missing, _fetch_kline, label="backtest:kline"))
     data_warnings: list[str] = []
     stale_not_ready: list[str] = []
     invalid_not_ready: list[str] = []
@@ -694,7 +697,12 @@ def simulate_strategy(ctx: SimContext):
 
     finance_sources = set()
     finance_degraded = False
-    fin_results = parallel_fetch_dict(universe, _fetch_finance, label="backtest:finance")
+    fin_results = fetch_many(
+        ("finance", get_finance, infer_industry),
+        universe,
+        lambda missing: parallel_fetch_dict(missing, _fetch_finance, label="backtest:finance"),
+        valid=lambda payload: bool(payload and payload[1]),
+    )
     for code, payload in fin_results.items():
         # 兼容旧签名（无 source/is_degraded）
         if len(payload) == 2:
@@ -747,7 +755,7 @@ def simulate_strategy(ctx: SimContext):
 
             # 评分同源化：与 screener 的 compute_all_factors 同一套因子
             # （原 quality ×0.85 系数仅回测存在；momentum 用自研分桶而非 momentum_score）
-            features = compute_indicators(bars[:i])
+            features = request.indicators(code, bars, i, compute_indicators)
 
             # 两阶段策略（turning_point）：Stage 1 硬条件过滤，与实盘 screener 同源。
             # 修复：原回测引擎未实现 two_stage，turning_point 回测只是 balanced 变权，
@@ -1154,10 +1162,10 @@ def _detect_st_codes(codes: list[str]) -> set[str]:
     if not codes:
         return set()
 
+    from data import get_quote
+
     def _fetch_name(code):
         try:
-            from data import get_quote
-
             q = get_quote(code)
             return getattr(q, "name", "") if q else ""
         except Exception as exc:
@@ -1165,7 +1173,11 @@ def _detect_st_codes(codes: list[str]) -> set[str]:
             return ""
 
     try:
-        names = parallel_fetch_dict(codes, _fetch_name, label="backtest:quote", timeout=45)
+        names = fetch_many(
+            ("name", get_quote),
+            codes,
+            lambda missing: parallel_fetch_dict(missing, _fetch_name, label="backtest:quote", timeout=45),
+        )
     except Exception as e:
         log_silent_fallback("engine._fetch_name", e)
         logger.debug("ST 名单获取失败，降级为标准涨跌停幅度: %s", e)
@@ -1311,7 +1323,7 @@ def _fetch_index_bars_for_backtest(kline_data: dict):
         # 截断后 < 80 根导致 regime 恒为 RANGE_LOW_VOL。现按最深个股 K 线序列
         # 同深拉取，覆盖整个回测窗口（gate 仍为 80）。
         max_depth = max((len(b) for b in kline_data.values()), default=80)
-        return get_kline("sh000300", scale=240, datalen=max(80, max_depth))
+        return load_index_bars(get_kline, "sh000300", max(80, max_depth))
     except Exception as e:
         log_silent_fallback("engine._fetch_index_bars_for_backtest", e)
         logger.debug("backtest 拉取 sh000300 失败: %s", e)

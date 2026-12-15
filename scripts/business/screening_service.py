@@ -17,7 +17,7 @@ import time
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures import as_completed
 from datetime import date, timedelta
-from typing import List, Dict, Any, Optional
+from typing import TYPE_CHECKING, List, Dict, Any, Optional
 
 from common import (
     board_type,
@@ -1429,11 +1429,18 @@ from business.universe_loader import (  # noqa: E402
     apply_portfolio_constraints,
 )
 
-from business.screening_pipeline import (  # noqa: E402
-    analyze_code,
-    analyze_code_phase1,
-    run_screening,
-)
+if TYPE_CHECKING:
+    from business.screening_pipeline import analyze_code, analyze_code_phase1, run_screening
+
+
+def __getattr__(name: str):
+    # 编排层依赖此模块。仅在旧调用方取这三个导出时加载编排层，避免反向导入。
+    if name in ("analyze_code", "analyze_code_phase1", "run_screening"):
+        from business import screening_pipeline
+
+        return getattr(screening_pipeline, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "ScreeningService",

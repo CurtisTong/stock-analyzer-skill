@@ -27,12 +27,14 @@ from common import (
 )
 from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_quotes
+from data.types import QuoteBatch
 
 
 def fetch_batch(codes: list, use_cache: bool = True) -> list:
     """批量获取行情，返回 dict 列表（兼容旧接口）。"""
     quotes = get_quotes(codes, use_cache=use_cache)
-    return [q.to_dict() for q in quotes]
+    rows = [q.to_dict() for q in quotes]
+    return QuoteBatch(rows, quotes.failures) if isinstance(quotes, QuoteBatch) else rows
 
 
 def main():

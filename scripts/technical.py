@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
+from common.kline_quality import check_daily_kline
 from common import (
     board_type,
     normalize_quote_code,
@@ -76,14 +77,12 @@ def _kline_field(records, key: str, default: str = "") -> str:
     return str(getattr(first, key, default) or default)
 
 
-def _build_kline_quality(records) -> dict:
-    """K 线域真实质量（2026-11-30 review §6.4 P1-17）。
-
-    修复前 JSON 的 ``data_quality`` 用实时行情价伪造 K 线域（始终 ok），
-    而同一次运行 RSI 已判定 adjust=none / raw_adjust —— 降级信息在 JSON 层蒸发。
-    这里按 K 线自身事实判级：来源、复权口径、陈旧度。
-    """
+def _build_kline_quality(records, scale: int = 240, *, valid_count: int | None = None) -> dict:
+    """日线逐根检查，分钟线允许同日多根，沿用原有判定。"""
     source = _kline_field(records, "source")
+    if scale == 240:
+        return {"source": source, **check_daily_kline(records, valid_count=valid_count)}
+
     adjust = _kline_field(records, "adjust")
     degraded: list[str] = []
     if adjust in ("none", "raw"):
@@ -167,7 +166,8 @@ def main():
     if not quote:
         emit_error(f"无法获取 {code} 的实时行情", args.json_output, code="no_data")
 
-    # 解析数值
+    # 保留原始序列，避免量价过滤掩盖末根复权或日期异常。
+    raw_records = records
     closes, opens, highs, lows, volumes = _parse_records(records)
     if len(closes) != len(records):
         records = filter_records(records)
@@ -178,33 +178,37 @@ def main():
             code="no_data",
         )
 
-    # 计算所有指标
-    features = _compute_all(
-        TechnicalInput(
-            closes=closes,
-            opens=opens,
-            highs=highs,
-            lows=lows,
-            volumes=volumes,
-            records=records,
-            board=board,
-            quote=quote,
-            args=args,
-        )
+    kline_quality = _build_kline_quality(
+        raw_records if args.scale == 240 else records, args.scale, valid_count=len(records)
     )
 
-    # 综合评分（自适应）
-    stock_type = "普通股"
-    market_state = None
-    if args.classify:
-        classification = features.get("classification") or {}
-        stock_type = classification.get("type", "普通股")
-        market_env = features.get("market_environment") or {}
-        market_state = market_env.get("state")
-    score = composite_score(features, stock_type=stock_type, market_state=market_state)
+    features = {}
+    score = None
+    if not kline_quality["degraded"]:
+        features = _compute_all(
+            TechnicalInput(
+                closes=closes,
+                opens=opens,
+                highs=highs,
+                lows=lows,
+                volumes=volumes,
+                records=records,
+                board=board,
+                quote=quote,
+                args=args,
+            )
+        )
+        stock_type = "普通股"
+        market_state = None
+        if args.classify:
+            classification = features.get("classification") or {}
+            stock_type = classification.get("type", "普通股")
+            market_env = features.get("market_environment") or {}
+            market_state = market_env.get("state")
+        score = composite_score(features, stock_type=stock_type, market_state=market_state)
 
     # 成本分布（筹码）——opt-in，需额外取不复权 K 线，故默认不算
-    if args.chip:
+    if args.chip and not kline_quality["degraded"]:
         from data.chip_dist import get_chip_distribution
 
         chip, chip_meta = get_chip_distribution(code)
@@ -213,11 +217,9 @@ def main():
         else:
             features["chip_distribution"] = {"error": chip_meta.get("error", "不可用"), "meta": chip_meta}
 
-    kline_quality = _build_kline_quality(records)
-
     # 元数据
     price_num = to_float(quote.get("price"))
-    data_date = records[-1].get("day", "") if records else ""
+    data_date = kline_quality.get("last_day", records[-1].get("day", ""))
     meta = {
         "code": code,
         "name": quote.get("name", ""),
@@ -229,13 +231,15 @@ def main():
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
         # 数据时间戳与新鲜度（SKILL guardrail：stale >3 交易日必须警告）
         "data_date": data_date,
-        "data_stale_days": stale_trading_days(data_date),
+        "data_stale_days": kline_quality["stale_days"],
         # 2026-11-30 review §6.4 P1-17：K 线口径必须自证，供 JSON/文本消费方审计。
         "kline_source": kline_quality["source"],
         "kline_adjust": kline_quality["adjust"],
-        "kline_count": kline_quality["count"],
+        "kline_count": len(records),
         "kline_degraded": kline_quality["degraded"],
     }
+    if args.scale == 240:
+        meta["kline_quality"] = kline_quality
 
     # 查找止损位 + 破位检测
     # 若 nearest_support >= 现价，表明股价已跌破该支撑（破位），止损位已失效。
@@ -250,10 +254,10 @@ def main():
     from common import data_quality as dq
 
     failed, degraded = dq.quote_flags([quote])
-    if not features:
-        failed += ("kline",)
-    elif kline_quality["degraded"]:
+    if kline_quality["degraded"]:
         degraded += ("kline",)
+    elif not features:
+        failed += ("kline",)
     output = dq.envelope(
         {"meta": meta, "score": score},
         required=("quote", "kline"),
@@ -306,8 +310,12 @@ def main():
 
     print(dq.render_header(quality))
     if not quality["conclusions_allowed"]:
-        print(f"{meta['name']} ({code})，K线日期 {data_date}，已过 {meta['data_stale_days']} 个交易日。")
-        if meta["data_stale_days"] > 3:
+        age = meta["data_stale_days"]
+        elapsed = f"，已过 {age} 个交易日" if age is not None else ""
+        print(f"{meta['name']} ({code})，K线日期 {data_date or '未知'}{elapsed}。")
+        if kline_quality.get("reason"):
+            print(kline_quality["reason"])
+        elif age is not None and age > 3:
             print("K线已过期，请核对数据源。")
         print("数据不完整，暂停技术判断。纯技术视角，不构成投资建议。")
     elif args.quick:

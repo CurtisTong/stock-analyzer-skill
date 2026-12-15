@@ -30,7 +30,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _Threadin
 from typing import Optional, cast
 from urllib.parse import parse_qs, urlparse
 
+from common.utils import normalize_quote_code
 from .. import PortfolioManager
+from ..quotes import QuoteSnapshot
+from ..review_data import quote_prices
 from .dispatch import dispatch
 from .templates import INDEX_HTML_TEMPLATE
 from .utils import (
@@ -440,67 +443,38 @@ class Handler(BaseHTTPRequestHandler):
         positions = data.get("positions", [])
         watchlist = data.get("watchlist", [])
 
-        # 批量获取实时行情
-        all_codes = [p["code"] for p in positions] + [w["code"] for w in watchlist]
-        quote_map = {}
-        if all_codes:
-            try:
-                from data import get_quotes
+        quotes = QuoteSnapshot.fetch([p["code"] for p in positions + watchlist if p.get("code")])
+        prices = quote_prices(quotes)
+        holding_quality = quotes.coverage(positions)
+        watch_quality = quotes.coverage(watchlist)
 
-                quotes = get_quotes(all_codes, use_cache=True)
-                quote_map = {q.code: q for q in quotes if q}
-            except Exception as e:
-                logger.debug("行情获取失败: %s", e)
+        def enrich(item, quality):
+            key = normalize_quote_code(str(item["code"]))
+            price = prices.get(key)
+            change = quotes[key].get("change_pct") if price is not None else None
+            return {
+                **item,
+                "current_price": round(price, 3) if price is not None else None,
+                "change_pct": round(change, 2) if change is not None else None,
+                "quote_ok": price is not None,
+                "quote_degraded": key in quality["degraded_codes"],
+            }, price
 
-        # 为持仓附加行情数据（用浅拷贝避免修改 pm._data 内部状态污染持久化）
         enriched_positions = []
-        for p in positions:
-            p = dict(p)  # 浅拷贝：防止写回 portfolio.json
-            q = quote_map.get(p["code"])
-            if q:
-                p["current_price"] = round(q.price, 3) if q.price else None
-                p["change_pct"] = round(q.change_pct, 2) if q.change_pct else None
-                cost = p.get("cost", 0)
-                qty = p.get("quantity", 0)
-                if q.price and cost and qty:
-                    p["market_value"] = round(q.price * qty, 2)
-                    p["profit_pct"] = round((q.price - cost) / cost * 100, 2) if cost else 0
-                    p["profit_amount"] = round((q.price - cost) * qty, 2)
-                else:
-                    p["market_value"] = None
-                    p["profit_pct"] = None
-                    p["profit_amount"] = None
-            else:
-                p["current_price"] = None
-                p["change_pct"] = None
-                p["market_value"] = None
-                p["profit_pct"] = None
-                p["profit_amount"] = None
+        for position in positions:
+            p, price = enrich(position, holding_quality)
+            cost, qty = p.get("cost"), p.get("quantity")
+            p["market_value"] = round(price * qty, 2) if price and qty else None
+            p["profit_pct"] = round((price - cost) / cost * 100, 2) if price and cost and qty else None
+            p["profit_amount"] = round((price - cost) * qty, 2) if price and cost and qty else None
             enriched_positions.append(p)
 
-        # 为自选附加行情数据（同理浅拷贝）
         enriched_watchlist = []
-        for w in watchlist:
-            w = dict(w)
-            q = quote_map.get(w["code"])
-            if q:
-                w["current_price"] = round(q.price, 3) if q.price else None
-                w["change_pct"] = round(q.change_pct, 2) if q.change_pct else None
-                tb = w.get("target_buy", 0)
-                ts = w.get("target_sell", 0)
-                if q.price and tb:
-                    w["buy_gap_pct"] = round((q.price - tb) / tb * 100, 2)
-                else:
-                    w["buy_gap_pct"] = None
-                if q.price and ts:
-                    w["sell_gap_pct"] = round((q.price - ts) / ts * 100, 2)
-                else:
-                    w["sell_gap_pct"] = None
-            else:
-                w["current_price"] = None
-                w["change_pct"] = None
-                w["buy_gap_pct"] = None
-                w["sell_gap_pct"] = None
+        for watch in watchlist:
+            w, price = enrich(watch, watch_quality)
+            tb, ts = w.get("target_buy"), w.get("target_sell")
+            w["buy_gap_pct"] = round((price - tb) / tb * 100, 2) if price and tb else None
+            w["sell_gap_pct"] = round((price - ts) / ts * 100, 2) if price and ts else None
             enriched_watchlist.append(w)
 
         payload = {
@@ -508,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
             "data": {
                 "positions": enriched_positions,
                 "watchlist": enriched_watchlist,
+                "position_quote_quality": holding_quality,
+                "watchlist_quote_quality": watch_quality,
                 "summary": summary,
                 "virtual": pm.is_virtual,
             },

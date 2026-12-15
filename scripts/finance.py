@@ -16,9 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import json
-import argparse
-from common import normalize_finance_code, parallel_map, err, DataError
-from common.cli_base import create_parser, handle_errors
+from business.finance_quality import finance_report
+from common import data_quality as dq, normalize_finance_code, parallel_map
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from data import get_finance
 
 
@@ -87,53 +87,57 @@ def main():
         default=4,
         help="返回期数（默认 4 季；full/debate 模式建议 8 季）",
     )
+    parser.add_argument(
+        "--json-envelope", action="store_true", help="附逐股财报期数、时效、来源和数据质量（与 -j 合用）"
+    )
     args = parser.parse_args()
-    if args.debug:
-        import os
-
-        os.environ["STOCK_DEBUG"] = "1"
-
+    if args.json_envelope and not args.json_output:
+        parser.error("--json-envelope 需与 -j 合用")
+    if args.periods < 1:
+        parser.error("--periods 至少为 1")
     if args.sources:
         from fetchers import get_finance_fetchers
 
         fetchers = get_finance_fetchers()
-        print("可用财务数据源:")
-        for f in fetchers:
-            print(f"  - {f.name} (优先级 {f.priority})")
+        if args.json_output:
+            print(json.dumps([{"name": f.name, "priority": f.priority} for f in fetchers], ensure_ascii=False))
+        else:
+            print("可用财务数据源:")
+            for f in fetchers:
+                print(f"  - {f.name} (优先级 {f.priority})")
         return
 
-    if args.codes:
-        codes = args.codes.split(",")
-    elif args.code:
-        codes = [args.code]
-    else:
-        err("用法: finance.py <代码> [-c codes] [-j|--json] [--sources] [--periods N]")
+    raw_codes = (args.codes or args.code or "").split(",")
+    codes = list(dict.fromkeys(normalize_finance_code(c.strip()) for c in raw_codes if c.strip()))
+    if not codes:
+        parser.error("请提供股票代码或使用 --codes 批量查询")
 
-    normalized_codes = [normalize_finance_code(c) for c in codes]
+    def query(code):
+        records, meta = get_finance(code, use_cache=not args.no_cache, periods=args.periods)
+        return [record.to_dict() for record in records], meta
 
-    if len(normalized_codes) > 1:
-        results = parallel_map(lambda c: fetch(c, periods=args.periods), normalized_codes, timeout=30)
-        all_results = {k: v for k, v in results.items() if v}
-    else:
-        all_results = {normalized_codes[0]: fetch(normalized_codes[0], periods=args.periods)}
-
-    # P0-5：全部报告期都取不到数据时给非 0 退出码（此前输出空结构 + exit 0）
-    if not any(all_results.values()):
-        from common.cli_base import emit_error
-
-        emit_error(
-            f"未获取到财务数据（{', '.join(normalized_codes[:3])}）",
-            args.json_output,
-            code="no_data",
-        )
-
+    results = parallel_map(query, codes, timeout=30) if len(codes) > 1 else {codes[0]: query(codes[0])}
+    report = attach_disclaimer(finance_report(codes, results, args.periods))
+    records = report["records"]
+    if not records:
+        message = f"未获取到财务数据（{', '.join(codes[:3])}）"
+        if args.json_envelope:
+            print(json.dumps({**report, "error": message, "error_code": "no_data"}, ensure_ascii=False, indent=2))
+        elif not args.json_output:
+            print(dq.render_header(report["data_quality"]))
+        emit_error(message, args.json_output and not args.json_envelope)
     if args.json_output:
-        print(json.dumps(all_results, ensure_ascii=False, indent=2))
+        print(json.dumps(report if args.json_envelope else records, ensure_ascii=False, indent=2, allow_nan=False))
         return
 
-    for code, records in all_results.items():
-        print(f"\n=== {code} ===")
-        print(render_table(records))
+    print(dq.render_header(report["data_quality"]))
+    for code, info in report["finance_meta"].items():
+        source = info["source"] or "来源未记录"
+        print(f"\n=== {code} · {source} · {info['distinct_periods']}/{args.periods} 期 ===")
+        if info["reasons"]:
+            print("，".join(info["reasons"]))
+        if code in records:
+            print(render_table(records[code]))
 
 
 if __name__ == "__main__":

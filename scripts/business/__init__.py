@@ -1,16 +1,21 @@
-"""
-Business 层 - 业务逻辑聚合。
+"""业务层公共入口，按需导入，独立查询不加载选股和综合分析。"""
 
-模块:
-- stock_analysis: 个股分析业务流程
-- screening_service: 选股服务
-"""
+from typing import TYPE_CHECKING
 
-from .stock_analysis import StockAnalysisService, analyze
-from .screening_service import ScreeningService
+if TYPE_CHECKING:
+    from .screening_service import ScreeningService
+    from .stock_analysis import StockAnalysisService, analyze
 
-__all__ = [
-    "StockAnalysisService",
-    "analyze",
-    "ScreeningService",
-]
+__all__ = ["StockAnalysisService", "analyze", "ScreeningService"]
+
+
+def __getattr__(name: str):
+    if name == "ScreeningService":
+        from .screening_service import ScreeningService
+
+        return ScreeningService
+    if name in ("StockAnalysisService", "analyze"):
+        from . import stock_analysis
+
+        return getattr(stock_analysis, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

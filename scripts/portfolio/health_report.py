@@ -10,8 +10,12 @@ import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from common import data_quality as dq
 from common.exceptions.silent_fallback import log_silent_fallback
-from portfolio.review_data import DailyHistory, degraded_quote as _degraded_quote, quote_prices
+from common.utils import normalize_quote_code
+from portfolio.quotes import QuoteSnapshot, watchlist_quote_note
+from portfolio.review_data import DailyHistory, quote_prices
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +74,8 @@ def _position_status_label(row: dict) -> str:
     - 只有成本 -5% → ⚠️ 超成本线（不写"破位"）；
     - 其余 → 🟢 健康。
     """
+    if row.get("quote_degraded"):
+        return "行情降级，待核实"
     if not row.get("quote_ok", True):
         return "⏸ 停牌/无报价"
     kind = row.get("breakdown_kind", "")
@@ -230,7 +236,6 @@ def _fetch_technical_features(
     from technical.factions import support_broken
     from technical.moving_average import ma_system
     from technical.trend import support_resistance
-    from common.utils import normalize_quote_code
 
     history = history or DailyHistory(kline_datalen)
     prices = quote_prices(quotes_map)
@@ -321,23 +326,18 @@ def health_report(
     """
     positions = manager.get_positions()
     watchlist = manager.get_watchlist()
-    quotes_map = {k: v for k, v in (quotes or {}).items() if isinstance(v, dict) or k == "__as_of__"}
-    # 行情缺失判定：无报价 dict、缺 code，或报价存在但 price<=0（review P2）。
-    # 原实现只按"code 是否在 quotes_map"判断，price=0 时把全部成本记成真实
-    # 亏损（pnl=-总成本），风险评级与盈亏全部失真。
-    # 缺报价分两档：整批缺失（failed）vs 部分标的缺失（degraded，市值/盈亏仍必须 None）
     from portfolio.guardrails import positive_amount
 
-    def _quote_price(code: str) -> float:
-        return positive_amount(quotes_map.get(code, {}).get("price")) or 0.0
-
-    missing_quote_codes = [
-        code for p in positions if (code := p.get("code", "")) and (code not in quotes_map or _quote_price(code) <= 0)
-    ]
-    quotes_all_missing = not quotes_map or (bool(positions) and len(missing_quote_codes) == len(positions))
+    codes = [item["code"] for item in positions + watchlist if item.get("code")]
+    quotes_map = quotes if isinstance(quotes, QuoteSnapshot) else QuoteSnapshot(quotes, codes)
+    holding_quality = quotes_map.coverage(positions)
+    watch_quality = quotes_map.coverage(watchlist)
+    missing_quote_codes = holding_quality["missing_codes"]
+    degraded_codes = holding_quality["degraded_codes"]
+    quotes_all_missing = len(missing_quote_codes) == len(holding_quality["requested_codes"])
     quotes_missing = quotes_all_missing or bool(missing_quote_codes)
-    degraded_codes = [p["code"] for p in positions if p.get("code") and _degraded_quote(quotes_map.get(p["code"], {}))]
     quotes_untrusted = quotes_missing or bool(degraded_codes)
+    prices = quote_prices(quotes_map)
     unknown_cost = any(positive_amount(p.get("cost")) is None for p in positions)
     # H1 集成：自动调 technical.py 拉 features.breakdown
     # auto_technical=True（默认）时，对每只持仓调 technical 拉 60 根日 K
@@ -359,9 +359,10 @@ def health_report(
         name = p.get("name", code)
         cost = positive_amount(p.get("cost")) or 0.0
         qty = int(p.get("quantity", 0) or 0)
-        q = quotes_map.get(code, {})
-        price = _quote_price(code)
-        valid_price = price > 0 and code not in degraded_codes
+        key = normalize_quote_code(str(code))
+        q = quotes_map.get(key, {})
+        price = prices.get(key, 0.0)
+        valid_price = price > 0
         try:
             change_pct = float(q.get("change_pct")) if valid_price else None
             if change_pct is not None and not math.isfinite(change_pct):
@@ -398,7 +399,7 @@ def health_report(
         # quote_ok 表示"有可用于估值的报价"；is_suspended 只在
         # "同批行情正常但该票缺价/0 价"时判真（整批行情失败属降级，不臆测停牌）。
         quote_ok = valid_price
-        is_suspended = bool(not quote_ok and quotes_map and not quotes_all_missing)
+        is_suspended = key in missing_quote_codes and not quotes_all_missing
 
         row = {
             "code": code,
@@ -414,6 +415,7 @@ def health_report(
             "technical_checked": code in tech_map,
             "nearest_support": tech_map.get(code, {}).get("nearest_support"),
             "quote_ok": quote_ok,
+            "quote_degraded": key in degraded_codes,
             "is_suspended": is_suspended,
             "breakdown": breakdown,
             "breakdown_kind": breakdown_kind,
@@ -423,7 +425,7 @@ def health_report(
         position_rows.append(row)
         if breakdown:
             breakdown_positions.append(row)
-        if not quote_ok:
+        if is_suspended:
             no_quote_rows.append(row)
 
     total_pnl = None if quotes_untrusted or unknown_cost else total_value - total_cost
@@ -435,8 +437,9 @@ def health_report(
     for w in watchlist:
         code = w.get("code", "")
         name = w.get("name", code)
-        q = quotes_map.get(code, {})
-        price = _quote_price(code) if not _degraded_quote(q) else 0.0
+        key = normalize_quote_code(str(code))
+        q = quotes_map.get(key, {})
+        price = prices.get(key, 0.0)
         tb = float(w.get("target_buy", 0) or 0)
         ts = float(w.get("target_sell", 0) or 0)
         gap_to_buy = round((price - tb) / tb * 100, 2) if tb and price > 0 else None
@@ -468,9 +471,11 @@ def health_report(
 
         over_target_sell = round((price - ts) / ts * 100, 2) if (ts and price > ts) else None
         # 可成交性：单只缺报价 = 很可能停牌（要标注）；整批行情缺失属降级，不臆测停牌
-        if code in quotes_map:
-            tradeable = _tradeable_hint(code, name, q)
-        elif quotes_map:
+        if key in watch_quality["degraded_codes"]:
+            tradeable = "行情降级，价位待核实"
+        elif key in quotes_map:
+            tradeable = _tradeable_hint(key, name, q)
+        elif quotes_map or quotes:
             tradeable = "当日可能无法成交（无报价，可能停牌）"
         else:
             tradeable = ""
@@ -479,7 +484,9 @@ def health_report(
             {
                 "code": code,
                 "name": name,
-                "price": round(price, 2),
+                "price": round(price, 2) if price else None,
+                "quote_ok": price > 0,
+                "quote_degraded": key in watch_quality["degraded_codes"],
                 "target_buy": tb,
                 "target_sell": ts,
                 "gap_to_buy_pct": gap_to_buy,
@@ -493,7 +500,9 @@ def health_report(
 
     # 集中度（复用 check_concentration 的合并映射逻辑）
     # check_concentration 接受 code -> price 映射，需要从 quote_dict 提取
-    price_map = None if quotes_untrusted else {p["code"]: _quote_price(p["code"]) for p in positions}
+    price_map = (
+        None if quotes_untrusted else {p["code"]: prices[normalize_quote_code(str(p["code"]))] for p in positions}
+    )
     concentration = manager.check_concentration(
         quotes=price_map,
         top3_limit=top3_limit,
@@ -583,7 +592,7 @@ def health_report(
             )
         )
     # P1-14：部分标的无报价才提示停牌；整批行情失败走"行情缺失"降级，不臆测停牌
-    if no_quote_rows and quotes_map and not quotes_all_missing:
+    if no_quote_rows:
         warning_items.append(
             _warning_item(
                 "suspended",
@@ -636,7 +645,7 @@ def health_report(
     # 优先用 quotes_map["__as_of__"] 哨兵键（上游可显式传入行情快照时间），
     # 其次用调用时刻（本地时间），最后用文件 mtime。
 
-    explicit_as_of = quotes_map.get("__as_of__") if quotes_map else None
+    explicit_as_of = quotes_map.as_of
     if explicit_as_of:
         as_of = explicit_as_of
     else:
@@ -657,6 +666,7 @@ def health_report(
         "position_ratio": manager.compute_total_position_ratio(price_map),
         "missing_quote_codes": missing_quote_codes,
         "degraded_quote_codes": degraded_codes,
+        "watchlist_quote_quality": watch_quality,
         "account_file": "portfolio_example.json" if manager.is_example else manager._path.name,
         "unknown_cost": unknown_cost,
         "totals": {
@@ -687,9 +697,8 @@ def health_report(
     }
 
     # P0-4a 数据完整性信封：行情缺失 → 缺失域字段置 None（不许 0 占位），并降结论强度
-    from common import data_quality as dq
 
-    return dq.envelope(
+    result = dq.envelope(
         report,
         required=("quote",),
         field_map={"quote": ()},
@@ -697,8 +706,10 @@ def health_report(
         failed=("quote",) if quotes_all_missing else (),
         degraded=("quote",) if (quotes_untrusted and not quotes_all_missing) else (),
         events={"quote": ()},
-        row_stats={"quote": (len(set(missing_quote_codes + degraded_codes)), len(positions))} if positions else None,
+        row_stats={"quote": (len(missing_quote_codes) + len(degraded_codes), len(holding_quality["requested_codes"]))},
     )
+    result["data_quality"].update(holding_quality)
+    return result
 
 
 def health_report_markdown(report: dict) -> str:
@@ -717,7 +728,6 @@ def health_report_markdown(report: dict) -> str:
     lines: list[str] = []
 
     # P0-4a：数据完整性首行固定在任何标题与结论之前
-    from common import data_quality as dq
 
     lines.append(dq.render_header(report.get("data_quality")))
     lines.append("")
@@ -845,6 +855,8 @@ def health_report_markdown(report: dict) -> str:
     watchlist = report.get("watchlist", [])
     if watchlist:
         lines.append("### 自选股")
+        if note := watchlist_quote_note(report):
+            lines.append(note)
         lines.append("")
         lines.append("| 股票 | 现价 | 距买点 | 距卖点 | 状态 |")
         lines.append("|---|---|---|---|---|")
@@ -863,7 +875,10 @@ def health_report_markdown(report: dict) -> str:
             status = w.get("status", "观望")
             emoji = status_emoji.get(status, "⚪")
             hint = f" ⚠️ {w['tradeable_hint']}" if w.get("tradeable_hint") else ""
-            lines.append(f"| {w['name']} | {w['price']} | {gb} | {gs} | " f"{emoji} {status}{hint} |")
+            lines.append(
+                f"| {w['name']} | {w['price'] if w['price'] is not None else '—'} | {gb} | {gs} | "
+                f"{emoji} {status}{hint} |"
+            )
         lines.append("")
 
     # 操作建议（来自 hints）
@@ -899,7 +914,6 @@ def health_summary_markdown(report: dict) -> str:
     `--full` 才展开持仓表/自选股/保护机制明细。定位上默认入口只回答
     "我的持仓现在有没有问题、我要做什么"，详细数据留给显式展开。
     """
-    from common import data_quality as dq
 
     lines = [dq.render_header(report.get("data_quality")), ""]
     type_label = report.get("type", "持仓")
@@ -924,6 +938,8 @@ def health_summary_markdown(report: dict) -> str:
         lines.append(f"**盈亏**: ⚠️ {reason}，盈亏待核实")
 
     positions = report.get("positions", [])
+    if note := watchlist_quote_note(report):
+        lines.append(note)
     changes = [p for p in positions if p.get("change_pct") is not None]
     if changes:
         up = sum(1 for p in changes if p["change_pct"] > 0)

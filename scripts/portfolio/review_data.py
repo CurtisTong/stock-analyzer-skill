@@ -1,10 +1,10 @@
 """单次组合复盘中的行情校验与日线复用。"""
 
 from collections.abc import Callable, Mapping
-from datetime import date
 from typing import Any
 
 from common.exceptions.silent_fallback import log_silent_fallback
+from common.kline_quality import bar_day, check_daily_kline
 from common.utils import normalize_quote_code
 from portfolio.guardrails import positive_amount
 
@@ -43,53 +43,41 @@ def quote_prices(quotes) -> dict[str, float]:
 class DailyHistory:
     """按本次请求的最大窗口取数，短窗口复用同一份末尾日线，失败也只取一次。"""
 
-    def __init__(self, size: int, fetch: Callable | None = None):
+    def __init__(self, size: int, fetch: Callable | None = None, use_cache: bool = True):
         if fetch is None:
             from data import get_kline
 
             fetch = get_kline
         self.size = size
         self.fetch = fetch
+        self.use_cache = use_cache
         self._cache: dict[str, list] = {}
         self.evidence: dict[str, dict] = {}
 
     def window(self, code: str, days: int) -> tuple[list, str]:
         key = normalize_quote_code(code)
         if key not in self._cache:
+            reason = ""
             try:
-                bars = list(self.fetch(key, scale=240, datalen=self.size, use_cache=True, adjust="qfq") or [])
+                bars = list(self.fetch(key, scale=240, datalen=self.size, use_cache=self.use_cache, adjust="qfq") or [])
             except Exception as exc:
                 log_silent_fallback("portfolio.review.get_kline", exc, extra_context={"code": key})
                 bars, reason = [], "K线获取失败"
-            else:
-                reason = self._validate(bars)
+            # 归因和压力测试可复用历史区间，持仓健康检查另行判断时效。
+            quality = check_daily_kline(bars, max_stale_days=None)
+            reason = reason or quality["reason"]
             self.evidence[key] = {
-                "sources": sorted({str(field(bar, "source")) for bar in bars if field(bar, "source")}),
-                "adjust": sorted({str(field(bar, "adjust") or "unknown") for bar in bars}),
-                "rows": len(bars),
-                "last_day": self.day(bars[-1]) if bars else None,
+                "sources": quality["sources"],
+                "adjust": quality["adjusts"],
+                "rows": quality["count"],
+                "last_day": quality["last_day"] if bars else None,
                 "reason": reason,
             }
             self._cache[key] = [] if reason else bars
         return self._cache[key][-days:], self.evidence[key]["reason"]
 
-    @staticmethod
-    def day(bar) -> str:
-        return str(field(bar, "day") or field(bar, "date") or "").strip()
+    day = staticmethod(bar_day)
 
-    @classmethod
-    def _validate(cls, bars: list) -> str:
-        if not bars:
-            return "缺少K线数据"
-        previous = None
-        for bar in bars:
-            if field(bar, "adjust") != "qfq":
-                return "日线非前复权或复权口径未知"
-            try:
-                day = date.fromisoformat(cls.day(bar))
-            except ValueError:
-                return "日线交易日期无效"
-            if previous is not None and day <= previous:
-                return "日线交易日期重复或倒序"
-            previous = day
-        return ""
+    @staticmethod
+    def _validate(bars: list) -> str:
+        return check_daily_kline(bars, max_stale_days=None)["reason"]

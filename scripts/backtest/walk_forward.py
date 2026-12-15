@@ -31,6 +31,7 @@ from typing import Any, Optional
 from common.exceptions import DataNotReadyError
 
 from . import engine
+from ._run_inputs import KlineRequest, reuse_inputs
 from .engine import MIN_HISTORY, simulate_strategy, SimContext
 
 logger = logging.getLogger(__name__)
@@ -296,8 +297,7 @@ def _build_pool_date_axis(
     not_ready: dict[str, str] = {}
     not_ready_kinds: dict[str, str] = {}
 
-    def _fetch(code):
-        ncode = normalize_quote_code(code)
+    def _fetch(ncode):
         try:
             return _fetch_axis_kline(ncode, datalen, require_date)
         except DataNotReadyError as exc:
@@ -336,7 +336,11 @@ def _build_pool_date_axis(
     }
 
     try:
-        fetched = parallel_fetch_dict(requested, _fetch, label="walk_forward:axis")
+        request = KlineRequest(engine.get_kline, datalen, require_date=require_date)
+        normalized = list(dict.fromkeys(normalize_quote_code(code) for code in requested))
+        fetched = request.fetch(
+            normalized, lambda missing: parallel_fetch_dict(missing, _fetch, label="walk_forward:axis")
+        )
     except Exception as e:  # noqa: BLE001 - 取数失败只降级，不阻断 walk-forward
         logger.warning("walk-forward 日期轴构建失败: %s", e)
         fetched = {}
@@ -440,6 +444,7 @@ def _period_date_range(result: dict) -> Optional[dict]:
     return {"start": min(dates), "end": max(dates)}
 
 
+@reuse_inputs()
 def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     """执行 walk-forward 回测。
 
