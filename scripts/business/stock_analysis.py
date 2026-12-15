@@ -13,16 +13,20 @@ from typing import Dict, Any
 
 from common import data_quality as dq, get_shared_executor, normalize_finance_code, normalize_quote_code, to_float
 from common.exceptions import ValidationError
+from business.finance_quality import FINANCE_METRICS as _FINANCE_METRICS, assess_finance
+from common.kline_quality import check_daily_kline
 from common.validators import normalize_code, validate_code
 from data import get_quote, get_kline, get_finance
-from data.types import QUOTE_VALUATION_FIELDS
+from data.types import QUOTE_VALUATION_FIELDS, QuoteEvidence
 from classifier import profile_stock
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
 
 
-def _attach_fallback_details(result: dict, domain: str, code: str | None = None) -> None:
+def _attach_fallback_details(
+    result: dict, domain: str, code: str | None = None, evidence: QuoteEvidence | None = None
+) -> None:
     """拼接降级事件链到血缘行（v1.24.0 数据血缘增强）。
 
     主源直连时链为空（无附加）；有降级时以
@@ -40,7 +44,9 @@ def _attach_fallback_details(result: dict, domain: str, code: str | None = None)
     try:
         from data import get_last_fallback_chain
 
-        chain = get_last_fallback_chain(domain, code=code)
+        chain = evidence.fallback_chain if evidence is not None else get_last_fallback_chain(domain, code=code)
+        if evidence is not None and evidence.cache_hit:
+            result["data_sources"][-1] += "（缓存，降级链未知）" if chain is None else "（缓存）"
         if chain:
             parts = []
             for c in chain:
@@ -60,10 +66,11 @@ def _attach_fallback_details(result: dict, domain: str, code: str | None = None)
 # 缠论分析最少需要 30 根 K 线
 _MIN_KLINE_DAYS = 30
 MIN_TECHNICAL_BARS = 10
-_FINANCE_METRICS = ("eps", "roe", "net_profit_yoy", "revenue_yoy", "gross_margin", "debt_ratio")
 
 
-def with_data_quality(result: dict, code: str, reported_sources: dict | None = None) -> dict:
+def with_data_quality(
+    result: dict, code: str, reported_sources: dict | None = None, quote_evidence: QuoteEvidence | None = None
+) -> dict:
     """业务层与命令行共用的判断，缺失或降级时清除嵌套的方向信号。"""
     failed = [
         domain
@@ -107,6 +114,8 @@ def with_data_quality(result: dict, code: str, reported_sources: dict | None = N
         degraded=degraded,
         failed=failed,
         reported_sources=reported_sources,
+        quote_evidence=quote_evidence,
+        events={"quote": []} if "quote" in failed else None,
         code=code,
     )
     fields = out["data_quality"]["degraded_fields"]
@@ -217,7 +226,7 @@ def _analyze(
             reported_sources["quote"] = src
             result["data_sources"].append(f"行情[{src}]" if src else "行情")
             # v1.24.0 数据血缘：拼降级事件链（谁失败、为什么切）
-            _attach_fallback_details(result, "quote", code=code)
+            _attach_fallback_details(result, "quote", code=code, evidence=getattr(quote, "evidence", None))
     try:
         kline = f_kline.result(timeout=30)
     except Exception as e:
@@ -226,11 +235,13 @@ def _analyze(
         result["data_failed"].append("K线")
         kline = None
     else:
-        received = len(kline or [])
-        kline = _valid_kline_bars(kline or [])
-        if len(kline) < received:
+        raw_bars = kline or []
+        kline = _valid_kline_bars(raw_bars)
+        quality = check_daily_kline(raw_bars, valid_count=len(kline))
+        result["kline_quality"] = quality
+        if raw_bars and quality["degraded"]:
             result["kline_degraded"] = True
-            result["data_warnings"].append(f"已剔除 {received - len(kline)}/{received} 根无效K线，暂停综合评分")
+            result["data_warnings"].append(f"{quality['reason']}，暂停综合评分")
         if kline:
             src = getattr(kline[-1], "source", "")
             reported_sources["kline"] = src
@@ -246,13 +257,6 @@ def _analyze(
         finance_result = f_finance.result(timeout=45) if f_finance else None
         if isinstance(finance_result, tuple) and len(finance_result) == 2:
             finance, finance_meta = finance_result
-            requested = getattr(finance_meta, "requested_periods", 0) or 0
-            # 缓存命中时接口只返回期数，未重新设置截断标志。
-            if getattr(finance_meta, "is_periods_truncated", False) or len(finance or []) < requested:
-                result["finance_degraded"] = True
-                result["data_warnings"].append(f"财务数据期数不足（返回 {len(finance or [])} 期），暂停综合评分")
-            if any(getattr(finance_meta, key, False) for key in ("is_degraded", "is_stale", "fallback_source")):
-                result["finance_degraded"] = True
         else:
             finance = finance_result or []
     except Exception as e:
@@ -316,7 +320,7 @@ def _analyze(
     else:
         result["kline_count"] = len(kline)
 
-        if include_technical:
+        if include_technical and not result.get("kline_degraded"):
             # P1（2026-11-27 审查 §4.11）：把行情与代码一并传入，用于计算
             # 涨跌停/连板与本土战法（见 _analyze_technical）。
             result["technical"] = _analyze_technical(
@@ -327,28 +331,26 @@ def _analyze(
             if result["technical"].get("_technical_error"):
                 result["data_warnings"].append("⚠ 技术面分析失败，暂停综合评分")
 
-        if include_chan and len(kline) >= _MIN_KLINE_DAYS:
+        if include_chan and not result.get("kline_degraded") and len(kline) >= _MIN_KLINE_DAYS:
             result["chan"] = _analyze_chan([b.to_dict() for b in kline])
 
     # 4. 财务数据
     if finance:
-        result["finance"] = _extract_finance_summary(finance[0].to_dict())
-        # P2（2026-11-27 审查 §4.9）：透传 FinanceMeta + 财报时效判定，
-        # 让"字段残缺/财报过期"在输出层可降级（stock.py 的 data_quality 信封消费）。
-        result["finance_meta"] = _finance_meta_summary(finance_meta, result["finance"], code)
-        fin_meta = result["finance_meta"]
-        if fin_meta["is_stale"]:
-            result["data_warnings"].append(f"⚠ {fin_meta['stale_reason']}，财务字段可能不是最新披露期，结论强度下调")
-            result["data_degraded"].append("财务")
-        elif fin_meta["is_degraded"]:
-            detail = "、".join(fin_meta["degraded_fields"]) or fin_meta["fallback_source"] or "数据源降级"
-            result["data_warnings"].append(f"⚠ 财务数据降级（{detail}），结论强度下调")
+        rows = [record.to_dict() for record in finance]
+        result["finance"] = _extract_finance_summary(rows[0])
+        requested = getattr(finance_meta, "requested_periods", 0) or finance_periods
+        fin_meta = assess_finance(rows, finance_meta, code, requested)
+        result["finance_meta"] = fin_meta
+        if fin_meta["is_degraded"]:
+            result["finance_degraded"] = True
+            detail = "，".join(fin_meta["reasons"])
+            result["data_warnings"].append(f"⚠ 财务数据降级（{detail}），暂停综合评分")
             result["data_degraded"].append("财务")
     elif include_finance:
         result["data_warnings"].append("⚠ 财务数据不可用，基本面分析将跳过")
 
     # 5. 先判质量，避免业务层直接调用者拿到降级数据算出的买卖信号。
-    result = with_data_quality(result, code, reported_sources)
+    result = with_data_quality(result, code, reported_sources, quote_evidence=getattr(quote, "evidence", None))
     if dq.conclusions_allowed(result["data_quality"]) and result.get("technical") and quote:
         result["score"] = _calculate_composite_score(result, quote_dict, index_quote=index_quote)
 
@@ -494,38 +496,6 @@ def _eps_caliber_label(period_type: str, report_date: str) -> str:
     """
     label = _PERIOD_LABEL_MAP.get(period_type, "未知")
     return f"{label} {report_date}".strip()
-
-
-def _finance_meta_summary(meta, summary: dict, code: str) -> dict:
-    """把 FinanceMeta + 财报时效判定收口成可序列化 dict（P2，2026-11-27 审查 §4.9）。
-
-    meta 为 ``get_finance`` 返回的 FinanceMeta（不可用时为 None）。时效判定复用
-    ``business.finance_freshness.check_finance_freshness``（与 screener 硬过滤同源），
-    避免"同一份财报在 screener 降级、在 stock 不降级"的双口径。
-    """
-    info = {
-        "source": str(getattr(meta, "source", "") or ""),
-        "fallback_source": str(getattr(meta, "fallback_source", "") or ""),
-        "requested_periods": getattr(meta, "requested_periods", 0) or 0,
-        "actual_periods": getattr(meta, "actual_periods", 0) or 0,
-        "is_periods_truncated": bool(getattr(meta, "is_periods_truncated", False)),
-        "is_degraded": bool(getattr(meta, "is_degraded", False)),
-        "degraded_fields": list(getattr(meta, "degraded_fields", []) or []),
-        "cache_hit": bool(getattr(meta, "cache_hit", False)),
-        # 财报时效：FinanceMeta.is_stale 是预留位（恒 False），实际由
-        # finance_freshness 按板块披露 deadline 现算。
-        "is_stale": False,
-        "stale_reason": "",
-    }
-    try:
-        from business.finance_freshness import check_finance_freshness
-
-        is_stale, stale_msg = check_finance_freshness(summary, code=code)
-        info["is_stale"] = bool(is_stale)
-        info["stale_reason"] = stale_msg or ""
-    except Exception as e:
-        log_silent_fallback("stock_analysis._finance_meta_summary", e)
-    return info
 
 
 def _extract_finance_summary(fin: dict) -> dict:

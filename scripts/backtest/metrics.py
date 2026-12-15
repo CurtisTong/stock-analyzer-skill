@@ -4,6 +4,7 @@
 
 from datetime import datetime
 
+from ._run_inputs import index_bars
 from .engine import simulate_strategy, SimContext
 
 
@@ -322,11 +323,7 @@ def _fetch_benchmark_returns(benchmark_code: str, days: int) -> tuple[list[str],
         from common import normalize_quote_code
         from .engine import MIN_HISTORY
 
-        bars = get_kline(
-            normalize_quote_code(benchmark_code),
-            scale=240,
-            datalen=MIN_HISTORY + days + 10,
-        )
+        bars = index_bars(get_kline, normalize_quote_code(benchmark_code), MIN_HISTORY + days + 10)
         if not bars or len(bars) < 2:
             return None
         dates: list[str] = []

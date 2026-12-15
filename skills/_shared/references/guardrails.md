@@ -86,7 +86,7 @@
 - 字段拉取失败 → 标注 ⚠️降级，不静默省略
 - 板块数据失败 → RPS vs 块对比不可用，不渲染空表
 - 市场宽度或涨跌停缺失时，按 `regime_confidence` 和实际可用的量价证据说明判断。缺失不按零计算。大盘取数失败且无法判定时，标注 `defensive` 兜底和降级原因。
-- 行情、K 线和事件需要结构化核验时使用 `-j --json-envelope`。报价以去重请求数为分母，行业按实际成分集合核对 `missing_codes`。空 K 线不能支撑趋势判断。事件通过 `event_status` 区分成功空结果、失败和截断。
+- 行情、财报、K 线和事件需要结构化核验时使用 `-j --json-envelope`。报价按去重请求数核对 `missing_codes` 和 `degraded_codes`，逐股查看来源、抓取时间及缓存记录。财报通过 `finance_meta` 逐股核对独立报告期和披露时限。日线混合复权、日期错序或超过 3 个交易日时暂停技术评分。事件通过 `event_status` 区分成功空结果、失败和截断。
 - `fixture` 或 `fixture(stale)` 不作为现时行情，不引用其数值来支持当前判断
 - 字段失败时继续处理不受影响的事实，把降级状态传递给下游，并遵循第一节的结论限制
 
@@ -109,4 +109,4 @@
 
 `scripts/screener.py` 的超时优先使用 `--deadline SEC`，其次是 `STOCK_SCREENER_DEADLINE`，默认 1800 秒。全市场任务可能较久，开始时说明范围。`scripts/common/screener_watchdog.py` 触发时向标准错误输出 `Watchdog timeout` 后以状态码 2 终止进程。此时不能把已有输出当成部分筛选结果，也无需再停止已退出的进程。报告超时，检查数据源或缩小范围后再试。
 
-`python3 scripts/monitor.py --sources --json` 仅显示配置与熔断状态；需要真实探活时使用 `python3 scripts/monitor.py --probe --json`。
+`python3 scripts/monitor.py --sources --json` 仅显示配置与熔断状态。核实单个标的的数据源时可用 `python3 scripts/monitor.py --probe --code 600519 --domain kline --strict -j`，替换为用户指定的标的与数据域。探活会联网，失败和降级均返回非零退出码。

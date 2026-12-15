@@ -2,11 +2,8 @@
 
 三层边界（只在本模块收口，其它层只声明意图）：
 
-- L1 事实层：``DataFetcherManager`` 的 per-code 降级链（``data.get_last_fallback_chain``，
-  含 ``provider``/``event``/``detail``）、最近成功源（``get_last_success_provider``）与
-  数据自身时间（``fetch_time``，用于陈旧判级）；本模块只读这些事实，不新增网络探测。
-  注意：缓存命中路径不经过 manager，既无降级链也无胜出源（``sources``/``winners`` 为空），
-  此时只能靠 ``data_time`` 与 ``checked_at`` 的差值表达"数据有多旧"。
+- L1 事实层：优先消费本次报价携带的来源、降级链和缓存标记。旧缓存没有记录链时
+  明示未知。只有未携带请求证据的旧接口使用管理器历史。判级仅使用本地事实。
 - L2 业务层：只声明"哪些数据域是必需的"（``required``）和"域缺失时哪些字段不可信"
   （``field_map``），不自己拼文案。
 - L3 输出层：``envelope()`` 产出 ``data_quality`` 顶层键，``render_header()`` 出
@@ -44,9 +41,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from math import isfinite
-from typing import Any, Iterable, Mapping, MutableMapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, MutableMapping, Sequence
+
 from common.exceptions.silent_fallback import log_silent_fallback
 from common.utils import normalize_finance_code, normalize_quote_code
+
+if TYPE_CHECKING:
+    from data.types import QuoteEvidence
 
 STATUS_OK = "ok"
 STATUS_DEGRADED = "degraded"
@@ -166,6 +167,10 @@ def _chain_events(domain: str, code: str | None) -> list[dict]:
     except Exception as exc:
         log_silent_fallback("data_quality._chain_events", exc)
         return []
+    return _format_chain(chain)
+
+
+def _format_chain(chain: Iterable[Any]) -> list[dict]:
     events: list[dict] = []
     for raw in chain:
         if not isinstance(raw, Mapping):
@@ -199,23 +204,6 @@ def _chain_providers(domain: str, code: str | None) -> list[str]:
     return _unique_providers(_chain_events(domain, code))
 
 
-def _parse_time(value: Any) -> datetime | None:
-    """把 ISO 字符串/datetime 解析成 datetime；不可解析返回 None（不臆测）。"""
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    # 带时区的时间与本地 now 不可直接相减：统一按本地朴素时间比较
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone().replace(tzinfo=None)
-    return parsed
-
-
 def _first_time(mapping: Mapping[str, Any]) -> Any:
     for key in _TIME_KEYS:
         value = mapping.get(key)
@@ -238,7 +226,7 @@ def _payload_time(payload: Mapping[str, Any]) -> str | None:
         if not isinstance(row, Mapping):
             continue
         raw = _first_time(row)
-        parsed = _parse_time(raw)
+        parsed = _market_wall(raw)
         if parsed is None:
             continue
         if newest_dt is None or parsed > newest_dt:
@@ -251,6 +239,15 @@ def _staleness_seconds(data_time: datetime | None, checked: datetime | None) -> 
         return None
     seconds = int((checked - data_time).total_seconds())
     return seconds if seconds >= 0 else None
+
+
+def _freshness(data_time: Any, checked: datetime | None, ttl: int | None) -> tuple[int | None, bool, bool]:
+    """统一单条与逐码口径，返回报价年龄、陈旧标记及收盘后盘中价标记。"""
+    moment = _market_wall(data_time)
+    age = _staleness_seconds(moment, checked)
+    after_close = bool(ttl and _intraday_price_after_close(moment, checked))
+    stale = after_close or bool(ttl and age is not None and age > ttl)
+    return age, stale, after_close
 
 
 def _present(payload: Mapping[str, Any], domain: str, field_map: Mapping[str, Sequence[str]]) -> bool:
@@ -271,6 +268,7 @@ def envelope(
     checked_at: str | None = None,
     events: Mapping[str, Sequence[str]] | None = None,
     reported_sources: Mapping[str, str] | None = None,
+    quote_evidence: QuoteEvidence | None = None,
     failed: Sequence[str] = (),
     degraded: Sequence[str] = (),
     row_stats: Mapping[str, tuple[int, int]] | None = None,
@@ -288,6 +286,7 @@ def envelope(
         checked_at: 覆盖检查时间（测试用）。
         events: 预先采好的降级事件 {域: [provider, ...]}；不传则读 manager。
         reported_sources: 本次记录自带的来源，优先于管理器上次成功供数的来源。
+        quote_evidence: 本次报价证据。指定后即使来源或链未知也不回查历史。
         failed: 入口已判定的失败域（如 ``result["data_failed"]``），优先于字段探测。
         degraded: 入口已判定"域有值但不可信"的降级域（如部分标的价格 <=0），
             与降级链发现的降级域合并，不重复。
@@ -308,16 +307,12 @@ def envelope(
     missing: list[str] = []
     degraded_domains = list(dict.fromkeys(domain for domain in degraded if domain in required))
     checked_iso = checked_at or _now()
-    checked_dt = _parse_time(checked_iso)
+    checked_dt = _market_wall(checked_iso)
     resolved_time = data_time or _payload_time(data)
-    staleness = _staleness_seconds(_parse_time(resolved_time), checked_dt)
-    # P2-3/P1-9（2026-11-30 review §13.5-2）：收盘后仍读到**当日盘中价**必须降级。
-    # 只判 quote 域（其它域没有"收盘价"语义），且沿用 staleness_ttl 的开关：
-    # 传 0/None 时只上报不判级（向后兼容），传正数（生产 quote.py 必传）时判级。
-    intraday_after_close = bool(
-        staleness_ttl and "quote" in required and _intraday_price_after_close(resolved_time, checked_iso)
+    staleness, stale, intraday_after_close = _freshness(
+        resolved_time, checked_dt, staleness_ttl if "quote" in required else None
     )
-    stale = bool(staleness is not None and staleness_ttl and staleness > staleness_ttl) or intraday_after_close
+    quote_evidence = quote_evidence or getattr(payload, "evidence", None)
 
     # P1-7：顶层行情若标记为最小源（THS K 线端点），即使有价也判 quote 域降级，
     # 并把 0 占位估值字段置 None；下游 scoring 不再把 0 当真实估值。
@@ -333,11 +328,16 @@ def envelope(
     for domain in required:
         # get_finance 用大写前缀取数，管理器按原始字符串归档。
         lookup_code = normalize_finance_code(code) if code and domain == "finance" else code
-        if events is not None and domain in events:
-            # 调用方预先采好的链只有 provider 名，没有 seam 可读细节
+        evidence = quote_evidence if domain == "quote" else None
+        if evidence is None and events is not None and domain in events:
             providers = list(events[domain])
         else:
-            chain = _chain_events(domain, lookup_code)
+            if evidence is not None:
+                chain = _format_chain(evidence.fallback_chain or [])
+                if evidence.fallback_chain is None and domain not in degraded_domains:
+                    degraded_domains.append(domain)
+            else:
+                chain = _chain_events(domain, lookup_code)
             providers = _unique_providers(chain)
             if chain:
                 sources_detail[domain] = chain
@@ -354,7 +354,10 @@ def envelope(
                 if key not in degraded_fields:
                     degraded_fields.append(key)
             continue
-        winner = (reported_sources or {}).get(domain) or _winner_provider(domain, lookup_code)
+        if evidence is not None:
+            winner = evidence.source
+        else:
+            winner = (reported_sources or {}).get(domain) or _winner_provider(domain, lookup_code)
         if winner:
             winners[domain] = winner
         if providers or domain in degraded_domains:
@@ -432,6 +435,9 @@ def envelope(
         "conclusions_allowed": allowed,
         "checked_at": checked_iso,
     }
+    if quote_evidence is not None and "quote" in required:
+        data["data_quality"]["quote_cache_hit"] = quote_evidence.cache_hit
+        data["data_quality"]["quote_chain_known"] = quote_evidence.fallback_chain is not None
     return data
 
 
@@ -462,7 +468,9 @@ def _is_minimal_quote(row: Any) -> bool:
 
 
 def _quote_degraded(row: Mapping[str, Any]) -> bool:
-    return _is_minimal_quote(row) or row.get("is_realtime") is False
+    evidence = getattr(row, "evidence", None)
+    uncertain = evidence is not None and evidence.fallback_chain != []
+    return uncertain or _is_minimal_quote(row) or row.get("is_realtime") is False
 
 
 def _is_zero_placeholder(value: Any) -> bool:
@@ -480,7 +488,7 @@ def neutralize_minimal_quotes(rows: Iterable[Any]) -> list:
         if not _is_minimal_quote(row):
             out.append(row)
             continue
-        clone = dict(row)
+        clone = row.copy() if isinstance(row, dict) else dict(row)
         for key in _MINIMAL_VALUATION_FIELDS:
             if key in clone and _is_zero_placeholder(clone[key]):
                 clone[key] = None
@@ -490,7 +498,7 @@ def neutralize_minimal_quotes(rows: Iterable[Any]) -> list:
 
 def clean_quote(row: Mapping[str, Any], price_key: str = "price") -> tuple[dict, list[str]]:
     """清洗单条报价，返回副本及有值但无法使用的数值字段。"""
-    clean = dict(row)
+    clean = row.copy() if isinstance(row, dict) else dict(row)
     invalid = []
     fields = (
         price_key,
@@ -586,9 +594,12 @@ def envelope_rows(
     - ``winners`` 只取已返回标的的胜出源，逐标的见 ``winners_by_code``。
 
     ``expected_codes`` 与 ``codes`` 均按归一化后的标的去重，优先保留有效的实时报价。
+    ``degraded_codes`` 只列有价但降级的代码。带本次证据时，``cache_hit_by_code``
+    表示各标的是否命中缓存，``unknown_chain_codes`` 列出缺少降级链的旧缓存。
     """
     requested = _normalize_codes(expected_codes if expected_codes is not None else codes or ())
     invalid_fields: list[str] = []
+    invalid_codes: set[str] = set()
     missing: list[str] = []
     row_list: list[Any] = []
     if requested or expected_codes is not None:
@@ -613,7 +624,9 @@ def envelope_rows(
             _, clean, invalid = selected[code]
             if clean[price_key] is None:
                 missing.append(code)
-            invalid_fields.extend(f"rows.{len(row_list)}.{key}" for key in invalid)
+            if invalid:
+                invalid_codes.add(code)
+                invalid_fields.extend(f"rows.{len(row_list)}.{key}" for key in invalid)
             row_list.append(clean)
         records = row_list
         bad = len(missing)
@@ -622,7 +635,9 @@ def envelope_rows(
         for index, row in enumerate(rows):
             if isinstance(row, Mapping):
                 row, invalid = clean_quote(row, price_key)
-                invalid_fields.extend(f"rows.{index}.{key}" for key in invalid)
+                if invalid:
+                    invalid_codes.add(normalize_quote_code(str(row.get("code") or "")))
+                    invalid_fields.extend(f"rows.{index}.{key}" for key in invalid)
             row_list.append(row)
         records = [row for row in row_list if isinstance(row, Mapping)]
         bad = sum(not usable_price(row.get(price_key)) for row in records)
@@ -631,12 +646,62 @@ def envelope_rows(
     if requested_count and requested_count > total:
         bad += requested_count - total
         total = requested_count
-    chains_by_code = {code: _chain_events("quote", code) for code in requested}
-    present = [code for code in requested if code not in missing]
+    checked_at = checked_at or _now()
+    checked_dt = _market_wall(checked_at)
+    failures = getattr(rows, "failures", None)
+    chains_by_code: dict[str, list[dict]] = {}
+    winners: dict[str, str | None] = dict.fromkeys(requested)
+    cache_hits: dict[str, bool] = {}
+    unknown: list[str] = []
+    degraded_codes: dict[str, None] = {}
+    stale_time = None
+    worst = (False, -1)
+    for row in records:
+        code = normalize_quote_code(str(row.get("code") or ""))
+        if not code:
+            continue
+        evidence = getattr(row, "evidence", None)
+        if evidence is not None:
+            chain = _format_chain(evidence.fallback_chain or [])
+            cache_hits[code] = evidence.cache_hit
+            if evidence.fallback_chain is None:
+                unknown.append(code)
+        elif requested and failures is None:
+            chain = _chain_events("quote", code)
+        else:
+            chain = []
+        chains_by_code[code] = chain
+        if not usable_price(row.get(price_key)):
+            continue
+        if evidence is not None:
+            winners[code] = evidence.source or None
+        else:
+            winners[code] = row.get("source")
+            if not winners[code] and requested and failures is None:
+                winners[code] = _winner_provider("quote", code)
+        if chain or code in invalid_codes or _quote_degraded(row):
+            degraded_codes[code] = None
+        # 逐标的判级。用触发降级的时点生成首行，优先披露收盘后仍为盘中价。
+        if staleness_ttl:
+            raw_time = _first_time(row)
+            age, stale, after_close = _freshness(raw_time, checked_dt, staleness_ttl)
+            if stale and age is not None:
+                degraded_codes[code] = None
+                if (after_close, age) > worst:
+                    worst = (after_close, age)
+                    stale_time = raw_time
+
+    for code in missing:
+        if code not in chains_by_code:
+            if failures is not None:
+                chains_by_code[code] = _format_chain(failures.get(code, []))
+            else:
+                chains_by_code[code] = [] if cache_hits else _chain_events("quote", code)
+    present = [code for code in chains_by_code if code not in missing]
     detail = [event for code in (present or requested) for event in chains_by_code[code]]
     providers = _unique_providers(detail)
     failed = bad == total and (expected_codes is not None or total > 0)
-    degraded = bad > 0 or bool(invalid_fields) or any(_quote_degraded(row) for row in records)
+    degraded = bad > 0 or bool(invalid_fields or degraded_codes) or any(_quote_degraded(row) for row in records)
     out = envelope(
         {**(extra or {}), "rows": row_list},
         required=("quote",),
@@ -644,21 +709,22 @@ def envelope_rows(
         degraded=("quote",) if degraded else (),
         row_stats={"quote": (bad, total)} if total else None,
         checked_at=checked_at,
+        data_time=stale_time,
         staleness_ttl=staleness_ttl,
         events={"quote": providers},
     )
     quality = out["data_quality"]
     quality["degraded_fields"].extend(invalid_fields)
+    quality["degraded_codes"] = list(degraded_codes)
+    quality["sources_detail"] = {"quote": detail} if detail else {}
+    if cache_hits:
+        quality["cache_hit_by_code"] = cache_hits
+        quality["unknown_chain_codes"] = unknown
     if expected_codes is not None or requested:
         quality["requested_codes"] = requested
         quality["missing_codes"] = missing
-        quality["sources_detail"] = {"quote": detail} if detail else {}
         quality["sources_by_code"] = {code: _unique_providers(chain) for code, chain in chains_by_code.items()}
         quality["sources_detail_by_code"] = {code: chain for code, chain in chains_by_code.items() if chain}
-        winners = {
-            code: (selected[code][1].get("source") or _winner_provider("quote", code)) if code in present else None
-            for code in requested
-        }
         quality["winners_by_code"] = winners
         sources = dict.fromkeys(str(source) for source in winners.values() if source)
     else:
@@ -692,6 +758,8 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     deg_rows, deg_total = _rows_of(degraded)
     row_counts = dq.get("row_counts") or {}
     unit, label = ("根", "根K线") if required == ["kline"] else ("只", "只报价")
+    if required == ["finance"]:
+        label = "只股票财报"
     if row_counts:
         total_rows = sum(int(v.get("total_rows", 0)) for v in row_counts.values())
         miss_rows = sum(int(v.get("missing_rows", 0)) for v in row_counts.values())
@@ -737,9 +805,14 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             domain = item.get("domain", "")
             providers = sources.get(domain) or []
             suffix = " → ".join(providers) if providers else "数据降级"
+            unknown_chain = domain == "quote" and (
+                dq.get("unknown_chain_codes") or dq.get("quote_chain_known") is False
+            )
+            if unknown_chain:
+                suffix = f"{suffix}，缓存降级链未知" if providers else "缓存降级链未知"
             if item.get("total_rows") and item.get("missing_rows"):
                 missing_count = item["missing_rows"]
-                if not providers:
+                if not providers and not unknown_chain:
                     bits.append(f"{domain}（缺 {missing_count} {unit}）")
                 else:
                     bits.append(f"{domain}（{suffix}，缺 {missing_count} {unit}）")
@@ -757,7 +830,7 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     if total_rows:
         head_count = f"{total_rows - miss_rows}/{total_rows} {label}"
     elif deg_total:
-        head_count = f"{deg_total - deg_rows}/{deg_total} 只报价"
+        head_count = f"{deg_total - deg_rows}/{deg_total} {label}"
     else:
         head_count = f"{ok_count}/{total}"
     head = f"> ⚠️ 数据完整性：{status} {head_count} · {detail}"

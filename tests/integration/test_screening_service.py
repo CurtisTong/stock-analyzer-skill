@@ -3,6 +3,7 @@ business 层单元测试：覆盖 ScreeningService 和 StockAnalysisService 的�
 """
 
 import argparse
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -354,12 +355,22 @@ def _make_index_quote():
     return Quote(code="sh000001", name="上证指数", price=3000.0, change_pct=0.5)
 
 
-def _make_kline(n=60, last_day="2026-07-09", source="sina"):
+def _make_kline(n=60, last_day="2026-07-09", source="tencent"):
     """构造模拟 KlineBar 列表。"""
     from data.types import KlineBar
 
+    end = datetime.fromisoformat(last_day).date()
     return [
-        KlineBar(day=last_day, open=1800 + i, high=1801 + i, low=1799 + i, close=1800 + i, volume=10000, source=source)
+        KlineBar(
+            day=(end - timedelta(days=n - 1 - i)).isoformat(),
+            adjust="qfq",
+            open=1800 + i,
+            high=1801 + i,
+            low=1799 + i,
+            close=1800 + i,
+            volume=10000,
+            source=source,
+        )
         for i in range(n)
     ]
 
@@ -368,11 +379,18 @@ def _make_finance(source="eastmoney"):
     """构造模拟 FinanceRecord 列表。"""
     from data.types import FinanceRecord
 
-    return [FinanceRecord(eps=50.0, roe=30.0, net_profit_yoy=20.0, source=source)]
+    return [
+        FinanceRecord(report_date=day, eps=50.0, roe=30.0, net_profit_yoy=20.0, source=source)
+        for day in ("2026-03-31", "2025-12-31", "2025-09-30", "2025-06-30")
+    ]
 
 
 class TestAnalyzeDataMetadata:
     """analyze() 填充 data_sources / data_failed / data_time。"""
+
+    @pytest.fixture(autouse=True)
+    def fixed_market_time(self, monkeypatch):
+        monkeypatch.setattr("dev.clock.market_now", lambda: datetime(2026, 7, 9, 15))
 
     def test_all_success_fills_sources_and_time(self):
         """三类数据全部成功 -> data_sources 含三项，data_time 取 quote.fetch_time。"""
@@ -507,8 +525,10 @@ class TestAnalyzeDataMetadata:
             patch("business.stock_analysis._calculate_composite_score") as mock_score,
         ):
             mock_score.return_value = {"total": 75}
-            svc.analyze("sh600519")
+            result = svc.analyze("sh600519")
 
+        assert result["data_quality"]["conclusions_allowed"]
+        mock_score.assert_called_once()
         # 确认 _calculate_composite_score 收到的是指数行情（sh000001），而非个股
         call_args = mock_score.call_args
         passed_index = call_args.kwargs.get("index_quote")

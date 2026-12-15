@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -48,12 +49,14 @@ FALSE_STRINGS = {"false", "no", "off", "0"}
 
 # npm 分发包必须包含的文档化运行时入口（skills/stock/SKILL.md 的 debate 量化基线 / 批量取数）
 NPM_REQUIRED_DEV_ENTRYPOINTS = {
+    "scripts/dev/__init__.py",
+    "scripts/dev/clock.py",
     "scripts/dev/experts_cli.py",
     "scripts/dev/multi_fetch.py",
 }
 
 
-def _npm_pack_file_list() -> set[str]:
+def _npm_pack_file_list(root: Path = ROOT) -> set[str]:
     """真实执行 `npm pack --dry-run --json`，返回 tarball 内的文件路径集合。
 
     P1-4 回归核心：旧测试只断言 package.json.files 文本含 `.dsh/`，而 npm 不打包
@@ -68,8 +71,8 @@ def _npm_pack_file_list() -> set[str]:
         # 隔离 npm 缓存：本机/CI 的 ~/.npm 可能属主或权限不匹配（P1-4 复现即用临时 cache）
         env["npm_config_cache"] = cache
         proc = subprocess.run(
-            [npm, "pack", "--dry-run", "--json"],
-            cwd=ROOT,
+            [npm, "pack", "--ignore-scripts", "--dry-run", "--json"],
+            cwd=root,
             env=env,
             capture_output=True,
             text=True,
@@ -191,7 +194,7 @@ class TestDshPackaging(unittest.TestCase):
         self.assertEqual(
             dev_files,
             NPM_REQUIRED_DEV_ENTRYPOINTS,
-            "tarball 必须恰好携带 SKILL.md 文档化的两个 dev 入口（其余 dev 脚本排除）",
+            "tarball 仅携带两个运行入口、包初始化文件和必需的市场时钟",
         )
         for name in SKILLS:
             self.assertIn(f"skills/{name}/SKILL.md", files, f"tarball 缺 skill 源: {name}")
@@ -201,6 +204,69 @@ class TestDshPackaging(unittest.TestCase):
             {path for path in files if path.startswith(".dsh/")},
             ".dsh/skills 不应依赖 npm 打包符号链接",
         )
+
+    def test_npm_excludes_private_runtime_files_even_in_dirty_tree(self):
+        private = {
+            "scripts/data/portfolio.json",
+            "scripts/data/portfolio_virtual.json",
+            "scripts/data/portfolio.json.bak-20261215",
+            "scripts/data/trade_log.json.bak.20261215",
+            "scripts/data/.portfolio-accounts/custom/trade_log.json",
+            "scripts/data/.portfolio.lock",
+            "scripts/data/user_profile.yaml",
+            "scripts/data/securities_codes.txt",
+            "scripts/data/market_snapshot.json",
+            "scripts/data/local-notes.json",
+            "data/screen_8principles/report.md",
+            "data/expert_calibration.json",
+            "data/decision_journal.jsonl",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for config in ("package.json", ".npmignore"):
+                shutil.copyfile(ROOT / config, root / config)
+            public = {"scripts/data/portfolio_example.json", "scripts/data/__init__.py", "data/a_share_holidays.json"}
+            for name in private | public:
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("{}", encoding="utf-8")
+            files = _npm_pack_file_list(root)
+            self.assertFalse(private & files, "本地运行数据不可分发")
+            self.assertFalse(public - files, "示例与运行资源必须保留")
+
+    def test_packaged_python_imports_without_checkout(self):
+        """只复制 npm 实际选择的 Python 模块，隔离源码路径、用户配置和持仓。"""
+        files = _npm_pack_file_list()
+        self.assertIn("pyproject.toml", files)
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory)
+            for name in files:
+                if name == "pyproject.toml" or name.endswith(".py"):
+                    target = package / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / name, target)
+            code = """
+import sys
+sys.path[:0] = sys.argv[1:3]
+import finance
+assert 'business.screening_service' not in sys.modules
+assert 'business.stock_analysis' not in sys.modules
+from common.version import __version__
+assert __version__ == sys.argv[3]
+from business import StockAnalysisService, ScreeningService, analyze
+from business.source_health import probe_sources
+from portfolio.daily import daily_review
+from backtest.cli import optimize_weights
+from monitor import NotificationManager
+from fetchers.event.eastmoney_event import EARNINGS_URL
+"""
+            version = json.loads((ROOT / "package.json").read_text())["version"]
+            subprocess.run(
+                [sys.executable, "-I", "-c", code, str(package / "scripts"), str(package), version],
+                cwd=package,
+                check=True,
+                timeout=30,
+            )
 
     def test_install_plugin_generates_dsh_skill_entries(self):
         """在隔离 fixture 中执行 install-plugin.js 的真实生成逻辑（非文本断言）。"""

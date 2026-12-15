@@ -12,6 +12,7 @@
 """
 
 from contextlib import contextmanager
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -24,7 +25,7 @@ def _make_fake_records(n=4):
     """构造 n 期 FinanceRecord（递增数据）。"""
     return [
         FinanceRecord(
-            report_date=f"2025-{(3 - i) * 3 + 9:02d}-30" if i < 4 else "2024-12-31",
+            report_date=("2026-03-31", "2025-12-31", "2025-09-30", "2025-06-30")[i],
             eps=1.0 + i * 0.5,
             roe=10.0 + i,
             revenue_yoy=15.0,
@@ -56,9 +57,11 @@ def _patch_data_fetchers(fake_records):
     - mock get_kline → fake kline list
     - mock get_finance → (records, FinanceMeta) tuple
     """
-    from datetime import date
+    from datetime import date, timedelta
+    from functools import partial
 
     from common import normalize_quote_code, normalize_finance_code
+    from common.kline_quality import check_daily_kline
     from data.types import KlineBar, Quote
 
     # 构造 fake Quote
@@ -78,7 +81,8 @@ def _patch_data_fetchers(fake_records):
     # 构造 fake kline（35 根满足 _MIN_KLINE_DAYS=30）
     fake_kline = [
         KlineBar(
-            day=(date(2026, 6, 1).replace(day=1)).strftime("%Y-%m-%d"),
+            day=(date(2026, 7, 21) - timedelta(days=34 - i)).isoformat(),
+            adjust="qfq",
             open=10.0 + i * 0.1,
             high=10.2 + i * 0.1,
             low=9.8 + i * 0.1,
@@ -100,14 +104,16 @@ def _patch_data_fetchers(fake_records):
     )
 
     with (
+        patch("dev.clock.market_now", return_value=datetime(2026, 7, 21, 18)),
         patch("business.stock_analysis.get_quote", return_value=fake_quote),
         patch("business.stock_analysis.get_kline", return_value=fake_kline),
+        patch("business.stock_analysis.check_daily_kline", partial(check_daily_kline, today=date(2026, 7, 21))),
         patch(
             "business.stock_analysis.get_finance",
             return_value=(fake_records, fake_meta),
         ),
     ):
-        yield
+        yield fake_kline
 
 
 class TestStockAnalysisAnalyzeWP4:
@@ -132,6 +138,15 @@ class TestStockAnalysisAnalyzeWP4:
         assert finance["roe"] == 10.0
         assert finance["revenue_yoy"] == 15.0
         assert finance["net_profit_yoy"] == 20.0
+
+    def test_duplicate_report_dates_cannot_fill_a_window(self):
+        records = _make_fake_records(4)
+        records[1].report_date = records[0].report_date
+        with _patch_data_fetchers(records):
+            result = analyze("SH600000", finance_periods=4)
+        assert not result["data_quality"]["conclusions_allowed"]
+        assert result["finance_meta"]["distinct_periods"] == 3
+        assert not result.get("score")
 
     def test_analyze_handles_empty_finance_records(self):
         """空 records（meta 也无数据）时不崩。"""
@@ -204,6 +219,44 @@ class TestStockQualityOutput:
             text = render(out)
             assert "仅展示已核实数据" in text
             assert not any(word in text for word in ("关注买入", "谨慎回避", "看多", "评级:", "买入信号", "现价 0.00"))
+
+    @pytest.mark.parametrize(
+        "problem", ["mixed_adjust", "raw_adjust", "unknown_adjust", "date_order", "stale", "invalid_ohlcv"]
+    )
+    def test_bad_daily_series_blocks_scoring(self, problem):
+        import stock
+
+        with (
+            _patch_data_fetchers(_make_fake_records()) as bars,
+            patch("business.stock_analysis._analyze_technical") as technical,
+            patch("business.stock_analysis._analyze_chan") as chan,
+            patch("business.stock_analysis._calculate_composite_score") as score,
+        ):
+            if problem == "mixed_adjust":
+                bars[-1].adjust = "hfq"
+            elif problem == "invalid_ohlcv":
+                bars[-1].volume = 0
+                bars[-1].adjust = "none"
+            elif problem == "date_order":
+                bars[10], bars[11] = bars[11], bars[10]
+            elif problem == "stale":
+                del bars[-6:]
+            else:
+                for bar in bars:
+                    bar.adjust = "none" if problem == "raw_adjust" else ""
+            result = analyze("SH600000")
+
+        technical.assert_not_called()
+        chan.assert_not_called()
+        score.assert_not_called()
+        for payload in (result, stock._with_data_quality(result, result["code"])):
+            assert payload["data_quality"]["degraded_domains"] == ["kline"]
+            assert not payload["data_quality"]["conclusions_allowed"] and payload.get("score") is None
+            assert problem in payload["kline_quality"]["degraded"]
+            assert payload["kline_quality"]["reason"] in "".join(payload["data_warnings"])
+            if problem == "invalid_ohlcv":
+                assert "mixed_adjust" in payload["kline_quality"]["degraded"]
+                assert payload["kline_quality"]["count"] == 35 and payload["kline_count"] == 34
 
     def test_invalid_bars_do_not_reach_minimum(self):
         import stock

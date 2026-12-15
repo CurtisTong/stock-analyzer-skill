@@ -634,6 +634,13 @@ python3 -m pytest tests/ -x -q --run-network
 2. 运行 skill 命令验证功能
 3. 检查输出格式和内容
 
+### 研究数据的复用边界
+
+- `Quote.to_dict()` 与 `.copy()` 在进程内保留本次取数证据，普通 `dict(row)` 或裸 JSON 往返会丢失附加信息。跨进程传递使用 `-j --json-envelope`，按证券代码核对来源与时效。持仓和自选通过 `portfolio.quotes.QuoteSnapshot` 分开统计。
+- `common.kline_quality.check_daily_kline` 按原始序列检查日期和复权。近期研究按北京时间和交易日历判断时效，历史回看可显式跳过相对于今天的时效检查。`business.finance_quality` 对批量财报和单股研究按相同规则计数和校验。
+- `backtest._run_inputs` 只在一次策略比较、网格寻优或滚动验证中复用相同请求。代码、深度、周期、收盘日期要求或复权口径不同均隔离。每个决策时点仍独立截断历史，失败和空结果允许后续重取。
+- `package.json` 的 `files` 逐项列出分发用静态数据，保留 `scripts/dev/clock.py` 和版本来源 `pyproject.toml`。新增运行资源后，执行 `python3 -m pytest tests/contracts/test_dsh_skill_support.py -q` 检查实际清单和隔离导入。持仓、备份、锁、快照和个性化配置不得随包发布。
+
 ### 健康检查
 
 ```bash

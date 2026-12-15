@@ -120,7 +120,7 @@ print(pm.risk_summary(quotes={'sh600519': 1900}))           # 1 日 VaR/CVaR + �
 
 ### 组合日报、绩效归因与压力测试
 
-用户想一次复盘组合时使用 `daily`。按同一批报价和日线核对结果，保留首行数据状态。先列 `checks` 和触发的风险，再说明已覆盖的历史回看和假设情景。日报以顶层 `conclusions_allowed` 为准。默认实盘，加 `--virtual` 查看模拟盘。
+用户想一次复盘组合时使用 `daily`。按同一批报价和日线核对结果，保留首行数据状态。先列 `checks` 和触发的风险，再说明已覆盖的历史回看和假设情景。日报以顶层 `conclusions_allowed` 为准。自选缺价查 `health.watchlist_quote_quality`，不可用该报价判断目标价触发。用户要求刷新时，`daily`、`attribution`、`stress` 可加 `--no-cache` 同时跳过报价和日线缓存。默认实盘，加 `--virtual` 查看模拟盘。
 
 ```bash
 python3 scripts/portfolio_review.py daily                              # 体检、归因、压力测试与待核清单

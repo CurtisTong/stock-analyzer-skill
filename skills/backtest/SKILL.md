@@ -37,6 +37,8 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 
 `--json` 模式从标准输出解析 JSON，进度和警告查看标准错误。核对退出码、`error`、`data_quality` 和 `data_warnings`。有效结果按模式区分：单策略检查 `total_return_pct`；滚动验证要求有效窗口及 `oos_total_return_pct`；权重优化要求非空 `all_results` 和有效的 `best_sharpe`（`-999` 是失败标记）。`conclusions_allowed=false` 时只报告事实和缺口，不给仓位或交易判断。
 
+`--optimize` 的 `all_results` 保留各扰动档，`trial_count` 按未舍入权重去重。跨窗口核对 `cross_window_validation` 各项的 `available`。基准或验证窗口不可用时查看 `errors`，`robust=null` 表示无法判断，禁止把缺失项填成零收益。60、120、240 日窗口可能重叠，不能当作三个独立样本外试验。
+
 `--all --json` 成功时返回按策略名索引的对象和 `disclaimer`，不把免责声明当作策略。若无有效策略，程序以状态码 1 退出，检查 `error_code` 和 `strategies`。逐项核对失败、指标、降级和验证状态，失败项不当作零收益。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。

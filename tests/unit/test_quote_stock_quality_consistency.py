@@ -2,7 +2,7 @@
 
 import json
 import sys
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from unittest.mock import Mock
 
@@ -13,7 +13,7 @@ import quote
 import stock
 from business import finance_freshness, stock_analysis as analysis
 from common import data_quality as dq
-from data.types import FinanceMeta, FinanceRecord, KlineBar, Quote
+from data.types import FinanceMeta, FinanceRecord, KlineBar, Quote, QuoteEvidence
 
 CODE = "sh600001"
 OTHER = "sz000001"
@@ -79,11 +79,26 @@ def test_non_realtime_quote_is_factual_only():
 @pytest.fixture
 def sample(monkeypatch):
     q = Quote(code=CODE, price=10, source="live")
-    bars = [KlineBar(open=10, close=10, high=11, low=9, volume=100, source="bars") for _ in range(11)]
+    today = date(2026, 6, 15)
+    monkeypatch.setattr("dev.clock.market_now", lambda: datetime(2026, 6, 15, 15))
+    bars = [
+        KlineBar(
+            day=date(2026, 6, day).isoformat(),
+            adjust="qfq",
+            open=10,
+            close=10,
+            high=11,
+            low=9,
+            volume=100,
+            source="bars",
+        )
+        for day in (1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 15)
+    ]
+    monkeypatch.setattr(analysis, "check_daily_kline", partial(analysis.check_daily_kline, today=today))
     monkeypatch.setattr(
         finance_freshness,
         "check_finance_freshness",
-        partial(finance_freshness.check_finance_freshness, today=date(2026, 6, 15)),
+        partial(finance_freshness.check_finance_freshness, today=today),
     )
     fin = FinanceRecord(report_date="2026-03-31", period_type="quarterly", eps=0, source="report")
     meta = FinanceMeta(requested_periods=1, actual_periods=1)
@@ -95,6 +110,23 @@ def sample(monkeypatch):
     monkeypatch.setattr(analysis, "_analyze_technical", lambda bars, **kwargs: {"ma": "多头"})
     monkeypatch.setattr(analysis, "_calculate_composite_score", score)
     return q, bars, fin, meta, score
+
+
+@pytest.mark.parametrize("chain", [[], [{"provider": "first", "event": "empty", "detail": "无数据"}], None])
+def test_stock_uses_request_chain_for_header_and_scoring(monkeypatch, sample, chain):
+    sample[0].evidence = QuoteEvidence("live", chain, cache_hit=True)
+    monkeypatch.setattr(
+        data, "get_last_fallback_chain", lambda domain, code: [{"provider": "previous"}] if domain == "quote" else []
+    )
+    result = analysis.analyze(CODE, finance_periods=1)
+    quality = result["data_quality"]
+    assert "previous" not in json.dumps(result)
+    assert "缓存" in result["data_sources"][0]
+    assert quality["quote_cache_hit"] and quality["quote_chain_known"] is (chain is not None)
+    assert quality["conclusions_allowed"] is (chain == [])
+    assert sample[-1].called is (chain == [])
+    if chain:
+        assert quality["sources"]["quote"] == ["first"] and "first 无数据" in result["data_sources"][0]
 
 
 def test_finance_fallback_uses_the_managers_exact_key(monkeypatch, sample):

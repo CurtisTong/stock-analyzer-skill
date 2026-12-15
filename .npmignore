@@ -1,5 +1,12 @@
 # ===== 用户私密数据（强制排除，绝不外发）=====
 scripts/data/portfolio.json
+scripts/data/*.bak*
+scripts/data/.*.lock
+scripts/data/user_profile.yaml
+scripts/data/securities_codes.txt
+scripts/data/regime_state.json
+scripts/data/*snapshot*.json
+data/screen_8principles/
 scripts/data/portfolio_virtual.json
 scripts/data/trade_log.json
 scripts/data/.portfolio-accounts/
@@ -17,9 +24,7 @@ scripts/data/strategy_performance.json
 scripts/data/snapshots/
 
 # ===== 开发/发布工具（不属于 skill 运行时）=====
-# 例外：scripts/dev/experts_cli.py（debate 量化基线）与 scripts/dev/multi_fetch.py
-# （批量取数）是 skills/stock/SKILL.md 文档化的运行时入口，由 package.json files
-# 显式白名单纳入；整目录排除对其余 dev 脚本仍然生效（P1-4）。
+# package.json 仅放行 dev 包入口、市场时钟、专家圆桌和批量取数。
 scripts/dev/
 .github/
 

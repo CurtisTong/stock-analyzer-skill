@@ -57,7 +57,7 @@ def _mock_cli_market(technical_cli, monkeypatch, price, last_day, adjust="qfq"):
     monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: records)
     monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
     monkeypatch.setattr(
-        technical_cli, "stale_trading_days", partial(technical_cli.stale_trading_days, today=date(2026, 12, 15))
+        technical_cli, "check_daily_kline", partial(technical_cli.check_daily_kline, today=date(2026, 12, 15))
     )
 
 

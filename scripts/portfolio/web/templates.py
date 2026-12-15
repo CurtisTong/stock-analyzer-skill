@@ -13,7 +13,7 @@ HTML 模板模块 v2.0。
 - 虚拟持仓模式标识
 """
 
-INDEX_HTML_TEMPLATE = """<!doctype html>
+INDEX_HTML_TEMPLATE = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -322,9 +322,9 @@ INDEX_HTML_TEMPLATE = """<!doctype html>
       <h2>🔗 Webhook</h2>
       <button class="btn-copy" id="copy" aria-label="复制 cURL">复制</button>
     </div>
-    <pre id="curl"><span class="kw">curl</span> -X POST http://127.0.0.1:8765/api/positions \\
-  -H <span class="str">'Content-Type: application/json'</span> \\
-  -H <span class="str">'Authorization: Bearer <span id="curl-token">&lt;TOKEN&gt;</span></span>' \\
+    <pre id="curl"><span class="kw">curl</span> -X POST http://127.0.0.1:8765/api/positions \
+  -H <span class="str">'Content-Type: application/json'</span> \
+  -H <span class="str">'Authorization: Bearer <span id="curl-token">&lt;TOKEN&gt;</span></span>' \
   -d <span class="str">'{"action":"add_position","code":"sh600989","cost":18.5,"quantity":1000}'</span></pre>
   </div>
 
@@ -458,6 +458,11 @@ async function loadList() {
   }
 }
 
+function quotePrice(row) {
+  if (row.quote_degraded) return "行情降级";
+  return row.quote_ok === false ? "无报价" : fmtPrice(row.current_price);
+}
+
 // ── 渲染持仓表 ──
 function renderPositions(rows) {
   const el = $("#positions");
@@ -476,7 +481,7 @@ function renderPositions(rows) {
     h += '<tr data-code="'+ec+'">'
       + '<td data-label="代码"><span class="code-tag">'+ec+'</span></td>'
       + '<td data-label="名称">'+en+'</td>'
-      + '<td data-label="现价" class="'+pc+'">'+fmtPrice(p.current_price)+'</td>'
+      + '<td data-label="现价" class="'+pc+'">'+quotePrice(p)+'</td>'
       + '<td data-label="涨跌" class="'+cc+'">'+fmtPct(p.change_pct)+'</td>'
       + '<td data-label="成本">'+fmtPrice(p.cost)+'</td>'
       + '<td data-label="数量">'+(p.quantity||0)+'</td>'
@@ -510,7 +515,7 @@ function renderWatch(rows) {
     h += '<tr data-code="'+wc+'">'
       + '<td data-label="代码"><span class="code-tag">'+wc+'</span></td>'
       + '<td data-label="名称">'+wn+'</td>'
-      + '<td data-label="现价">'+fmtPrice(w.current_price)+'</td>'
+      + '<td data-label="现价">'+quotePrice(w)+'</td>'
       + '<td data-label="涨跌" class="'+profitClass(w.change_pct)+'">'+fmtPct(w.change_pct)+'</td>'
       + '<td data-label="目标买">'+(w.target_buy||"—")+'</td>'
       + '<td data-label="距买" class="'+bg+'">'+fmtPct(w.buy_gap_pct)+'</td>'

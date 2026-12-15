@@ -13,6 +13,34 @@ from typing import List, Optional
 QUOTE_VALUATION_FIELDS: tuple[str, ...] = ("pe", "pb", "total_cap", "circulating_cap", "turnover")
 
 
+@dataclass(frozen=True)
+class QuoteEvidence:
+    """本次报价证据。空链表示直连，None 表示旧缓存没有记录链。"""
+
+    source: str
+    fallback_chain: list[dict] | None
+    cache_hit: bool = False
+
+
+class QuoteRow(dict):
+    """进程内随行传递证据，保持裸行情 JSON 的字段不变。"""
+
+    def __init__(self, row: dict, evidence: QuoteEvidence):
+        super().__init__(row)
+        self.evidence = evidence
+
+    def copy(self):
+        return QuoteRow(self, self.evidence)
+
+
+class QuoteBatch(list):
+    """列表只含已返回的报价，另保留本批失败标的的事件。"""
+
+    def __init__(self, rows, failures: dict[str, list[dict]]):
+        super().__init__(rows)
+        self.failures = failures
+
+
 @dataclass
 class Quote:
     """统一行情数据结构。"""
@@ -54,6 +82,7 @@ class Quote:
     # 序列化契约），用本字段承载缺失语义；缺省空元组 = 无缺失，旧构造方不受影响。
     # 消费方：`quote.is_missing("pe")` 或 `quote.to_dict()`（缺失字段→None）。
     missing_fields: tuple[str, ...] = ()
+    evidence: QuoteEvidence | None = field(default=None, repr=False, compare=False)
 
     def has_basic_data(self) -> bool:
         return self.price > 0
@@ -70,7 +99,8 @@ class Quote:
         for name in self.missing_fields:
             if name in data:
                 data[name] = None
-        return data
+        evidence = data.pop("evidence")
+        return QuoteRow(data, QuoteEvidence(**evidence)) if evidence else data
 
 
 @dataclass

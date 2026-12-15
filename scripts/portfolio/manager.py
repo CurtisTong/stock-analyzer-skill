@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from common.validators import normalize_code
-from common.exceptions.silent_fallback import log_silent_fallback
 from portfolio._validation import validate_snapshot
 
 logger = logging.getLogger(__name__)
@@ -769,29 +768,16 @@ class PortfolioManager:
         return _hr(self, quotes=quotes, **kwargs)
 
     def _fetch_live_quotes_or_none(self):
-        """批量拉取持仓 **+ 自选** 实时行情；失败返回 None（委托底层降级），不抛异常。
+        """批量拉取持仓和自选行情。空账户返回 None，全批缺失仍保留失败证据。
 
         review P1-13（2026-11-30）：原实现 codes 只取 positions，自选股永远拿不到
         行情——health 的 `--full` 自选表恒显示 0.0 元 / 距买点 -100% / "可能停牌"。
         自选与持仓共用同一批量入口，一次请求取全，避免两次拉取与限流。
         """
-        codes: list[str] = []
-        seen: set[str] = set()
-        for item in self.get_positions() + self.get_watchlist():
-            code = (item or {}).get("code", "")
-            if code and code not in seen:
-                seen.add(code)
-                codes.append(code)
-        if not codes:
-            return None
-        try:
-            from data import get_quotes
+        from portfolio.quotes import QuoteSnapshot
 
-            fetched = get_quotes(codes, use_cache=True)
-            return {q.code: q.to_dict() for q in fetched if q}
-        except Exception as exc:
-            log_silent_fallback("manager._fetch_live_quotes_or_none", exc)
-            return None
+        codes = [item["code"] for item in self.get_positions() + self.get_watchlist() if item.get("code")]
+        return QuoteSnapshot.fetch(codes) if codes else None
 
     def health_report_markdown(self, report: dict) -> str:
         """委托到 portfolio.health_report（v1.21.2 拆分）。"""
