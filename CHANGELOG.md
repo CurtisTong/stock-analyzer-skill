@@ -60,6 +60,9 @@
 ### Added
 - track research data quality and reuse backtest inputs
 
+### Fixed
+- **backtest**: normalize weights with math.fsum for stable trials
+
 ## [1.36.0] - 2026-12-15（组合日报 / 归因 / 压力测试 / 专家画像 + 技术缺口与对称派别 + 技能意图路由 + 回测与数据质量加固）
 
 ### Added
