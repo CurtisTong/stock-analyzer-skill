@@ -286,7 +286,9 @@ def optimize_weights(
             test_weights = original_weights.copy()
             test_weights[key] = max(0.05, test_weights[key] + step)
 
-            total = sum(test_weights.values())
+            # 用 math.fsum 而非内置 sum：Python 3.12+ 的 sum 对浮点采用补偿求和，
+            # 3.11 仍是逐项相加。同权重的末位差异会改变试验去重结果与 DSR 次数。
+            total = math.fsum(test_weights.values())
             test_weights = {k: v / total for k, v in test_weights.items()}
 
             report = evaluate(test_weights, days)
