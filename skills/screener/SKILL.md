@@ -1,7 +1,7 @@
 ---
 name: screener
 description: A 股多因子选股、板块内筛选、生成候选清单或初始化与刷新股票池。支持均衡、质量价值、成长动量、防守低波、拐点修复和量价动量。验证策略历史表现用 backtest。AI 辅助生成，仅供参考，不构成投资建议。
-version: 1.35.0
+version: 1.36.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/init_pool.py *) Bash(python3 scripts/refresh_pool.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Read(./scripts/data/sector_stocks.json) Read(./skills/_shared/references/*.md)
 ---
 

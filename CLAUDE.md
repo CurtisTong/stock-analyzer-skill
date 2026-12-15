@@ -1,6 +1,6 @@
 # Stock Analyzer · Claude Code
 
-> 版本：v1.35.0 | 更新日期：2026-12-03
+> 版本：v1.36.0 | 更新日期：2026-12-15
 
 @AGENTS.md
 

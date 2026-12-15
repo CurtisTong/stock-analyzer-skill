@@ -1,7 +1,7 @@
 ---
 name: stock
 description: 个股快评、完整五层分析、估值与风险判断。用户询问一只股票的表现、基本面、多空分歧、历史预测或研究决策复盘时使用。明确要求专家讨论、圆桌或多空辩论时进入 debate，支持长线和短线分组。AI 辅助生成，仅供参考，不构成投资建议。
-version: 1.35.0
+version: 1.36.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
