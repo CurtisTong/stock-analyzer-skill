@@ -59,6 +59,7 @@ from technical.scoring import (
     _market_weight_adjustments,
 )
 from technical.report import render_report, render_quick
+from technical.factions import support_broken
 from technical.moving_average import incremental_ma
 
 from technical.analyzer import TechnicalInput, _compute_all
@@ -168,6 +169,8 @@ def main():
 
     # 解析数值
     closes, opens, highs, lows, volumes = _parse_records(records)
+    if len(closes) != len(records):
+        records = filter_records(records)
     if len(closes) < 10:
         emit_error(
             f"{code} K 线数据不足（需≥10根，当前{len(closes)}）",
@@ -242,8 +245,27 @@ def main():
     if nearest_support and price_num > 0:
         stop_pct = round((price_num - nearest_support) / price_num * 100, 1)
         features["stop_loss_pct"] = stop_pct
-        features["breakdown"] = nearest_support >= price_num
+        features["breakdown"] = support_broken(nearest_support, price_num)
 
+    from common import data_quality as dq
+
+    failed, degraded = dq.quote_flags([quote])
+    if not features:
+        failed += ("kline",)
+    elif kline_quality["degraded"]:
+        degraded += ("kline",)
+    output = dq.envelope(
+        {"meta": meta, "score": score},
+        required=("quote", "kline"),
+        failed=failed,
+        degraded=degraded,
+        reported_sources={"quote": str(quote.get("source") or ""), "kline": kline_quality["source"]},
+        conclusion_keys=("score",),
+        code=code,
+    )
+    quality = output["data_quality"]
+    if "quote" in quality["missing_domains"]:
+        meta.update(price=None, price_num=None, change_pct=None)
     if args.json_output:
         feature_keys = {
             "ma_system",
@@ -254,6 +276,7 @@ def main():
             "volume",
             "patterns",
             "support_resistance",
+            "factions",
             "box",
             "breakout",
             "wave",
@@ -273,25 +296,20 @@ def main():
                     "market_environment",
                 }
             )
-        output = {
-            "meta": meta,
-            "score": score,
-            "features": {k: v for k, v in features.items() if k in feature_keys},
-        }
-        # 2026-11-30 review §6.4 P1-17：data_quality 必须来自 **K 线事实**（来源/口径/陈旧度），
-        # 不得再用实时行情价伪造 K 线域。口径为 none/unknown 或数据 stale 时标 degraded。
-        from common import data_quality as dq
-
-        output = dq.envelope(
-            output,
-            required=("kline",),
-            field_map={"kline": ()},
-            failed=(),
-            degraded=("kline",) if kline_quality["degraded"] else (),
+        output["features"] = (
+            {k: v for k, v in features.items() if k in feature_keys} if quality["conclusions_allowed"] else {}
         )
         # §13.5 第 4 条：JSON 顶层统一带免责声明（合规口径由输出层承载）。
         output = attach_disclaimer(output)
         print(json.dumps(output, ensure_ascii=False, indent=2, default=str))
+        return
+
+    print(dq.render_header(quality))
+    if not quality["conclusions_allowed"]:
+        print(f"{meta['name']} ({code})，K线日期 {data_date}，已过 {meta['data_stale_days']} 个交易日。")
+        if meta["data_stale_days"] > 3:
+            print("K线已过期，请核对数据源。")
+        print("数据不完整，暂停技术判断。纯技术视角，不构成投资建议。")
     elif args.quick:
         print(render_quick(features, score, meta))
     else:

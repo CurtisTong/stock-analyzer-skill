@@ -47,20 +47,17 @@ class TestStockSchemaPath:
         ), "schema 不像 JSON Schema（缺 $schema/type/properties）"
 
     def test_schema_is_loadable_by_jsonschema(self):
-        """schema 可被 jsonschema 库加载（语法正确）。"""
-        try:
-            import jsonschema
-        except ImportError:
-            pytest.skip("jsonschema 未安装")
-
-        schema_path = REPO_ROOT / "skills" / "_shared" / "contracts" / "stock.schema.json"
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        # Draft 7 校验：检查语法 + $ref 是否闭合
-        # 用一个最简有效实例验证 schema 至少能跑通验证
-        try:
-            jsonschema.Draft7Validator.check_schema(schema)
-        except jsonschema.SchemaError as e:
-            pytest.fail(f"schema 不是合法 JSON Schema Draft7: {e}")
+        """逐份使用契约声明的草案，避免将 2020-12 关键字按 Draft 7 忽略。"""
+        jsonschema = pytest.importorskip("jsonschema")
+        directory = REPO_ROOT / "skills" / "_shared" / "contracts"
+        for path in sorted(directory.glob("*.schema.json")):
+            schema = json.loads(path.read_text(encoding="utf-8"))
+            validator = jsonschema.validators.validator_for(schema, default=None)
+            assert validator is not None, f"{path.name} 的 $schema 缺失或未知"
+            try:
+                validator.check_schema(schema)
+            except jsonschema.SchemaError as exc:
+                pytest.fail(f"{path.name} 不符合 {schema['$schema']}，{exc}")
 
     def test_readme_python_snippet_compiles(self):
         """README.md 行 29-40 的 Python 校验代码片段语法正确。"""

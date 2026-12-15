@@ -50,7 +50,7 @@ for url in \
   "https://qt.gtimg.cn/q=sh600989" \
   "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/ZYZBAjaxNew?type=0&code=SH600989" \
   "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=sh600989&scale=240&ma=no&datalen=5"; do
-  if curl -s -m 8 -o /dev/null -w "%{http_code}" "$url" | grep -q "200"; then
+  if curl -fs --retry 2 --retry-delay 1 --retry-max-time 25 -m 8 -o /dev/null -w "%{http_code}" "$url" | grep -qx "200"; then
     ok "$(echo $url | cut -d/ -f3)"
   else
     ko "$(echo $url | cut -d/ -f3) 不可达"

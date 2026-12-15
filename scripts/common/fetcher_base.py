@@ -352,6 +352,8 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
 class DataFetcherManager:
     """数据源策略管理器：按优先级尝试，自动故障切换。"""
 
+    source_config_applied: bool
+
     def __init__(
         self,
         fetchers: list[BaseFetcher],

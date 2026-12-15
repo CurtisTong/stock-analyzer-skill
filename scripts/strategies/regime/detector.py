@@ -47,22 +47,17 @@ def detect_signals(benchmark: str = "sh000300", window: int = 60) -> Dict[str, f
     if not bars or len(bars) < 20:
         return _zero_signals()
 
-    return compute_signals_from_bars(bars)
+    return compute_signals_from_bars(bars, include_live=True)
 
 
-def compute_signals_from_bars(bars) -> Dict[str, float]:
+def compute_signals_from_bars(bars, *, include_live: bool = False) -> Dict[str, float]:
     """从已有 K 线列表计算 4 类信号（v2.8 新增）。
 
-    与 detect_signals 的差异：信号源已存在（bars 列表），不依赖网络拉取；
-    用于：
-      - 测试场景（构造 bars 直接驱动）
-      - 回测引擎（用指数 bars 而非实时拉取）
-      - live path 内部复用
-
-    v2.9 新增：成分股宽度 fallback、tanh 压缩、国家队 ETF 信号探测。
+    默认只使用传入的指数序列，避免把今天的市场宽度和 ETF 放量带入历史调仓日。
 
     Args:
         bars: K 线列表（最近的 bar 在末尾）
+        include_live: 仅当前市场分析可额外查询成分股和 ETF。
 
     Returns:
         dict: index_trend / volatility / breadth / turnover / national_team。
@@ -96,7 +91,7 @@ def compute_signals_from_bars(bars) -> Dict[str, float]:
     annualized_vol = daily_std * (252**0.5) * 100  # 百分比
 
     # ---- 3. 市场宽度：v2.8 优先成分股宽度，否则 fallback 指数阳线占比 ----
-    breadth = _compute_constituent_breadth(bars)
+    breadth = _compute_constituent_breadth(bars) if include_live else None
     if breadth is None:
         recent = recent_returns
         breadth = sum(1 for r in recent if r > 0) / len(recent) if recent else 0.5
@@ -119,7 +114,7 @@ def compute_signals_from_bars(bars) -> Dict[str, float]:
     turnover = statistics.mean(amounts_yi) if amounts_yi else None
 
     # v2.9: 国家队 ETF 放量信号（叠加 signals 用于追溯）
-    national_team = _detect_national_team_signal(bars)
+    national_team = _detect_national_team_signal(bars) if include_live else False
 
     signals: Dict[str, float] = {
         "index_trend": round(index_trend, 4),

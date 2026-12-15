@@ -475,6 +475,68 @@ def _clamp_position(position_pct: int, direction: str, confidence: float) -> dic
 # ═══════════════════════════════════════════════════════════════
 
 
+def _apply_vote_risks(expert_results, risk_coefficients, veto_results):
+    """仅修改调用方已经复制并排除弃权的有效票，单组和双组共用。"""
+    # ── 风险分级机制（v2.5.0 Phase 2）──
+    # 将原"一票否决->降至20"的硬性逻辑改造为两级体系：
+    # - 刚性底线（risk_coeff=0.0）：评分归零（生存底线，如商誉/净资产>50%）
+    # - 弹性风险系数（0.2-1.0）：score × coeff（折扣但非零，如周期高位 coeff=0.4）
+    # risk_coefficients 与 veto_results 是**两条独立的风险通道**，不是互斥：
+    # 前者是系数折扣（连续），后者是条件触发（离散）。原实现用 elif 让
+    # risk_coefficients 存在时 veto_results 被完全丢弃——人工传入的否决
+    # 条件静默失效。现在两者都生效（取更严厉的结果）。
+    veto_notes = []
+    if risk_coefficients:
+        for r in expert_results:
+            name = r.get("name", "")
+            coeff = risk_coefficients.get(name, 1.0)
+            if coeff < 1.0:
+                original_score = r["score"]
+                if coeff <= 0.0:
+                    # 刚性底线：直接归零
+                    r["score"] = 0.0
+                    r["direction"] = "强烈看空"
+                    veto_notes.append(
+                        f"{r.get('display_name', name)} 触发刚性底线"
+                        f"（risk_coeff={coeff:.1f}），评分 {original_score:.0f}->0"
+                    )
+                else:
+                    # 弹性风险系数：折扣
+                    r["score"] = round(original_score * coeff, 1)
+                    r["direction"] = direction_from_score(r["score"])
+                    veto_notes.append(
+                        f"{r.get('display_name', name)} 风险折扣"
+                        f"（risk_coeff={coeff:.1f}），评分 {original_score:.0f}"
+                        f"->{r['score']:.0f}"
+                    )
+    if veto_results:
+        # 向后兼容：旧 veto_results 格式（{expert: {cond: bool}}）
+        # 触发则降至 20。与 risk_coefficients 并行生效时取更严厉者
+        # （veto 命中即 20 分上限，但不清零 risk_coefficients 已算出的 0 分）。
+        for r in expert_results:
+            name = r.get("name", "")
+            expert_veto = veto_results.get(name, {})
+            # 兼容旧格式（bool）和新格式（dict 含 triggered）
+            triggered = []
+            for cond, val in expert_veto.items():
+                if isinstance(val, dict):
+                    if val.get("triggered"):
+                        triggered.append(cond)
+                elif val:
+                    triggered.append(cond)
+            if triggered:
+                original_score = r["score"]
+                # 取更严厉者：risk_coefficients 已算出 0 分（刚性底线）时不再抬回 20
+                r["score"] = min(original_score, 20.0)
+                r["direction"] = "强烈看空"
+                veto_notes.append(
+                    f"{r.get('display_name', name)} 被一票否决"
+                    f"（{'; '.join(triggered)}），评分 {original_score:.0f}->{r['score']:.0f}"
+                )
+
+    return veto_notes
+
+
 def aggregate_votes(
     expert_results: List[dict],
     market_state: Optional[dict] = None,
@@ -569,62 +631,7 @@ def aggregate_votes(
         _logger_note = None
     expert_results = active_experts
 
-    # ── 风险分级机制（v2.5.0 Phase 2）──
-    # 将原"一票否决->降至20"的硬性逻辑改造为两级体系：
-    # - 刚性底线（risk_coeff=0.0）：评分归零（生存底线，如商誉/净资产>50%）
-    # - 弹性风险系数（0.2-1.0）：score × coeff（折扣但非零，如周期高位 coeff=0.4）
-    # risk_coefficients 与 veto_results 是**两条独立的风险通道**，不是互斥：
-    # 前者是系数折扣（连续），后者是条件触发（离散）。原实现用 elif 让
-    # risk_coefficients 存在时 veto_results 被完全丢弃——人工传入的否决
-    # 条件静默失效。现在两者都生效（取更严厉的结果）。
-    veto_notes = []
-    if risk_coefficients:
-        for r in expert_results:
-            name = r.get("name", "")
-            coeff = risk_coefficients.get(name, 1.0)
-            if coeff < 1.0:
-                original_score = r["score"]
-                if coeff <= 0.0:
-                    # 刚性底线：直接归零
-                    r["score"] = 0.0
-                    r["direction"] = "强烈看空"
-                    veto_notes.append(
-                        f"{r.get('display_name', name)} 触发刚性底线"
-                        f"（risk_coeff={coeff:.1f}），评分 {original_score:.0f}->0"
-                    )
-                else:
-                    # 弹性风险系数：折扣
-                    r["score"] = round(original_score * coeff, 1)
-                    r["direction"] = "强烈看空" if r["score"] < 30 else r["direction"]
-                    veto_notes.append(
-                        f"{r.get('display_name', name)} 风险折扣"
-                        f"（risk_coeff={coeff:.1f}），评分 {original_score:.0f}"
-                        f"->{r['score']:.0f}"
-                    )
-    if veto_results:
-        # 向后兼容：旧 veto_results 格式（{expert: {cond: bool}}）
-        # 触发则降至 20。与 risk_coefficients 并行生效时取更严厉者
-        # （veto 命中即 20 分上限，但不清零 risk_coefficients 已算出的 0 分）。
-        for r in expert_results:
-            name = r.get("name", "")
-            expert_veto = veto_results.get(name, {})
-            # 兼容旧格式（bool）和新格式（dict 含 triggered）
-            triggered = []
-            for cond, val in expert_veto.items():
-                if isinstance(val, dict):
-                    if val.get("triggered"):
-                        triggered.append(cond)
-                elif val:
-                    triggered.append(cond)
-            if triggered:
-                original_score = r["score"]
-                # 取更严厉者：risk_coefficients 已算出 0 分（刚性底线）时不再抬回 20
-                r["score"] = min(original_score, 20.0)
-                r["direction"] = "强烈看空"
-                veto_notes.append(
-                    f"{r.get('display_name', name)} 被一票否决"
-                    f"（{'; '.join(triggered)}），评分 {original_score:.0f}->{r['score']:.0f}"
-                )
+    veto_notes = _apply_vote_risks(expert_results, risk_coefficients, veto_results)
 
     # 分组：优先用专家结果自带的 group 字段；缺失时从注册表按 name 补全。
     # （v2.4.1）：原实现按规模硬编码切分（n==8->4+4，n==9->6+3），对真实
@@ -912,6 +919,9 @@ def aggregate_group_votes(
     expert_results: List[dict],
     group: str = "long_term",
     calibration_factor: float = 0.0,
+    *,
+    veto_results: Optional[dict] = None,
+    risk_coefficients: Optional[Dict[str, float]] = None,
 ) -> dict:
     """单组模式投票整合（decide.md §七）。
 
@@ -933,12 +943,17 @@ def aggregate_group_votes(
     # 单组 abstained=0/3 票，与本注释声称的"与双组模式一致"矛盾。
     from experts.types import ABSTAIN
 
-    valid_results = [
-        r
-        for r in expert_results
-        if r.get("score") is not None and not r.get("abstain") and r.get("direction") != ABSTAIN
-    ]
+    expert_results = [dict(r) for r in expert_results]
+    valid_results = []
+    for r in expert_results:
+        if r.get("score") is None or r.get("abstain") or r.get("direction") == ABSTAIN:
+            r.update(score=None, direction=ABSTAIN, abstain=True)
+            continue
+        r["_original_score"] = r["score"]
+        r.setdefault("direction", direction_from_score(r["score"]))
+        valid_results.append(r)
     abstain_count = len(expert_results) - len(valid_results)
+    veto_notes = _apply_vote_risks(valid_results, risk_coefficients, veto_results)
     scores = [r["score"] for r in valid_results]
     avg = statistics.mean(scores) if scores else 50
 
@@ -949,7 +964,7 @@ def aggregate_group_votes(
             "avg_score": 50.0,
             "direction": "中性",
             "confidence": 50.0,
-            "votes": {"bull": 0, "bear": 0},
+            "votes": _count_votes([]),
             "position_factor": 0.0,
             "position": _compute_position("中性", 50.0, 0.0),
             "expert_results": expert_results,
@@ -1025,6 +1040,7 @@ def aggregate_group_votes(
     result = {
         "group": group,
         "avg_score": round(avg, 1),
+        "notes": veto_notes,
         "direction": direction,
         "confidence": round(confidence, 1),
         "votes": votes,

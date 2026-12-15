@@ -12,7 +12,7 @@ from common.exceptions.silent_fallback import log_silent_fallback
 logger = logging.getLogger(__name__)
 
 
-def event_score(code: str) -> float:
+def event_score(code: str) -> float | None:
     """事件因子评分。满分 100（中性 50）。
 
     维度：
@@ -26,16 +26,19 @@ def event_score(code: str) -> float:
         code: 股票代码（如 sh600519）
 
     Returns:
-        0-100 事件因子得分（50=中性）
+        0-100 事件因子得分（50=中性）。事件覆盖不足时返回 None，避免缺失参与截面排名。
     """
     try:
-        from data.event import get_events
+        from data.event import EVENT_TYPES, get_events
 
         events = get_events(code, days=60)
+        statuses = events.get("event_status") or {}
+        if any(statuses.get(kind, {}).get("status") not in ("ok", "empty") for kind in EVENT_TYPES):
+            return None
     except Exception as e:
         log_silent_fallback("event.event_score", e)
         logger.debug("fetch_events 失败 %s: %s", code, e)
-        return 50  # 无数据给中性分
+        return None
 
     score = 50.0  # 基准分
 

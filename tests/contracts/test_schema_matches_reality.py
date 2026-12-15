@@ -87,7 +87,7 @@ class TestTechnicalSchemaMatchesReality:
             refs = []
             if isinstance(o, dict):
                 for k, v in o.items():
-                    if k in ("$ref", "\$ref"):
+                    if k in ("$ref", r"\$ref"):
                         refs.append(v)
                     else:
                         refs += _find_refs(v)

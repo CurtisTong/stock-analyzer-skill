@@ -1,6 +1,6 @@
 ---
 name: stock
-description: 个股快评、完整五层分析、估值与风险判断。用户询问一只股票的表现、基本面或多空分歧时使用。明确要求专家讨论、圆桌或多空辩论时进入 debate，支持长线和短线分组。AI 辅助生成，仅供参考，不构成投资建议。
+description: 个股快评、完整五层分析、估值与风险判断。用户询问一只股票的表现、基本面、多空分歧、历史预测或研究决策复盘时使用。明确要求专家讨论、圆桌或多空辩论时进入 debate，支持长线和短线分组。AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.35.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
@@ -13,6 +13,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 ```text
 /stock <股票名称或代码> [quick|full|debate|technical] [长线|短线]
+/stock <股票名称或代码> history [--due-only] [--limit N]
 ```
 
 - `quick`（默认）：概括基本面、估值、技术面与主要风险
@@ -24,6 +25,12 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 - `--brief`：精简展示判断、关键证据和风险，可与上述模式组合，不改变取数或校验要求
 
 用户指定模式时按指定模式执行。只给标的或笼统问“怎么看”时默认 `quick`；要完整论证用 `full`，只问图形、指标用 `technical`。要求专家讨论、圆桌或多空辩论即选 `debate`，无需另写英文参数。只想知道上涨与下跌的理由，可以直接比较正反证据。名称先核实代码和市场，无法唯一定位再追问。
+
+### 研究复盘与决策记录
+
+- `/stock <代码> history` 或“上次为什么看好、现在验证到哪一步了”使用 `python3 scripts/calibration.py history --stock <代码> -j`。只读本地历史，可加 `--limit 5` 或 `--due-only`。先展示原判断、失效条件和到期复核项，再按 `pred_id` 对应正式预测，分窗口说明实际收益和专家对错。缺少关联时分别列出，不按相近日期猜测。
+- 仅在用户明确要求保存研究判断时执行 `python3 scripts/calibration.py decision --stock <代码> --reason <依据> --invalidation <可核验的失效条件> --review-date <YYYY-MM-DD>`。逐项使用用户确认的内容并安全引用参数。只有明确关联已核验的同股正式预测时才加 `--pred-id`。缺少必要信息先补齐，不用试算结果创建正式预测。
+- 历史查询不触发 `verify`、行情请求、记账或写入。到达复核日只提示人工核对，不能据此认定逻辑失效。若用户还要求验证当前基本面，另取现时证据，与当时依据分开。收益与当时判断是否成立分别说明，旧记录缺少的期限明细写“未记录”。
 
 ### 龙虎榜（短线可选）
 
@@ -148,7 +155,7 @@ python3 scripts/events.py sh600989 --days 60 -j --json-envelope
 源码与 npm 包均提供圆桌工具。若当前环境缺少 `scripts/dev/experts_cli.py`，说明无法运行量化圆桌；可以用已核实的证据比较不同视角，但须标注为定性分析，不编造分数、票数或校准结果。
 
 - 自然语言请求、试跑和复核默认运行 `python3 scripts/dev/experts_cli.py <代码> --debate --no-record -j`。仅长线加 `--long`，仅短线加 `--short`，全组不加。正式 `/stock <代码> debate` 或用户明确要求记录预测时，数据允许且未要求试算才移除 `--no-record`。同一次预测只记一次，以 `_pred_id` 确认是否成功。
-- `--debate` 已取行情、财务、技术与市场环境，执行量化评分、校准和投票。逐项检查 `error` 和 `data_quality`，不能只看退出码。`failed` 时报告失败和弃权，`partial` 时列出受影响的数据域，不能将数据缺失当作投票依据。保留引擎的环境权重，不凭单一指数二次定性。需要板块相对强度时补充 Step 0 的完整锚定。
+- `--debate` 已取行情、财务、技术与市场环境，执行量化评分、校准和投票。逐项检查 JSON 数组中每个标的的 `error` 和 `data_quality`，不能只看退出码。`failed` 时报告失败和弃权，`partial` 时列出受影响的数据域，不能将数据缺失当作投票依据。保留引擎的环境权重，不凭单一指数二次定性。需要板块相对强度时补充 Step 0 的完整锚定。
 - 按 `experts/decide.md` 解读有效票，缺少支撑数据时列出弃权和原因，不把弃权计为中性。引擎返回的历史教训见 `_lessons`；独立评估前用 `python3 scripts/calibration.py lessons --limit 2` 核对近期盲区。说明哪些适用于当前证据。若独立评估与量化分相差超过 15 分，列出依据，保留原始分和实际投票。
 
 **发言规则**（强制约束每位专家 `reason` 字段）：

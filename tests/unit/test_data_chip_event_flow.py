@@ -237,10 +237,11 @@ class TestEventGetEvents:
             fets.append(_fake_fetcher(name=name, result=data))
         return fets
 
-    def test_no_fetchers_empty_summary(self, monkeypatch):
-        """无可用 fetcher = 数据域整体失败，不得渲染成"无重大事件"（P1-15）。"""
+    def test_no_fetchers_report_missing(self, monkeypatch):
         monkeypatch.setattr(event._registry, "get_all", lambda: [])
         r = event.get_events("sh600519")
+        assert "无重大事件" not in r["summary"]
+        assert "事件查询失败" in r["summary"]
         assert r["summary"] != "近 30 日无重大事件"
         assert "取数失败" in r["summary"]
         assert r["data_quality"]["status"] == "failed"
@@ -307,23 +308,27 @@ class TestEventGetEvents:
         assert "⚠️ 违规: 2026-08-02" in r["summary"]
         assert "📋 业绩预告(预增): 2026-08-03" in r["summary"]
 
-    def test_fetcher_exception_skipped(self, monkeypatch):
-        """唯一 fetcher 抛异常 = 取数失败，不得渲染成"无重大事件"（P1-15）。"""
+    def test_fetcher_exception_reported(self, monkeypatch):
         fets = self._fets(earnings={"type": "earnings", "items": []})
         fets[0].fetch = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("boom"))
         monkeypatch.setattr(event._registry, "get_all", lambda: fets)
         r = event.get_events("sh600519")
         assert r["earnings"] == []
         assert "无重大事件" not in r["summary"]
+        assert "事件查询失败" in r["summary"]
         assert r["data_quality"]["status"] == "failed"
         assert r["data_quality"]["failed_domains"]
 
-    def test_fetcher_without_items_ignored(self, monkeypatch):
+    def test_single_empty_fetcher_does_not_cover_other_types(self, monkeypatch):
         fets = self._fets(earnings={"type": "earnings", "items": []})
         monkeypatch.setattr(event._registry, "get_all", lambda: fets)
         r = event.get_events("sh600519")
         assert r["earnings"] == []
-        assert "无重大事件" in r["summary"]
+        assert r["event_status"]["earnings"]["status"] == "empty"
+        assert r["data_quality"]["status"] == "degraded"
+        assert r["data_quality"]["conclusions_allowed"] is False
+        assert "无重大事件" not in r["summary"]
+        assert "事件数据不完整" in r["summary"]
 
 
 class TestFlowNorthBound:

@@ -11,7 +11,7 @@
  *   对 DeepSeek Harness 等价。
  */
 
-const { execSync, spawnSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
@@ -34,6 +34,11 @@ function ensureDshSkills(rootDir = pluginDir) {
   if (!fs.existsSync(skillsDir)) {
     throw new Error(`skills/ 目录不存在: ${skillsDir}`);
   }
+  for (const dir of [path.dirname(dshDir), dshDir]) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`技能目录是外部链接，跳过 ${dir}`);
+    }
+  }
   fs.mkdirSync(dshDir, { recursive: true });
 
   const names = fs
@@ -48,42 +53,33 @@ function ensureDshSkills(rootDir = pluginDir) {
     const dst = path.join(dshDir, name);
     const relTarget = ["..", "..", "skills", name].join("/");
 
-    let alreadyLinked = false;
-    try {
-      alreadyLinked = fs.lstatSync(dst).isSymbolicLink() && fs.readlinkSync(dst) === relTarget;
-    } catch (err) {
-      // 目标不存在，继续创建
-    }
-    if (alreadyLinked) {
-      linked.push(name);
+    const existing = fs.lstatSync(dst, { throwIfNoEntry: false });
+    if (existing) {
+      if (existing.isSymbolicLink() && fs.readlinkSync(dst) === relTarget) {
+        linked.push(name);
+      } else {
+        console.warn(`  冲突，已保留并跳过 ${dst}`);
+      }
       continue;
-    }
-
-    try {
-      fs.rmSync(dst, { recursive: true, force: true });
-    } catch (err) {
-      // 删除失败则交给后续创建报错，由调用方降级告警
     }
     try {
       fs.symlinkSync(relTarget, dst, "dir");
     } catch (err) {
-      if (typeof fs.cpSync !== "function") {
+      if (err.code === "EEXIST" || typeof fs.cpSync !== "function") {
         throw err;
       }
-      fs.cpSync(src, dst, { recursive: true });
+      fs.cpSync(src, dst, { recursive: true, force: false, errorOnExist: true });
     }
     linked.push(name);
   }
 
-  // 清理残留入口（旧 skill 移除后遗留的悬空链接/目录）
+  // 只移除本项目生成且已悬空的相对链接，保留用户目录和其他链接。
   const valid = new Set(names);
-  for (const entry of fs.readdirSync(dshDir)) {
-    if (!valid.has(entry)) {
-      try {
-        fs.rmSync(path.join(dshDir, entry), { recursive: true, force: true });
-      } catch (err) {
-        // 清理失败不影响本次安装
-      }
+  for (const entry of fs.readdirSync(dshDir, { withFileTypes: true })) {
+    if (valid.has(entry.name) || !entry.isSymbolicLink()) continue;
+    const dst = path.join(dshDir, entry.name);
+    if (fs.readlinkSync(dst) === `../../skills/${entry.name}` && !fs.existsSync(dst)) {
+      fs.unlinkSync(dst);
     }
   }
   return linked;
@@ -103,14 +99,14 @@ function main() {
   try {
     // 添加 marketplace
     console.log("  添加 marketplace...");
-    execSync(`claude plugins marketplace add "${pluginDir}"`, {
+    execFileSync("claude", ["plugins", "marketplace", "add", pluginDir], {
       stdio: "inherit",
       timeout: 30000,
     });
 
     // 安装 plugin
     console.log("  安装 plugin...");
-    execSync("claude plugins install stock-analyzer", {
+    execFileSync("claude", ["plugins", "install", "stock-analyzer"], {
       stdio: "inherit",
       timeout: 30000,
     });
@@ -140,6 +136,7 @@ function main() {
     console.log("  /portfolio        - 持仓管理");
     console.log("  /backtest         - 策略回测");
     console.log("  /research         - 深度研究（financial/report 子命令）");
+    console.log("  /learn            - 学习投资概念");
     console.log("  /stock-help       - 帮助");
     console.log("");
     console.log("使用方式：直接在 Claude Code 中输入 /skill-name 参数");
@@ -150,7 +147,8 @@ function main() {
     console.error("");
     console.error("⚠️  自动安装失败，请手动执行以下命令：");
     console.error("");
-    console.error(`  claude plugins marketplace add "${pluginDir}"`);
+    console.error(`  请先进入插件目录 ${pluginDir}`);
+    console.error("  claude plugins marketplace add .");
     console.error("  claude plugins install stock-analyzer");
     console.error("");
     console.error("错误信息：", error.message);

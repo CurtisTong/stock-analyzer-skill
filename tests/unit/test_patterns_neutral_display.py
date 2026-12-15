@@ -84,7 +84,7 @@ class TestPositionPnlInDrawdown:
             {"code": "A", "profit": 200, "profit_pct": 5.0, "sell_date": "2026-10-01"},
             {"code": "B", "profit": 100, "profit_pct": 2.0, "sell_date": "2026-10-05"},
         ]
-        with_pnl = check_protections(trades, position_pnl_pct=-30.0, initial_capital=100000.0)
+        with_pnl = check_protections(trades, position_pnl_pct=-30.0, position_pnl=-3000, initial_capital=100000.0)
         without = check_protections(trades, initial_capital=100000.0)
         assert without["drawdown"] is not None
         # 浮亏 30% 应让回撤显著大于无浮亏时

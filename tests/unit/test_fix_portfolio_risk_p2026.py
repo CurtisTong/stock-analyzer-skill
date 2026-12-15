@@ -105,3 +105,34 @@ class TestUndoRollsBackLedger:
         assert len(TradeLog().query()) == 0
         # 持仓已恢复
         assert pm.get_position("sh600001") is not None
+
+    def test_undo_unpriced_reduction_preserves_earlier_trade(self, tmp_path):
+        pm = PortfolioManager(path=str(tmp_path / "portfolio.json"))
+        pm.add_position("sh600001", "测试", 100.0, 300)
+        pm.reduce_position("sh600001", 100, sell_price=98.0)
+        earlier = pm.trade_log().query()
+        assert len(earlier) == 1
+        pm.reduce_position("sh600001", 100)
+        assert pm.undo()["trade_log_rolled_back"] is False
+        assert pm.trade_log().query() == earlier
+        assert pm.undo()["trade_log_rolled_back"] is True
+        assert pm.trade_log().query() == []
+
+    @pytest.mark.parametrize("auto_save", [True, False])
+    def test_undo_full_reduction_restores_account_breakers(self, tmp_path, auto_save):
+        from portfolio.guardrails import load_state, record_breaker
+
+        pm = PortfolioManager(path=str(tmp_path / "portfolio_virtual.json"))
+        pm.atomic_update(lambda data: data.update(initial_capital=10000))
+        pm.add_position("sh600001", "测试", 100.0, 100)
+        pm.reduce_position("sh600001", 100, sell_price=80.0, auto_save=auto_save)
+        if not auto_save:
+            pm.save()
+        assert load_state(pm.guardrails_path)["breakers"][0]["kind"] == "drawdown"
+        manual = record_breaker("manual", "手动暂停", state_path=pm.guardrails_path)
+        assert pm.undo()["trade_log_rolled_back"] is True
+        assert pm.trade_log().query() == []
+        assert pm.get_position("sh600001")["quantity"] == 100
+        assert load_state(pm.guardrails_path)["breakers"] == [manual]
+        assert not (tmp_path / "trade_log.json").exists()
+        assert not (tmp_path / "guardrails_state.json").exists()

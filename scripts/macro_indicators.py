@@ -276,7 +276,7 @@ def _cboe_payload_is_dirty(data: dict) -> bool:
         return False
 
 
-def _cboe_vix() -> tuple[float | None, str | None, bool] | None:
+def _cboe_vix() -> tuple[float | None, str, bool] | None:
     """VIX 指数点（CBOE 官方延迟报价，delay_minutes=15）。
 
     返回 ``(value, 原始报价时间 last_trade_time, dirty)``，时间保持美东本地原样，
@@ -814,7 +814,7 @@ def fetch_vix() -> dict | None:
                 )
                 cboe_val = None
             try:
-                quote_utc = parse_quote_time(quote_ts, source_tz=_ET)  # type: ignore[arg-type]
+                quote_utc = parse_quote_time(quote_ts, source_tz=_ET)
             except StaleDataError as e:
                 log_silent_fallback("macro_indicators.fetch_vix.cboe_no_quote_time", e)
                 cboe_val = None  # 无原始报价时间 → 不可用，禁止用报文生成时间顶替
@@ -831,7 +831,7 @@ def fetch_vix() -> dict | None:
                         "quote_time_local": quote_ts,
                     }
                     try:
-                        assert_fresh(quote_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.cboe")  # type: ignore[arg-type]
+                        assert_fresh(quote_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.cboe")
                     except StaleDataError as e:
                         extra["stale"] = True
                         extra["stale_reason"] = str(e)
@@ -843,7 +843,9 @@ def fetch_vix() -> dict | None:
         tencent_val, tencent_ts = _tencent_us_index_get_with_ts("^VIX")
         if tencent_val is not None:
             try:
-                quote_utc = assert_fresh(tencent_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.tencent")  # type: ignore[arg-type]
+                if tencent_ts is None:
+                    raise StaleDataError(f"缺少原始报价时间戳: {tencent_ts!r}")
+                quote_utc = assert_fresh(tencent_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.tencent")
             except StaleDataError as e:
                 log_silent_fallback("macro_indicators.fetch_vix.tencent_stale", e)
                 tencent_val = None  # 过期值一律不采用，也不回退 as_of=now

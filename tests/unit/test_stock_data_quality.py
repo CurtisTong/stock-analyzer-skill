@@ -39,26 +39,29 @@ def _ok_payload(**overrides):
 
 
 class TestStockKlineFieldMapping:
-    def test_normal_kline_count_keeps_score(self):
-        """有 kline_count 即视为 K 线域有值，不得误判缺失而清空评分。"""
+    @pytest.mark.parametrize("count", [10, 240])
+    def test_normal_kline_count_keeps_score(self, count):
+        """满足技术分析最低条数时保留评分。"""
         import stock
 
-        out = stock._with_data_quality(_ok_payload(), "sh600989")
+        out = stock._with_data_quality(_ok_payload(kline_count=count), "sh600989")
 
         assert out["data_quality"]["status"] == "ok"
         assert out["data_quality"]["missing"] == []
         assert out["data_quality"]["conclusions_allowed"] is True
         assert out["score"]["score"] == 45.2
-        assert out["kline_count"] == 240
+        assert out["kline_count"] == count
 
-    def test_zero_kline_count_is_present_not_missing(self):
-        """_present() 语义：0 也算有值，只有 None/缺键才是缺失。"""
+    @pytest.mark.parametrize("count", [0, 9])
+    def test_insufficient_kline_count_blocks_conclusions(self, count):
+        """即使有计数值，少于 10 根有效 K 线仍不能支持技术结论。"""
         import stock
 
-        out = stock._with_data_quality(_ok_payload(kline_count=0), "sh600989")
+        out = stock._with_data_quality(_ok_payload(kline_count=count), "sh600989")
 
-        assert "kline" not in out["data_quality"]["missing_domains"]
-        assert out["data_quality"]["conclusions_allowed"] is True
+        assert out["data_quality"]["missing_domains"] == ["kline"]
+        assert out["data_quality"]["conclusions_allowed"] is False
+        assert out["score"] is None and out["technical"] is None
 
     def test_real_kline_failure_still_clears_score(self):
         """真缺 K 线时仍须置结论字段为 None（修复不能放宽这条护栏）。"""

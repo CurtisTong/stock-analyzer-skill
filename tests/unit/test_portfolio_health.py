@@ -69,6 +69,8 @@ def _isolated_portfolio_data(tmp_path, monkeypatch):
     monkeypatch.setattr("portfolio.manager._data_dir", lambda: data)
     monkeypatch.setattr("portfolio.oplog.data_dir", lambda: data)
     monkeypatch.setattr("portfolio.trade_log.data_dir", lambda: data)
+    # 持仓样本只提供模拟报价，未显式指定的技术数据保持缺失。
+    monkeypatch.setattr("data.get_kline", lambda *args, **kwargs: [])
 
 
 # ────────────────────────────────────────────────────────────────
@@ -571,13 +573,11 @@ class TestRegimeHint:
         # 不会断言具体值，但应该返回 int 或 None
         assert report["regime"]["age_minutes"] is None or isinstance(report["regime"]["age_minutes"], int)
 
-    def test_regime_hint_mentions_stale_data(self):
-        """regime_state.json 过期时，regime_hint 提示。"""
-        pm = PortfolioManager()
-        report = pm.health_report(quotes={})
-        # 34209 分钟前更新 → 应提示过期
-        if report["regime"].get("age_minutes", 0) > 60:
-            assert "过期" in report["regime_hint"]
+    def test_regime_hint_mentions_stale_data(self, monkeypatch):
+        """使用合成时间，不依赖本地状态文件是否存在。"""
+        monkeypatch.setattr("portfolio.health_report._read_regime_state", lambda: {"age_minutes": 61})
+        report = PortfolioManager().health_report(quotes={})
+        assert "过期" in report["regime_hint"]
 
 
 class TestScreenerHintDynamic:
@@ -586,7 +586,9 @@ class TestScreenerHintDynamic:
     def test_screener_hint_for_lithium_concentration(self, tmp_path):
         """锂/新能源链占比高时建议 quality_value 策略。"""
         pm = _make_manager(tmp_path, [_POS_300274])  # 单只新能源 → 占比 100%
-        report = pm.health_report(quotes={})
+        partial = pm.health_report(quotes={})
+        assert "补齐" in partial["screener_hint"] and "/screener" not in partial["screener_hint"]
+        report = pm.health_report(quotes={"sz300274": {"price": 120}}, auto_technical=False)
         assert "锂/新能源" in report["concentration"]["details"]["industry"]
         assert "锂/新能源" in report["screener_hint"]
         assert "quality_value" in report["screener_hint"]
@@ -880,11 +882,7 @@ class TestAutoTechnicalIntegration:
             assert pos["breakdown_reason"] == "support_break"
 
     def test_fetch_technical_features_loads_module(self):
-        """_fetch_technical_features 成功加载 scripts/technical.py 顶层文件。
-
-        验证 scripts/technical.py 与 scripts/technical/ 包的命名冲突通过
-        importlib.spec_from_file_location 解决。
-        """
+        """空持仓无需加载 CLI 或请求行情。"""
         from portfolio.health_report import _fetch_technical_features
 
         # 空 positions → 返回空 dict（不抛错）
@@ -908,7 +906,7 @@ class TestAutoTechnicalIntegration:
 
         from portfolio.health_report import _fetch_technical_features
 
-        result = _fetch_technical_features([{"code": "sh999999"}], {})
+        result = _fetch_technical_features([{"code": "sh999999"}], {"sh999999": {"price": 10}})
         assert result == {}  # 全部失败 → 空 dict
 
 
@@ -997,7 +995,7 @@ class TestHealthReportMarkdown:
         """行业超限时 screener_hint 给出可执行命令，且渲染进 Markdown。"""
         # 单只新能源持仓 → 锂/新能源占比 100% > 30%，稳定触发超限分支
         pm = _make_manager(tmp_path, [_POS_300274])
-        report = pm.health_report(quotes={})
+        report = pm.health_report(quotes={"sz300274": {"price": 120}}, auto_technical=False)
         hint = report.get("screener_hint", "")
         assert "锂/新能源" in hint and "/screener" in hint
         md = pm.health_report_markdown(report)

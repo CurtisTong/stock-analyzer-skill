@@ -163,76 +163,57 @@ def brinson_from_holdings(
     benchmark_sector_weights: Dict[str, float] = None,
     benchmark_sector_returns: Dict[str, float] = None,
     period: str = "1M",
+    period_returns: Dict[str, float] = None,
 ) -> BrinsonResult:
-    """从持仓快速构造 Brinson 归因（使用默认基准：沪深300）。
+    """用真实区间收益与行业基准计算 Brinson 归因，缺任一项即拒绝计算。
 
     Args:
-        positions: 持仓列表 [{code, name, cost, quantity, sector?}]
+        positions: 持仓列表 [{code, name, cost, quantity, tags?}]
         quotes: {code: current_price} 行情
-        benchmark_sector_weights/returns: 沪深300行业权重和收益率（None 时用默认估值）
-        period: 期间（1M/3M/6M/1Y）
+        benchmark_sector_weights/returns: 沪深300行业权重和收益率（必须真实取得）
+        period: 期间标识，仅用于展示
+        period_returns: {code: 当区间收益率}，必须由真实行情计算
     """
     if not positions:
         return BrinsonResult()
 
-    # 简化版：假设所有持仓属于"未指定"行业，使用沪深300做基准
-    # 真实场景应从 quotes/tags 中提取 industry
     total_value = sum(quotes.get(p["code"], p.get("cost", 0)) * p.get("quantity", 0) for p in positions)
     if total_value <= 0:
         return BrinsonResult()
 
-    # 持仓行业权重（按 tags 分组，缺失归"未分类"）
+    missing = []
     portfolio_weights: Dict[str, float] = {}
     portfolio_returns: Dict[str, float] = {}
+
+    # Brinson 需要真实的当期收益与基准行业收益；缺任一项都不应输出效应数字。
+    if not benchmark_sector_weights or not benchmark_sector_returns or not period_returns:
+        result = BrinsonResult()
+        result.note = (
+            "缺少真实行业收益或沪深300行业权重，未计算归因；可用 portfolio_review.py attribution 查看真实区间贡献"
+        )
+        return result
 
     for p in positions:
         code = p["code"]
         qty = p.get("quantity", 0)
-        cost = p.get("cost", 0)
-        current = quotes.get(code, cost)
+        current = quotes.get(code, p.get("cost", 0))
         if qty <= 0:
             continue
         weight = current * qty / total_value
         if weight <= 0:
-            # cost=0（未知成本）且无行情的持仓价值为 0：不构成归因桶，
-            # 否则下方加权平均收益对该桶 0/0 除零（ZeroDivisionError）
             continue
-        # Brinson 公式要求"当期收益率"（t-1→t），而非"当前/成本"的累计浮盈。
-        # 持仓文件只存成本基准，无上期价数据；此处无法计算真实当期收益，
-        # 保守地以 0 兜底（避免累计浮盈污染归因），实际场景应从 K 线传入 period_returns。
-        # 降级标注：报告层提示"组合收益按 0 计"，避免用户误读为真实归因。
-        ret = 0.0
-        _no_period_returns = True
-        # 用 tags[0] 或 "未分类"
+        if code not in period_returns:
+            missing.append(code)
+            continue
         sector = (p.get("tags") or ["未分类"])[0]
         portfolio_weights[sector] = portfolio_weights.get(sector, 0) + weight
-        # 加权平均收益
         old_w = portfolio_weights[sector] - weight
         old_r = portfolio_returns.get(sector, 0)
-        portfolio_returns[sector] = (old_w * old_r + weight * ret) / portfolio_weights[sector]
+        portfolio_returns[sector] = (old_w * old_r + weight * period_returns[code]) / portfolio_weights[sector]
 
-    # 默认沪深300行业分布（中证指数官网近似权重）
-    if benchmark_sector_weights is None:
-        benchmark_sector_weights = {
-            "金融": 0.22,
-            "消费": 0.18,
-            "信息技术": 0.15,
-            "工业": 0.12,
-            "医药": 0.10,
-            "能源": 0.06,
-            "材料": 0.07,
-            "电信": 0.04,
-            "公用": 0.04,
-            "未分类": 0.02,
-        }
-    if benchmark_sector_returns is None:
-        # 假设基准行业平均收益 0.05（5%）
-        benchmark_sector_returns = {sector: 0.05 for sector in benchmark_sector_weights}
-
-    # 补全 portfolio 中缺行业基准的（设为 0 权重）
     for sector in portfolio_weights:
         benchmark_sector_weights.setdefault(sector, 0)
-        benchmark_sector_returns.setdefault(sector, 0.05)
+        benchmark_sector_returns.setdefault(sector, 0)
 
     result = brinson_attribution(
         portfolio_sector_returns=portfolio_returns,
@@ -240,15 +221,16 @@ def brinson_from_holdings(
         portfolio_sector_weights=portfolio_weights,
         benchmark_sector_weights=benchmark_sector_weights,
     )
-    # 降级标注：持仓文件无上期价，组合当期收益按 0 计（浮盈未计入归因）
-    result.note = "组合收益按 0 计（缺上期价格数据，累计浮盈未计入归因）；" "基准行业收益为默认假设（5%），仅供结构参考"
+    result.note = f"{period} 区间真实收益归因，行业收益按持仓标签聚合"
+    if missing:
+        result.note += f"；缺区间收益未计入：{', '.join(missing)}"
     return result
 
 
 def format_brinson_report(result: BrinsonResult) -> str:
     """格式化 Brinson 归因报告。"""
     if not result.sectors:
-        return "⚠️ 持仓数据为空，无法生成归因报告"
+        return f"⚠️ {result.note}" if getattr(result, "note", None) else "⚠️ 持仓数据为空，无法生成归因报告"
 
     lines = []
     s = result.to_dict()["summary"]

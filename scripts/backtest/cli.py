@@ -140,6 +140,10 @@ def _print_validation_line(report: dict) -> None:
 
 def _print_factor_disclosure(report: dict) -> None:
     """P1-14 / P2：文本模式披露因子降维与幸存者偏差（JSON 已含同名字段）。"""
+    if report.get("ranking_disclosure"):
+        print(report["ranking_disclosure"])
+    if report.get("open_positions"):
+        print(f"期末仍有 {report['open_positions']} 个持仓无法卖出，按最后可用收盘价估值，未扣卖出费用。")
     degraded = report.get("factor_degradation") or []
     if degraded:
         print(f"⚠️  因子降维: {', '.join(degraded)} 无法从回测数据可靠推导，相关因子按缺失口径参与打分")
@@ -226,6 +230,9 @@ def optimize_weights(
 
     _progress(f"  基准权重: {original_weights}")
     base_report = run_backtest(strategy_name, codes, top_n, days, 3, **cost_kwargs)
+    # 权重只影响排名，无法补齐输入日线。有效股票池为空时无需重复请求整组行情。
+    if base_report.get("error") and base_report.get("effective_universe_size") == 0:
+        return {**base_report, "strategy": strategy_name, "all_results": [], "trial_count": 0}
     base_score = base_report.get("sharpe_ratio", 0)
     _progress(f"  基准夏普: {base_score:.2f}")
 
@@ -456,11 +463,13 @@ def _with_data_quality(payload):
     if warnings and not payload.get("data_warnings"):
         payload = {**payload, "data_warnings": warnings}
     failed = not _payload_has_result(payload)
+    partial = not failed and bool(payload.get("errors"))
     return dq.envelope(
         payload,
         required=("kline",),
         field_map={"kline": ()},
         failed=("kline",) if failed else (),
+        degraded=("kline",) if partial else (),
     )
 
 
@@ -687,12 +696,15 @@ def main():
         if args.json:
             payload = attach_disclaimer(_with_data_quality(result))
             if not has_result:
-                payload["error"] = "权重优化无有效试验（全部回测失败或 K 线不足），best_sharpe=-999 不是成功结果"
+                payload["error"] = result.get("error") or "权重优化无有效试验（全部回测失败或 K 线不足）"
                 payload["error_code"] = "no_data"
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             if not has_result:
                 sys.exit(1)
         else:
+            if not has_result:
+                print(result.get("error") or "权重优化无有效试验（全部回测失败或 K 线不足）", file=sys.stderr)
+                sys.exit(1)
             print(f"\n最优权重: {result['best_weights']}")
             print(f"最优夏普: {result['best_sharpe']:.3f}")
             print(f"基准夏普: {result['baseline_sharpe']:.3f}")
@@ -728,10 +740,6 @@ def main():
                     "data_sources": ["K线(多源聚合)"],
                 }
             )
-            # P1-21：无有效试验（best_sharpe=-999）不是成功，必须非 0 退出。
-            if not has_result:
-                print("❌ 权重优化无有效试验（全部回测失败或 K 线不足）", file=sys.stderr)
-                sys.exit(1)
 
     elif args.all:
         _progress(
@@ -800,6 +808,9 @@ def main():
                         )
                         line += f" {scenario_str[:30]:>30}"
                     print(line)
+            disclosure = next((r["ranking_disclosure"] for r in results.values() if r.get("ranking_disclosure")), None)
+            if disclosure:
+                print(disclosure)
             # 基准对比行（多基准每个一行）
             if benchmarks:
                 print("-" * (len(header) + 10))

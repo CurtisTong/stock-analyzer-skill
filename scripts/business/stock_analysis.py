@@ -11,7 +11,7 @@ StockAnalysisService 类保留向后兼容，内部委托给模块函数。
 import logging
 from typing import Dict, Any
 
-from common import get_shared_executor, to_float
+from common import data_quality as dq, get_shared_executor, normalize_finance_code, normalize_quote_code, to_float
 from common.exceptions import ValidationError
 from common.validators import normalize_code, validate_code
 from data import get_quote, get_kline, get_finance
@@ -59,6 +59,59 @@ def _attach_fallback_details(result: dict, domain: str, code: str | None = None)
 
 # 缠论分析最少需要 30 根 K 线
 _MIN_KLINE_DAYS = 30
+MIN_TECHNICAL_BARS = 10
+_FINANCE_METRICS = ("eps", "roe", "net_profit_yoy", "revenue_yoy", "gross_margin", "debt_ratio")
+
+
+def with_data_quality(result: dict, code: str, reported_sources: dict | None = None) -> dict:
+    """业务层与命令行共用的判断，缺失或降级时清除嵌套的方向信号。"""
+    failed = [
+        domain
+        for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
+        if label in (result.get("data_failed") or [])
+    ]
+    degraded = [
+        domain
+        for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
+        if label in (result.get("data_degraded") or [])
+    ]
+    data, invalid = dq.clean_quote(result)
+    if not dq.usable_price(data["price"]):
+        failed.append("quote")
+    elif invalid or data.get("quote_degraded"):
+        degraded.append("quote")
+    if (dq.finite_number(data.get("kline_count")) or 0) < MIN_TECHNICAL_BARS:
+        failed.append("kline")
+    elif data.get("kline_degraded") or (data.get("technical") or {}).get("_technical_error"):
+        degraded.append("kline")
+
+    finance = dict(data["finance"]) if isinstance(data.get("finance"), dict) else {}
+    for key in _FINANCE_METRICS:
+        if finance.get(key) is not None:
+            finance[key] = dq.finite_number(finance[key])
+            if finance[key] is None:
+                invalid.append(f"finance.{key}")
+                data["finance_degraded"] = True
+    if not any(finance.get(key) is not None for key in _FINANCE_METRICS):
+        failed.append("finance")
+    else:
+        data["finance"] = finance
+        if data.get("finance_degraded"):
+            degraded.append("finance")
+
+    out = dq.envelope(
+        data,
+        required=("quote", "kline", "finance"),
+        field_map={"quote": ("price", "change_pct"), "kline": ("kline_count",), "finance": ("finance",)},
+        conclusion_keys=("score", "technical", "chan", "advice", "buy_signals", "sell_signals", "position_advice"),
+        degraded=degraded,
+        failed=failed,
+        reported_sources=reported_sources,
+        code=code,
+    )
+    fields = out["data_quality"]["degraded_fields"]
+    fields.extend(key for key in invalid if key not in fields)
+    return out
 
 
 class StockAnalysisService:
@@ -124,11 +177,12 @@ def _analyze(
     # 验证输入
     code = _normalize_code(code)
 
+    reported_sources = {}
     result: dict[str, Any] = {
         "code": code,
         "name": "",
-        "price": 0,
-        "change_pct": 0,
+        "price": None,
+        "change_pct": None,
         "data_warnings": [],
         # 数据来源元信息（供 stock.py footer 使用，避免回退 now_str/硬编码源名）
         "data_sources": [],
@@ -155,9 +209,12 @@ def _analyze(
         result["data_failed"].append("行情")
         quote = None
     else:
+        if quote and (not dq.usable_price(quote.price) or normalize_quote_code(str(quote.code or "")) != code):
+            result["data_warnings"].append("行情代码不匹配或价格无效，已忽略该报价")
+            quote = None
         if quote:
-            # 透传真实数据源名（如 行情[tencent]），便于追溯数据质量问题
             src = getattr(quote, "source", "")
+            reported_sources["quote"] = src
             result["data_sources"].append(f"行情[{src}]" if src else "行情")
             # v1.24.0 数据血缘：拼降级事件链（谁失败、为什么切）
             _attach_fallback_details(result, "quote", code=code)
@@ -169,9 +226,14 @@ def _analyze(
         result["data_failed"].append("K线")
         kline = None
     else:
+        received = len(kline or [])
+        kline = _valid_kline_bars(kline or [])
+        if len(kline) < received:
+            result["kline_degraded"] = True
+            result["data_warnings"].append(f"已剔除 {received - len(kline)}/{received} 根无效K线，暂停综合评分")
         if kline:
-            # 取最后一根 bar 的 source 代表整条 K 线数据来源
-            src = getattr(kline[-1], "source", "") if kline else ""
+            src = getattr(kline[-1], "source", "")
+            reported_sources["kline"] = src
             result["data_sources"].append(f"K线[{src}]" if src else "K线")
             _attach_fallback_details(result, "kline", code=code)
     finance_meta = None
@@ -184,6 +246,13 @@ def _analyze(
         finance_result = f_finance.result(timeout=45) if f_finance else None
         if isinstance(finance_result, tuple) and len(finance_result) == 2:
             finance, finance_meta = finance_result
+            requested = getattr(finance_meta, "requested_periods", 0) or 0
+            # 缓存命中时接口只返回期数，未重新设置截断标志。
+            if getattr(finance_meta, "is_periods_truncated", False) or len(finance or []) < requested:
+                result["finance_degraded"] = True
+                result["data_warnings"].append(f"财务数据期数不足（返回 {len(finance or [])} 期），暂停综合评分")
+            if any(getattr(finance_meta, key, False) for key in ("is_degraded", "is_stale", "fallback_source")):
+                result["finance_degraded"] = True
         else:
             finance = finance_result or []
     except Exception as e:
@@ -195,9 +264,12 @@ def _analyze(
     else:
         if finance:
             # 透传财务数据源名
-            src = getattr(finance[0], "source", "") if finance else ""
+            src = getattr(finance[0], "source", "")
+            reported_sources["finance"] = (
+                src or getattr(finance_meta, "fallback_source", "") or getattr(finance_meta, "source", "")
+            )
             result["data_sources"].append(f"财务[{src}]" if src else "财务")
-            _attach_fallback_details(result, "finance", code=code)
+            _attach_fallback_details(result, "finance", code=normalize_finance_code(code))
     # 大盘指数行情（不再用个股 quote 当指数 quote）
     index_quote = None
     try:
@@ -215,19 +287,32 @@ def _analyze(
 
     # 2. 行情和画像
     if quote:
+        quote_dict, invalid = dq.clean_quote(quote.to_dict())
         result["name"] = quote.name
-        result["price"] = quote.price
-        result["change_pct"] = quote.change_pct
+        if quote_dict.get("is_minimal"):
+            result["is_minimal"] = True
+        if quote_dict.get("is_realtime") is False:
+            result["is_realtime"] = False
+        if result.get("is_minimal") or result.get("is_realtime") is False:
+            result["data_warnings"].append("行情来自精简或非实时数据源，暂停综合评分")
+        if invalid:
+            result["quote_degraded"] = True
+            result["data_warnings"].append("行情字段无效：" + "、".join(invalid))
+        result["price"] = quote_dict["price"]
+        result["change_pct"] = quote_dict.get("change_pct")
         result["profile"] = profile_stock(
-            quote.to_dict(),
+            quote_dict,
             fetcher_industry=getattr(quote, "industry", "") or "",
         )
 
     # 3. K线分析
-    if not kline or len(kline) < 10:
+    kline = kline or []
+    if len(kline) < MIN_TECHNICAL_BARS:
         logger.warning(f"K线数据不足: {code}")
         result["warning"] = "K线数据不足"
-        result["data_warnings"].append(f"⚠ K线数据不足（{len(kline) if kline else 0}根，需≥10根），技术面分析将跳过")
+        result["data_warnings"].append(
+            f"⚠ K线数据不足（有效{len(kline)}根，需≥{MIN_TECHNICAL_BARS}根），技术面分析将跳过"
+        )
     else:
         result["kline_count"] = len(kline)
 
@@ -236,12 +321,11 @@ def _analyze(
             # 涨跌停/连板与本土战法（见 _analyze_technical）。
             result["technical"] = _analyze_technical(
                 kline,
-                quote_dict=quote.to_dict() if quote else {},
+                quote_dict=quote_dict if quote else {},
                 code=code,
             )
             if result["technical"].get("_technical_error"):
-                # K 线临界（10-59 根）技术面整体失败：标注降级，评分走中性
-                result["data_warnings"].append("⚠ 技术面分析失败（K线数据不足），技术评分按中性处理")
+                result["data_warnings"].append("⚠ 技术面分析失败，暂停综合评分")
 
         if include_chan and len(kline) >= _MIN_KLINE_DAYS:
             result["chan"] = _analyze_chan([b.to_dict() for b in kline])
@@ -263,10 +347,9 @@ def _analyze(
     elif include_finance:
         result["data_warnings"].append("⚠ 财务数据不可用，基本面分析将跳过")
 
-    # 5. 综合评分
-    if "technical" in result and "profile" in result:
-        quote_dict = quote.to_dict() if quote else {}
-        # 传入真实大盘指数行情（sh000001），而非个股 quote
+    # 5. 先判质量，避免业务层直接调用者拿到降级数据算出的买卖信号。
+    result = with_data_quality(result, code, reported_sources)
+    if dq.conclusions_allowed(result["data_quality"]) and result.get("technical") and quote:
         result["score"] = _calculate_composite_score(result, quote_dict, index_quote=index_quote)
 
     return result
@@ -281,7 +364,15 @@ def _valid_kline_bars(kline: list) -> list:
     RSI/MACD/量能（pipeline 口径）与 MA/KDJ/BOLL/形态（本函数口径）
     错位一根。
     """
-    return [b for b in kline if b.close > 0 and b.open > 0 and b.high > 0 and b.low > 0 and b.volume > 0]
+
+    def valid(bar) -> bool:
+        for field in ("close", "open", "high", "low", "volume"):
+            value = getattr(bar, field, None)
+            if not isinstance(value, (int, float)) or not dq.usable_price(value):
+                return False
+        return True
+
+    return [bar for bar in kline if valid(bar)]
 
 
 def _analyze_technical(kline: list, quote_dict: dict | None = None, code: str = "") -> dict:
@@ -449,21 +540,16 @@ def _extract_finance_summary(fin: dict) -> dict:
     period_type = fin.get("period_type", "")
     report_date = fin.get("report_date", "")
     summary = {
-        "eps": fin.get("eps"),
-        "roe": fin.get("roe"),
-        "net_profit_yoy": fin.get("net_profit_yoy"),
-        "revenue_yoy": fin.get("revenue_yoy"),
-        "gross_margin": fin.get("gross_margin"),
-        "debt_ratio": fin.get("debt_ratio"),
+        **{key: fin.get(key) for key in _FINANCE_METRICS},
         # 口径标注（防线3）：下游算 PE 前必看
         "period_type": period_type,
         "report_date": report_date,
         "eps_caliber": _eps_caliber_label(period_type, report_date),
     }
     # 单季 EPS：追加年化提示与警告，阻止 LLM 直接 price/eps
-    eps = fin.get("eps")
+    eps = dq.finite_number(fin.get("eps"))
     if period_type == "quarterly" and eps is not None and eps != 0:
-        summary["eps_annualized_hint"] = round(eps * 4, 2)
+        summary["eps_annualized_hint"] = dq.finite_number(round(eps * 4, 2))
         summary["warning"] = "⚠ 当前 EPS 为单季值，不可直接算 PE；建议配合 TTM 或年化×4"
     return summary
 
@@ -547,17 +633,6 @@ def _calculate_composite_score(result: dict, quote_dict: dict = None, index_quot
     tech = result.get("technical", {})
     profile = result.get("profile", {})
     fin = result.get("finance", {})
-
-    # 技术面整体失败（K 线 10-59 根临界）：不产出误导性看空评分
-    if tech.get("_technical_error"):
-        return {
-            "score": 50.0,
-            "grade": "中性",
-            "buy_signals": [],
-            "sell_signals": [],
-            "structured_signals": {},
-            "note": f"技术面数据不足，评分按中性处理（{tech.get('_technical_error')}）",
-        }
 
     features = {
         "ma_system": {"alignment": tech.get("ma", "数据不足")},

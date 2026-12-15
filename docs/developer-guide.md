@@ -125,11 +125,15 @@ stock-analyzer-skill/
 │   │       ├── wechat.py          # 企业微信（v1.3.1）
 │   │       └── dingtalk.py        # 钉钉（v1.3.1）
 │   ├── portfolio/                  # 持仓管理（v1.16.0 部分拆分：analytics.py + rebalance.py）
-│   │   ├── manager.py              # PortfolioManager facade（v1.16.0: 848→711 LOC，5 个方法 thin wrapper）
+│   │   ├── manager.py              # 账户读写、并发校验和撤销
 │   │   ├── analytics.py            # to_dict / summary / risk_summary / attribution_report
 │   │   ├── rebalance.py            # advisory_rebalance
 │   │   ├── oplog.py                # OpLog 快照管理（undo 支持）
-│   │   ├── brinson.py              # Brinson 归因
+│   │   ├── brinson.py              # Brinson 归因（缺真实基准时拒绝计算）
+│   │   ├── daily.py                # 同一份行情下的体检、归因和压力测试
+│   │   ├── review_data.py          # 单次复盘的日线复用、复权与报价校验
+│   │   ├── attribution.py          # 当前权重下的区间收益贡献与基准对照
+│   │   ├── stress.py               # 指数/行业/相关性情景压力测试
 │   │   └── web/                    # portfolio_web Flask 服务 :8765
 │   ├── quote.py                   # 腾讯实时行情
 │   ├── finance.py                 # 东财财务数据
@@ -571,6 +575,8 @@ description: 我的新技能 /my-new-skill
 ## 测试与验证
 
 ### 单元测试
+
+在仓库根目录的虚拟环境中执行 `python3 -m pip install '.[test]'` 安装测试依赖。`pyproject.toml` 只提供依赖元数据，脚本仍从源码目录运行。CI 直接从同一文件读取基础和测试依赖。
 
 ```bash
 python3 -m pytest tests/ -x -q

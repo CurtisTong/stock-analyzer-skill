@@ -162,11 +162,12 @@ class TestDetectSignals:
                 )
             )
         monkeypatch.setattr(detector, "get_kline", lambda *a, **k: bars)
+        monkeypatch.setattr(detector, "_compute_constituent_breadth", lambda bars: 0.63)
+        monkeypatch.setattr(detector, "_detect_national_team_signal", lambda bars: False)
         sig = detect_signals()
         # 持续上涨 → trend > 0
         assert sig["index_trend"] > 0
-        # breadth 应有值
-        assert 0 <= sig["breadth"] <= 1
+        assert sig["breadth"] == 0.63
         # turnover 应有值（10 亿/日 → 10 亿元）
         assert sig["turnover"] > 0
 

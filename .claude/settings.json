@@ -30,6 +30,7 @@
       "Bash(python3 scripts/macro_indicators.py *)",
       "Bash(python3 scripts/industry_beta.py *)",
       "Bash(python3 scripts/portfolio_correlation.py *)",
+      "Bash(python3 scripts/portfolio_review.py *)",
       "Bash(python3 scripts/data/lhb.py *)",
       "Bash(python3 scripts/announcements.py *)",
       "Bash(python3 scripts/classifier.py *)",

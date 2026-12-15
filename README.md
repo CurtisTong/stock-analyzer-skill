@@ -9,11 +9,13 @@
 
 ## 装进 Claude Code，用 `/portfolio` 等 12 个斜杠命令，每天 10 分钟做完 A 股持仓体检与复盘
 
+**面向 A 股个人投资者的 AI 投资研究与组合风控工作台。** 10 分钟是日常复盘的设计目标。
+
 **每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **39 个 fetcher 类（核心链 37）故障转移**
 
-> ✅ **适合你吗？** 已在用 AI 编码代理、每天看盘 5–10 分钟、愿意复核数据来源 → 直接看下面的「30 秒上手」。❌ 想要点开即用的荐股 App 或保证收益 → [本包不适合你](#-这是什么)，别浪费时间。
+> 已有持仓，先用 `/portfolio health` 排查账户风险。没有持仓，从 `/market quick` 看市场和行业变化。需要核实某家公司时用 `/stock`，验证筛选逻辑时用 `/backtest`。
 
-> 定位口径见 [`docs/positioning.md`](docs/positioning.md)：本包不荐股、不承诺收益，卖的是可复核的分析流水线与纪律约束。
+> 研究结果应说明数据覆盖、判断依据和失效条件。历史回测只供研究，不荐股、不承诺收益。详见[项目定位](docs/positioning.md)。
 
 > "16 份人设"是历史合并底料（8 legacy + 8 active），`/stock debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）。详见 `experts/registry.py`。
 > 核心 8 命令（quote/kline/finance/technical/stock/portfolio/screener/backtest）只需 stdlib + PyYAML；扩展功能（`/research` DCF、`/screener init full-market`、美股 yfinance、`/market full` 美股参考）按需 `pip install yfinance akshare efinance pytdx`。
@@ -104,6 +106,8 @@
 | --- | --- | --- |
 | `/portfolio health` | 每天开盘前 / 收盘后，看持仓有没有事 | 单屏摘要：结论 + 需要处理（≤3）+ 下一步 |
 | `/market quick` | 盘前定情绪、盘后做复盘 | 指数 / 板块 / 宽度 / 资金偏好 |
+
+收盘后想同时看持仓风险、近期收益贡献和压力情景，可以用 `/portfolio daily`。加 `--virtual` 查看模拟盘。日报会列出数据缺口，按当前持仓权重回看收益，不还原历史交易。
 
 想看某只股票为什么涨跌：`/stock <代码> quick`（单屏研判）→ 需要论证再加 `full` 或 `debate`。
 
@@ -648,7 +652,7 @@ scripts/
 | 📊 **finance 域 ** | v1.16.0 重构：财报表 `Optional[float]=None` 化、`get_finance` 返 `(records, FinanceMeta)` tuple、主板/科创板/北交所差异化披露 |
 | ⚙️ **配置外部化**         | 行业阈值 / 评分权重 / 数据端点全部 YAML   |
 | 🔍 **可观测性提升**      | v1.16.0 silent_fallback：11 处 HIGH/MEDIUM 静默吞错加显式 WARNING 日志（共 18 处调用；另有 ~105 处 advisory 低危） |
-| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 4378 passed / 21 skipped，2026-12-02；详见 CHANGELOG）|
+| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 5034 passed / 17 skipped，2026-12-15，含两项文档规则修复后复测）|
 
 📖 详见 [开发者指南](docs/developer-guide.md) 和 [产品架构](docs/product-architecture.md)。
 

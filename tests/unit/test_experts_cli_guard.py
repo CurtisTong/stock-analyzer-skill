@@ -112,6 +112,8 @@ class TestAllCoreFailedAbstains:
         out = cli.run_debate_for_stock("sh600519", record=False)
 
         assert out["data_quality"]["status"] == "failed"
+        assert out["abstained"] == len(out["expert_results"]) == 8
+        assert out["_pred_id"] is None
         assert out["composite_score"] is None
         assert "核心数据域全部失败" in (out["error"] or "")
         assert all(e["abstain"] is True and e["score"] is None for e in out["expert_results"])
@@ -164,6 +166,21 @@ class TestPartialFailureKeepsScoring:
         assert out["composite_score"] is not None
         assert any(e["score"] is not None for e in out["expert_results"])
         assert "部分核心数据域失败" in capsys.readouterr().err
+
+    def test_technical_error_blocks_debate_with_partial_quality(self, monkeypatch):
+        raw_meta = {
+            "quote": [{"price": 10.0}],
+            "finance_raw": {"SH600519": [{"eps": 0.5}]},
+            "tech": {"error": "timeout"},
+        }
+        monkeypatch.setattr(cli, "build_stock_data", lambda code: ({}, raw_meta))
+
+        out = cli.run_debate_for_stock("sh600519", record=False)
+
+        assert out["error"] == "timeout" and out["_pred_id"] is None
+        assert out["data_quality"]["status"] == "partial"
+        assert out["data_quality"]["failed_domains"] == ["tech"]
+        assert "direction" not in out and "position" not in out
 
     def test_partial_quality_is_visible_in_table_render(self, monkeypatch):
         """文本模式也要在输出里标 partial（不只 JSON）。"""

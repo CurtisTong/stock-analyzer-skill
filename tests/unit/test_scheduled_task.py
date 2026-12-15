@@ -48,22 +48,18 @@ def test_holiday_is_not_trading_day():
     assert is_trading_day(date(2026, 10, 1)) is False  # 国庆
 
 
-def test_is_trading_day_is_not_is_trading_hours(freeze_time):
-    """回归：盘前盘后时刻 is_trading_hours() 为 False，is_trading_day() 必须为 True。
-
-    review P2（2026-11-27）：原用例直接断言「此刻不是交易时段」，在 A 股盘中
-    （09:30-11:30 / 13:00-15:00）运行必然失败——CI runner 是 UTC，北京时间盘中
-    正好落在国内开发者的主要提交时段，导致三腿矩阵间歇性全红。这里显式冻结到
-    盘前 09:00，断言才有确定含义。
-    """
+@pytest.mark.parametrize(
+    "hour,minute,open_now",
+    [(8, 45, False), (9, 0, False), (10, 0, True), (12, 0, False), (15, 5, False)],
+)
+def test_is_trading_day_is_not_is_trading_hours(freeze_time, hour, minute, open_now):
+    """同一交易日内，盘前、午休和收盘后都不在交易时段。"""
     from data.config import is_trading_hours
 
-    day = date(2026, 11, 20)
-    assert is_trading_day(day) is True
-    freeze_time("2026-11-20 09:00:00")  # 盘前：交易日但不是交易时段
-    assert is_trading_hours() is False
-    freeze_time("2026-11-20 10:00:00")  # 盘中：同一函数必须为 True（反证前提）
-    assert is_trading_hours() is True
+    now = _at("2026-11-20", hour, minute)
+    freeze_time(now.strftime("%Y-%m-%d %H:%M:%S"))
+    assert is_trading_day(now.date()) is True
+    assert is_trading_hours() is open_now
 
 
 # ---------- 幂等键与状态 ----------

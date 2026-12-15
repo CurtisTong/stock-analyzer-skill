@@ -474,14 +474,20 @@ def format_group_output(result: dict) -> str:
     lines.append("|------|------|------|----------|")
     for r in result.get("expert_results", []):
         name = r.get("display_name", r.get("name", "?"))
-        score = r.get("score", 0)
-        direction = r.get("direction", direction_from_score(score))
+        score = r.get("score")
+        if score is None or r.get("abstain"):
+            lines.append(f"| {name} | - | 弃权 | {r.get('abstain_reason') or '数据不足'} |")
+            continue
+        direction = r.get("direction") or direction_from_score(score)
         reason = _validate_reason(r.get("reason", "-"))
         lines.append(f"| {name} | {score} | {direction} | {reason} |")
 
     lines.append("")
     lines.append("## 组内汇总")
     v = result["votes"]
+    lines.append(f"- 弃权人数: {result.get('abstained', 0)}")
+    for note in result.get("notes", []):
+        lines.append(f"- {_apply_compliance(str(note))}")
     lines.append(f"- 平均分: {result['avg_score']}/100 | 看多{v['bull']}票 / 看空{v['bear']}票")
     lines.append(f"- **最终方向: {result['direction']}**")
     lines.append(f"- 信心指数: {result['confidence']}/100")

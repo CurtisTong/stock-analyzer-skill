@@ -4,15 +4,17 @@
 
 ## 1. 单股分析 - `/stock`
 
-按意图选择模式，可直接要求快评、完整分析、专家讨论或纯技术分析。
+默认给快评，也可直接要求完整分析、专家讨论或纯技术分析。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
 
 ```text
 /stock <股票名称或代码>              # 快速分析（默认）
-/stock <股票名称或代码> quick        # 3 分钟快评
+/stock <股票名称或代码> quick        # 单股快评
 /stock <股票名称或代码> full         # 五层完整分析
 /stock <股票名称或代码> debate       # 8 人专家圆桌辩论（5 长线 + 3 短线）
 /stock <股票名称或代码> debate 长线  # 仅长线 5 人专家
 /stock <股票名称或代码> debate 短线  # 仅短线 3 人专家
+/stock <股票代码> history          # 只读研究记录、失效条件和各期限验证结果
+/stock <股票代码> history --due-only # 已到复核日或仍待结算的到期项
 /stock <股票代码> technical        # 技术分析（原 /technical）
 /stock <股票代码> technical quick  # 快速技术扫描
 /stock <股票代码> technical full   # 完整报告+缠论+战法
@@ -34,10 +36,10 @@
 ```text
 /sector <板块名称>              # 板块全景
 /sector <板块名称> compare      # 核心标的对比
-/sector <板块名称> stock        # 板块内个股筛选
+/sector <板块名称> stock <个股>  # 深入分析指定个股并与同业比较
 ```
 
-**示例**：`/sector 半导体` / `/sector 新能源 compare`
+例如 `/sector 医药 stock 恒瑞医药` 分析指定个股。想按条件筛候选时用 `/screener --sector 医药`。
 
 ## 4. 选股策略 - `/screener`
 
@@ -61,6 +63,10 @@
 ```text
 /portfolio              # 健康检查（默认）
 /portfolio health       # 健康检查
+/portfolio daily        # 组合日报，模拟盘加 --virtual
+/portfolio attribution --days 20   # 按当前权重回看区间贡献
+/portfolio stress --days 120       # 指数、行业与相关性冲击测算
+/portfolio profile --min-samples 10 # 分期限专家画像
 /portfolio rebalance    # 调仓建议
 /portfolio health --full  # 持仓明细；标的比较用 stock 或 sector
 ```
@@ -83,6 +89,7 @@
 /backtest --strategy quality_value  # 质量价值策略
 /backtest --all                  # 比较所有策略
 /backtest --days 120             # 回测 120 天
+/backtest --walk-forward --oos-end-date 2026-11-27  # 截至指定日期的滚动样本外验证
 /backtest --codes 600519,000858  # 指定股票池
 ```
 
@@ -98,9 +105,9 @@
 ## 9. Web 录入 - `/portfolio-web`
 
 ```text
-/portfolio-web                     # 启动 Web 服务（默认 127.0.0.1:8765）
-/portfolio-web --port 9000         # 指定端口
-/portfolio-web --virtual           # 虚拟持仓模式
+/portfolio-web                       # 默认实盘持仓，监听 127.0.0.1:8765
+/portfolio-web --port 9000           # 指定端口
+/portfolio-web --virtual --no-notify # 模拟盘练习，关闭通知
 ```
 
 API 需 Bearer token（`~/.config/stock-analyzer/portfolio_web.token`），详见其 SKILL.md。

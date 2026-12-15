@@ -3,11 +3,11 @@
 从 ``scripts/portfolio/manager.py`` 抽取的全部写操作方法：
 - ``add_position`` / ``reduce_position`` / ``remove_position`` / ``update_position``
 - ``tag_position`` / ``untag_position`` 以及自选 ``add_watch`` / ``remove_watch``
-- 内部辅助 ``_record_trade_log`` / ``_position_cost``（仅 CRUD 使用）
+- 内部辅助 ``_record_trade_log`` / ``_resolve_sell_price``（仅 CRUD 使用）
 
 设计原则（沿用 v1.16.0 analytics 拆分约定）：
 - 每个函数接收一个 ``manager: PortfolioManager`` 参数
-- 通过 ``manager.atomic_update`` / ``manager._data`` / ``manager._push_oplog``
+- 通过 ``manager.atomic_update``
   等既有接口操作，不含独立状态
 - ``PortfolioManager`` 对应方法保留为 thin wrapper 一行委托
 """
@@ -16,27 +16,18 @@ from __future__ import annotations
 
 import logging
 import math
+from functools import partial
 from typing import TYPE_CHECKING, Any, Optional
+from uuid import uuid4
 
 from common.validators import normalize_code
 from portfolio._file_utils import today as _today
+from portfolio._validation import validate_price, validate_quantity
 
 if TYPE_CHECKING:
     from portfolio.manager import PortfolioManager
 
 logger = logging.getLogger(__name__)
-
-
-def _initial_capital(manager: "PortfolioManager") -> Optional[float]:
-    """取账户初始资金（portfolio.json 的 total_assets），供权益口径回撤使用。
-
-    缺失或非正数时返回 None——调用方退化为历史行为（累计利润口径）。
-    """
-    try:
-        value = manager._data.get("total_assets")
-        return float(value) if value and float(value) > 0 else None
-    except Exception:
-        return None
 
 
 def _resolve_sell_price(
@@ -49,12 +40,7 @@ def _resolve_sell_price(
     或无法计算（未知），绝不把"成本当成交价"的估算值伪装成真实盈亏。
     """
     if sell_price is not None:
-        try:
-            price = float(sell_price)
-            if math.isfinite(price) and price > 0:
-                return round(price, 3), "provided"
-        except (TypeError, ValueError, OverflowError):
-            pass
+        return round(sell_price, 3), "provided"
     # 现价（取不到 / 非有限数则继续降级）
     try:
         from data import get_quotes
@@ -85,12 +71,28 @@ def _record_trade_log(
     reason: str = "manual",
     sell_price: float = None,
     sell_price_source: str = None,
+    auto_save: bool = True,
+    trade_id: str = "",
 ) -> None:
     """记录交易日志（异常隔离，不影响持仓操作）。"""
+    if not auto_save:
+        manager._pending.append(
+            partial(
+                _record_trade_log,
+                manager,
+                code,
+                name,
+                cost,
+                quantity,
+                reason,
+                sell_price,
+                sell_price_source,
+                trade_id=trade_id,
+            )
+        )
+        return
     try:
-        from portfolio.trade_log import TradeLog
-
-        tl = TradeLog()
+        tl = manager.trade_log()
         tl.record(
             code=code,
             name=name,
@@ -99,26 +101,25 @@ def _record_trade_log(
             sell_price=sell_price or 0,
             reason=reason,
             sell_price_source=sell_price_source or "unknown",
+            trade_id=trade_id,
         )
         # 熔断状态同步（v1.25）：清仓落账是保护机制的天然写入点——
         # 连亏/回撤熔断只在真实成交发生时才可能触发。显式写在落账层
         # 而非检查函数里（检查必须保持纯读、可重入）。
         try:
-            from portfolio.guardrails import sync_breakers
+            from portfolio.guardrails import account_initial_capital, sync_breakers
 
-            # 回撤必须按权益口径（初始资金 + 累计清仓利润）计算。
-            # 不传 initial_capital 时退化为"累计利润"口径：峰值利润很小时
-            # 回撤百分比会被放大到荒谬量级（实测累计利润峰值 +1,100、谷值
-            # -9,559 → 回撤 969%，而真实权益回撤仅 1.5%），产生假熔断并
-            # 硬阻止后续加仓。initial_capital 取 portfolio.json 的 total_assets。
-            sync_breakers(tl.query(), initial_capital=_initial_capital(manager))
+            capital, _ = account_initial_capital(manager._data)
+            sync_breakers(
+                tl.query(limit=None), initial_capital=capital, state_path=manager.guardrails_path, trade_id=trade_id
+            )
         except Exception as e:
             logger.debug("熔断状态同步失败: %s", e)
     except Exception as e:
-        logger.debug("交易日志记录失败: %s", e)  # 交易日志失败不阻塞持仓操作
+        logger.warning("交易日志记录失败: %s", e)  # 交易日志失败不阻塞持仓操作
 
 
-def _enforce_trading_allowed(code: str) -> None:
+def _enforce_trading_allowed(manager: "PortfolioManager", code: str) -> None:
     """保护机制硬阻止（v1.31 接线）：熔断/冷却期内拒绝加仓。
 
     任何失败（guardrails 不可用、状态文件异常）都放行——保护机制
@@ -127,22 +128,13 @@ def _enforce_trading_allowed(code: str) -> None:
     try:
         from portfolio.guardrails import is_trading_allowed
 
-        allowed, reason = is_trading_allowed(code, cooldown_codes=[code])
+        allowed, reason = is_trading_allowed(code, cooldown_codes=[code], state_path=manager.guardrails_path)
         if not allowed:
             raise ValueError(f"保护机制硬阻止：{reason}；确认知情后可加 force=True 越过")
     except ValueError:
         raise
     except Exception as e:
-        logger.debug("保护机制检查跳过: %s", e)
-
-
-def _position_cost(manager: "PortfolioManager", code: str) -> Optional[float]:
-    """返回持仓当前成本价（变更对比用），无持仓返回 None。"""
-    code = normalize_code(code)
-    for p in manager._data.get("positions", []):
-        if p["code"].lower() == code:
-            return p.get("cost")
-    return None
+        logger.warning("保护机制检查跳过: %s", e)
 
 
 def add_position(
@@ -166,16 +158,12 @@ def add_position(
     知情的手工操作；Web 录入路径不透传 force，始终受保护。
     """
     code = normalize_code(code)
-    if cost < 0:
-        raise ValueError("cost must be >= 0（0 = 未知成本价）")
-    if quantity <= 0:
-        raise ValueError("quantity must be positive")
+    validate_price(cost, "cost")
+    validate_quantity(quantity)
     if not force:
         # v1.31 接线：is_trading_allowed 此前面世即孤儿（仅测试调用），
         # 熔断/冷却状态落了盘却拦不住任何一次真实加仓（审查 P1）
-        _enforce_trading_allowed(code)
-    cost_before = _position_cost(manager, code)
-    manager._push_oplog("add_position", code=code, cost_before=cost_before, cost_source=cost_source)
+        _enforce_trading_allowed(manager, code)
     result_holder: dict[str, Any] = {}
 
     def _apply(data: dict) -> dict:
@@ -219,18 +207,8 @@ def add_position(
             result_holder["r"] = new_pos
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
-    r = result_holder["r"]
-    if r is not None:
-        manager._oplog_backfill(
-            "add_position",
-            cost_after=r.get("cost"),
-            cost_source=r.get("cost_source"),
-        )
-    return r
+    manager.atomic_update(_apply, auto_save=auto_save, op="add_position", code=code)
+    return result_holder["r"]
 
 
 def reduce_position(
@@ -241,10 +219,10 @@ def reduce_position(
     sell_price: float = None,
 ) -> Optional[dict]:
     """减仓。返回减仓后的持仓信息，如果全部卖出则移除并记录交易日志。"""
-    if quantity <= 0:
-        raise ValueError("quantity must be positive")
+    validate_quantity(quantity)
+    if sell_price is not None:
+        validate_price(sell_price, "sell_price", allow_zero=False)
     code = normalize_code(code)
-    manager._push_oplog("reduce_position", code=code)
     result_holder: dict[str, Any] = {"r": None, "cleared": False, "pos": None}
 
     def _apply(data: dict) -> dict:
@@ -267,10 +245,8 @@ def reduce_position(
                 return data
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    trade_id = uuid4().hex
+    manager.atomic_update(_apply, auto_save=auto_save, op="reduce_position", code=code, trade_id=trade_id)
 
     # 交易日志在锁外记录（独立文件，失败不阻塞持仓操作）
     pos = result_holder.get("pos")
@@ -289,6 +265,8 @@ def reduce_position(
                 reason="reduce_to_zero",
                 sell_price=resolved_price,
                 sell_price_source=price_source,
+                auto_save=auto_save,
+                trade_id=trade_id,
             )
         elif sell_price:
             _record_trade_log(
@@ -300,6 +278,8 @@ def reduce_position(
                 reason="partial_reduce",
                 sell_price=sell_price,
                 sell_price_source="provided",
+                auto_save=auto_save,
+                trade_id=trade_id,
             )
     return result_holder["r"]
 
@@ -316,7 +296,8 @@ def remove_position(
     现价 → 成本估算，记录 sell_price_source 标注口径，熔断才能据此触发。
     """
     code = normalize_code(code)
-    manager._push_oplog("remove_position", code=code)
+    if sell_price is not None:
+        validate_price(sell_price, "sell_price", allow_zero=False)
     holder: dict[str, Any] = {"found": False, "pos": None}
 
     def _apply(data: dict) -> dict:
@@ -329,10 +310,8 @@ def remove_position(
                 return data
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    trade_id = uuid4().hex
+    manager.atomic_update(_apply, auto_save=auto_save, op="remove_position", code=code, trade_id=trade_id)
 
     if holder["found"] and holder["pos"] is not None:
         p = holder["pos"]
@@ -346,6 +325,8 @@ def remove_position(
             reason="manual",
             sell_price=resolved_price,
             sell_price_source=price_source,
+            auto_save=auto_save,
+            trade_id=trade_id,
         )
     return holder["found"]
 
@@ -357,14 +338,12 @@ def update_position(manager: "PortfolioManager", code: str, auto_save: bool = Tr
     时若未提供 cost_source，默认标记为 user_input。
     """
     code = normalize_code(code)
-    if kwargs.get("cost", 0) < 0:
-        raise ValueError("cost 不能为负")
-    if "quantity" in kwargs and kwargs["quantity"] is not None and kwargs["quantity"] <= 0:
-        raise ValueError("quantity must be positive")
-    cost_before = _position_cost(manager, code)
+    if "cost" in kwargs:
+        validate_price(kwargs["cost"], "cost")
+    if "quantity" in kwargs:
+        validate_quantity(kwargs["quantity"])
     if "cost" in kwargs and "cost_source" not in kwargs:
         kwargs["cost_source"] = "user_input"
-    manager._push_oplog("update_position", code=code, cost_before=cost_before)
     holder = {"r": None}
 
     def _apply(data: dict) -> dict:
@@ -384,24 +363,13 @@ def update_position(manager: "PortfolioManager", code: str, auto_save: bool = Tr
                 break
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
-    r = holder["r"]
-    if r is not None:
-        manager._oplog_backfill(
-            "update_position",
-            cost_after=r.get("cost"),
-            cost_source=r.get("cost_source"),
-        )
-    return r
+    manager.atomic_update(_apply, auto_save=auto_save, op="update_position", code=code)
+    return holder["r"]
 
 
 def tag_position(manager: "PortfolioManager", code: str, *tags: str, auto_save: bool = True) -> Optional[dict]:
     """给持仓添加标签。"""
     code = normalize_code(code)
-    manager._push_oplog("tag_position", code=code, tags=list(tags))
     holder = {"r": None}
 
     def _apply(data: dict) -> dict:
@@ -414,17 +382,13 @@ def tag_position(manager: "PortfolioManager", code: str, *tags: str, auto_save: 
                 break
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    manager.atomic_update(_apply, auto_save=auto_save, op="tag_position", code=code, tags=list(tags))
     return holder["r"]
 
 
 def untag_position(manager: "PortfolioManager", code: str, *tags: str, auto_save: bool = True) -> Optional[dict]:
     """移除持仓标签。"""
     code = normalize_code(code)
-    manager._push_oplog("untag_position", code=code, tags=list(tags))
     holder = {"r": None}
 
     def _apply(data: dict) -> dict:
@@ -437,10 +401,7 @@ def untag_position(manager: "PortfolioManager", code: str, *tags: str, auto_save
                 break
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    manager.atomic_update(_apply, auto_save=auto_save, op="untag_position", code=code, tags=list(tags))
     return holder["r"]
 
 
@@ -455,8 +416,8 @@ def add_watch(
 ) -> dict:
     """添加自选股。_update_fields: 显式更新的字段名（update_watch 复用入口用）。"""
     code = normalize_code(code)
-    # update_watch 复用本入口时记录正确的操作名（原恒记 add_watch，undo 语义错位）
-    manager._push_oplog("update_watch" if _update_fields else "add_watch", code=code)
+    validate_price(target_buy, "target_buy")
+    validate_price(target_sell, "target_sell")
     holder = {}
 
     def _apply(data: dict) -> dict:
@@ -494,17 +455,14 @@ def add_watch(
             holder["r"] = new_watch
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    op = "update_watch" if _update_fields else "add_watch"
+    manager.atomic_update(_apply, auto_save=auto_save, op=op, code=code)
     return holder["r"]
 
 
 def remove_watch(manager: "PortfolioManager", code: str, auto_save: bool = True) -> bool:
     """移除自选股。"""
     code = normalize_code(code)
-    manager._push_oplog("remove_watch", code=code)
     holder = {"found": False}
 
     def _apply(data: dict) -> dict:
@@ -516,10 +474,7 @@ def remove_watch(manager: "PortfolioManager", code: str, auto_save: bool = True)
                 return data
         return data
 
-    if auto_save:
-        manager.atomic_update(_apply)
-    else:
-        _apply(manager._data)
+    manager.atomic_update(_apply, auto_save=auto_save, op="remove_watch", code=code)
     return holder["found"]
 
 

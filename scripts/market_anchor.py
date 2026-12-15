@@ -56,6 +56,7 @@ logger = _logging.getLogger(__name__)
 
 # 最近一次宽度不可用的原因（CLI 单线程，模块级足够；供 payload 透出）
 _LAST_BREADTH_REASON: str | None = None
+_LIMIT_COUNTS = {"limit_up_count": "涨停", "limit_down_count": "跌停"}
 
 # ═══════════════════════════════════════════════════════════════
 # 数据采集：大盘 + 宽度 + 板块
@@ -139,14 +140,20 @@ def _fetch_breadth() -> dict | None:
             logger.warning("市场宽度不可用：%s", _LAST_BREADTH_REASON)
             return None
         _LAST_BREADTH_REASON = None
-        # 转换为 detect_market_state 期望的格式
+        # 旧数据源失败时用带降级标记的双零占位，单侧真实的 0 仍保留。
+        limits = {key: breadth.get(key) for key in _LIMIT_COUNTS}
+        if breadth.get("_degraded") and all(value == 0 for value in limits.values()):
+            limits = dict.fromkeys(_LIMIT_COUNTS)
+        missing = [_LIMIT_COUNTS[key] for key, value in limits.items() if value is None]
+        reason = breadth.get("_degraded_reason")
+        if missing and not reason:
+            reason = f"{'、'.join(missing)}家数不可用"
         total = up + down
         advance_ratio = up / total if total > 0 else 0.5
         return {
             "up_count": up,
             "down_count": down,
-            "limit_up_count": breadth.get("limit_up_count", 0),
-            "limit_down_count": breadth.get("limit_down_count", 0),
+            **limits,
             "continuous_limit_height": breadth.get("continuous_limit_height", 0),
             "broken_limit_rate": breadth.get("broken_limit_rate", 0),
             "up_ratio": breadth.get("up_ratio", 0),
@@ -155,8 +162,8 @@ def _fetch_breadth() -> dict | None:
             # <0.5 普跌、<0.2 极端下跌），修复原硬编码 1.0 导致牛市/熊市/冰点不可达
             "new_high_low_ratio": (round(up / down, 3) if down > 0 else (2.0 if up > 0 else 1.0)),
             "margin_ratio": 0,  # 两融数据未接入，亢奋判定（需 >10）保持不可达（数据降级）
-            "_degraded": breadth.get("_degraded", False),
-            "_degraded_reason": breadth.get("_degraded_reason"),
+            "_degraded": bool(missing or breadth.get("_degraded")),
+            "_degraded_reason": reason,
         }
     except Exception as e:
         _LAST_BREADTH_REASON = f"市场宽度拉取失败: {e}"
@@ -611,6 +618,10 @@ def analyze(
     breadth = _fetch_breadth()
     if not breadth:
         degraded.append("breadth")
+    else:
+        missing_limits = [f"breadth.{key}" for key in _LIMIT_COUNTS if breadth.get(key) is None]
+        if missing_limits or breadth.get("_degraded"):
+            degraded.extend(missing_limits or ["breadth.limits"])
 
     # 3. 调用 detect_market_state 判定 regime（复用现有逻辑，不重写）
     # 缺数据时 detect_market_state 内部默认返回"防御型"（v2.4.3 fail-safe）
@@ -718,8 +729,7 @@ def analyze(
         "index_code": index_code,
         "index_change_pct": (round(index_quote["change_pct"], 2) if index_quote else None),
         "breadth": breadth,
-        # 宽度缺失原因（None 或 0/0 均视为整体失败），供报告层区分"无宽度"与"弱宽度"
-        "breadth_degraded_reason": (None if breadth else _LAST_BREADTH_REASON),
+        "breadth_degraded_reason": breadth.get("_degraded_reason") if breadth else _LAST_BREADTH_REASON,
         "sector_strength": (
             {
                 "etfs": sector_payload["etfs"] if sector_payload else [],
@@ -747,7 +757,7 @@ def analyze(
         "data_quality": {
             "index_ok": index_quote is not None,
             "index_kline_ok": index_kline is not None,
-            "breadth_ok": breadth is not None,
+            "breadth_ok": breadth is not None and not breadth.get("_degraded"),
             "sector_ok": sector_payload is not None,
             "multi_timeframe_ok": multi_tf is not None and not multi_tf.get("data_quality", {}).get("degraded_fields"),
             "macro_ok": macro_payload is not None and not macro_payload.get("data_quality", {}).get("degraded_fields"),
@@ -852,12 +862,14 @@ def to_markdown(payload: dict) -> str:
     b = payload.get("breadth") or {}
     if b:
         lines.append(f"🌐 **市场宽度**: 上涨 {b.get('up_count', 0)} 家 / 下跌 {b.get('down_count', 0)} 家")
+        counts = [
+            f"{label} {b[key]} 家" if b.get(key) is not None else f"{label} 不可用"
+            for key, label in _LIMIT_COUNTS.items()
+        ]
+        lines.append("        " + " / ".join(counts))
         if b.get("_degraded"):
-            lines.append(
-                "        ⚠️ 涨跌停数据降级" f"（{b.get('_degraded_reason', '原因未知')}）" "，情绪状态按涨跌比定性"
-            )
-        else:
-            lines.append(f"        涨停 {b.get('limit_up_count', 0)} 家 / 跌停 {b.get('limit_down_count', 0)} 家")
+            reason = b.get("_degraded_reason") or "原因未知"
+            lines.append(f"        涨跌停数据降级（{reason}），情绪状态按涨跌比定性")
     else:
         lines.append(
             "🌐 **市场宽度**: ⚠️ 数据缺失"

@@ -216,6 +216,8 @@ def position_var_summary(
             "z_score": _z_score(conf),
             "vol_source": "default",
             "vol_missing": [],
+            "missing_vol": [],
+            "note": "",
         }
 
     # quotes 此前完全未使用：未提供 weight 的调用方（如直接传原始持仓）
@@ -287,4 +289,7 @@ def position_var_summary(
         "z_score": z_score,
         "vol_source": vol_source,
         "vol_missing": vol_missing,
+        "missing_vol": vol_missing,
+        "note": "单股 VaR 按权重相加，未计持仓相关性，属偏保守上限近似"
+        + (f"；缺历史波动按 20% 估算：{', '.join(vol_missing)}" if vol_missing else ""),
     }

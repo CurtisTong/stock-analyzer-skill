@@ -246,13 +246,14 @@ def _do_add_watch(pm, body: dict, code: str) -> dict:
     target_sell: float | None = 0
     if target_buy_raw is not None:
         # review P1-26：_parse_float 拒绝 NaN/Infinity/布尔，非法值一律 400
-        target_buy = _parse_float(target_buy_raw)
-        if target_buy is None:
+        parsed_buy = _parse_float(target_buy_raw)
+        if parsed_buy is None:
             return _err(
                 "invalid_target_buy",
                 400,
                 "'target_buy' must be a finite number (omit or null to skip)",
             )
+        target_buy = parsed_buy
         if target_buy == 0:
             return _err(
                 "invalid_target_buy",
@@ -262,13 +263,14 @@ def _do_add_watch(pm, body: dict, code: str) -> dict:
         if target_buy < 0:
             return _err("invalid_target_buy", 400, "'target_buy' must be > 0")
     if target_sell_raw is not None:
-        target_sell = _parse_float(target_sell_raw)
-        if target_sell is None:
+        parsed_sell = _parse_float(target_sell_raw)
+        if parsed_sell is None:
             return _err(
                 "invalid_target_sell",
                 400,
                 "'target_sell' must be a finite number (omit or null to skip)",
             )
+        target_sell = parsed_sell
         if target_sell == 0:
             return _err(
                 "invalid_target_sell",

@@ -163,9 +163,16 @@ class TestScreenEnvelope:
         """请求标的全部未返回（取数全失败）→ rows 空 + failed，与 CLI no_data 一致。"""
         from business.screening_service import ScreeningService
 
-        _install_screen_stubs(monkeypatch, [])
-        payload = ScreeningService().screen(["sh600519", "sz000001"], envelope=True)
+        service = ScreeningService()
+        codes = ["sh600519", "sz000001"]
+        monkeypatch.setattr("business.screening_service.get_quotes", lambda codes: [])
+        monkeypatch.setattr(service, "_prefetch_finance", lambda codes: pytest.fail("无行情时不应预取财务"))
+        monkeypatch.setattr(service, "_prefetch_kline", lambda codes: pytest.fail("无行情时不应预取 K 线"))
 
+        assert service.screen(codes) == []
+        service.last_data_warnings = ["旧告警"]
+        payload = service.screen(codes, envelope=True)
+        assert payload["data_warnings"] == []
         assert payload["rows"] == []
         dq = payload["data_quality"]
         assert dq["status"] == "failed"

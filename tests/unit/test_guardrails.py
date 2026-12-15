@@ -83,7 +83,7 @@ class TestCheckProtections:
             _trade("A", 100, 5.0, "2026-10-01"),
             _trade("B", 50, 2.0, "2026-10-05"),
         ]
-        r = check_protections(trades)
+        r = check_protections(trades, initial_capital=10000)
         assert r["all_clear"] is True
         assert "全部正常" in r["summary"]
 
@@ -156,10 +156,8 @@ class TestDrawdownOnEquityBasis:
         r = check_protections(trades, initial_capital=1000.0)
         dd = r["drawdown"]
         assert dd is not None
-        # P0-3（2026-11-27）：曲线含 t0 初始权益点 → 1000 → 900 → 700 → 400，
-        # 峰值 1000（不是 900），谷值 400 → 回撤 60%。
-        # 旧断言按"缺起点"的峰值 900 算出 55.56%，把错误口径固化进了测试。
-        assert dd["drawdown_pct"] == pytest.approx(60.0, abs=0.01)
+        # 首笔亏损也属于回撤，权益峰值为期初的 1000。
+        assert dd["drawdown_pct"] == pytest.approx(60.0)
         assert dd["triggered"] is True
 
     def test_opening_losses_count_from_initial_capital(self):

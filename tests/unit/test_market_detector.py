@@ -8,6 +8,8 @@
 有宽度数据时的完整判定路径保持不变（回归锚点锁定）。
 """
 
+import pytest
+
 from experts.market_detector import classify_market_state, detect_market_state
 
 PRICE_ABOVE = {"price": 10.5, "change_pct": 0.3}
@@ -79,6 +81,14 @@ class TestFullBreadthUnchanged:
             breadth_data=_breadth(advance=0.7, high_low=2.0),
         )
         assert r["state"] == "震荡"
+
+
+@pytest.mark.parametrize("limit_down", [None, 0, 50, 51])
+def test_ice_requires_observed_limit_down_above_threshold(limit_down):
+    breadth = _breadth(advance=0.1, high_low=0.1, limit_down=limit_down)
+    ice = limit_down == 51
+    assert classify_market_state(breadth_data=breadth) == ("冰点" if ice else "防御型")
+    assert classify_market_state(PRICE_BELOW, _kline("light"), breadth) == ("冰点" if ice else "熊市")
 
 
 class TestDegradedNoBreadth:

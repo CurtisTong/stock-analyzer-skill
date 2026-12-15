@@ -9,7 +9,10 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
+from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,10 +40,29 @@ def test_release_gate_requires_test_and_publish():
     assert "needs.publish.result == 'success'" in condition
 
 
-def test_setup_test_installs_jsonschema():
-    """契约 schema 校验依赖 jsonschema，setup-test 必须安装。"""
+def test_pyproject_dependency_groups():
+    """基础环境只需 PyYAML，各组都应为可解析的 PEP 508 字符串数组。"""
+    project = tomllib.loads(_read("pyproject.toml"))["project"]
+    assert project["dependencies"] == ["PyYAML>=6.0"]
+    extras = project["optional-dependencies"]
+    assert {"http", "quote", "china", "analysis", "test"} <= extras.keys()
+    for requirements in extras.values():
+        assert isinstance(requirements, list) and requirements
+        for requirement in requirements:
+            Requirement(requirement)
+
+    declared = {Requirement(req) for group in [project["dependencies"], *extras.values()] for req in group}
+    requirements = (line.split("#", 1)[0].strip() for line in _read("requirements.lock").splitlines())
+    assert {Requirement(req) for req in requirements if req} == declared
+    test_deps = {Requirement(req).name for req in extras["test"]}
+    assert {"pytest", "jsonschema", "requests", "pandas", "numpy"} <= test_deps
+
+
+def test_setup_test_reads_project_dependencies():
+    """CI 从项目声明安装基础和测试依赖，避免手写清单漏装契约测试所需的 jsonschema。"""
     action = _read(".github/actions/setup-test/action.yml")
-    assert "jsonschema" in action
+    assert 'project["dependencies"]' in action
+    assert 'project["optional-dependencies"]["test"]' in action
 
 
 def test_coverage_config_does_not_omit_active_technical_modules():

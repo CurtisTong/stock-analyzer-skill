@@ -243,7 +243,7 @@ stock debate → research financial → research report
 
 ## 持仓管理 (/portfolio)
 
-命令格式：`/portfolio [health|rebalance|compare]`
+命令格式：`/portfolio [health|daily|attribution|stress|profile|rebalance]`
 
 ### 自定义持仓
 
@@ -261,6 +261,17 @@ cp scripts/data/portfolio_example.json scripts/data/portfolio.json
 ```
 
 返回：持仓实时涨跌、仓位/板块集中度、风险预警。
+
+### daily 模式（组合日报）
+
+收盘后用 `/portfolio daily` 同时查看风险提示、当前持仓的区间贡献和假设情景损失。命令行可指定窗口和账户。
+
+```bash
+python3 scripts/portfolio_review.py daily --days 20 --risk-days 120
+python3 scripts/portfolio_review.py daily --virtual -j
+```
+
+默认按最近 20 根前复权日线的首末收盘价计算区间涨跌，按当前市值权重汇总。期间买卖、现金流和费用需要另查账户流水。压力测试默认回看 120 个收益日。两项分析与体检共享报价和日线，结果只读。首行显示数据完整性，`checks` 列出需要补齐的数据。示例账户不能用于判断实盘风险。
 
 ### rebalance 模式（调仓再平衡）
 

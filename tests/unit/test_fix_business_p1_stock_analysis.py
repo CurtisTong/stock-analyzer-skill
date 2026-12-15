@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -358,15 +359,22 @@ def _run_analyze(records, meta):
     """用假数据源跑 stock_analysis.analyze（无网络）。"""
     import business.stock_analysis as sa
 
+    from business import finance_freshness
+
     fake_ex = _FakeExecutor(quote=_fake_quote(), kline=_fake_kline(), finance=(records, meta), index=_fake_quote())
     with (
+        patch.object(
+            finance_freshness,
+            "check_finance_freshness",
+            partial(finance_freshness.check_finance_freshness, today=date(2026, 11, 28)),
+        ),
         patch.object(sa, "get_shared_executor", return_value=fake_ex),
         patch.object(sa, "profile_stock", return_value={"type": "普通股", "industry": "化工"}),
         patch.object(sa, "_analyze_technical", return_value={"ma": "多头"}),
         patch.object(sa, "_analyze_chan", return_value={"valid": False}),
         patch.object(sa, "_calculate_composite_score", return_value={"score": 50.0, "grade": "中性"}),
     ):
-        return sa.analyze("SH600000")
+        return sa.analyze("SH600000", finance_periods=meta.requested_periods)
 
 
 class TestFinanceMetaFlowsToEnvelope:
@@ -383,7 +391,7 @@ class TestFinanceMetaFlowsToEnvelope:
 
         meta = FinanceMeta(
             source="akshare_finance",
-            requested_periods=4,
+            requested_periods=1,
             actual_periods=1,
             is_degraded=True,
             degraded_fields=["gross_margin", "debt_ratio"],
@@ -404,7 +412,7 @@ class TestFinanceMetaFlowsToEnvelope:
     def test_stale_report_blocks_conclusions(self):
         from data.types import FinanceMeta
 
-        meta = FinanceMeta(source="eastmoney", requested_periods=4, actual_periods=1)
+        meta = FinanceMeta(source="eastmoney", requested_periods=1, actual_periods=1)
         result = _run_analyze(self._records("2024-09-30"), meta)
 
         assert result["finance_meta"]["is_stale"] is True
@@ -419,8 +427,8 @@ class TestFinanceMetaFlowsToEnvelope:
     def test_clean_finance_keeps_conclusions(self):
         from data.types import FinanceMeta
 
-        meta = FinanceMeta(source="eastmoney", requested_periods=4, actual_periods=1)
-        result = _run_analyze(self._records(""), meta)
+        meta = FinanceMeta(source="eastmoney", requested_periods=1, actual_periods=1)
+        result = _run_analyze(self._records("2026-09-30"), meta)
 
         assert result["finance_meta"]["is_degraded"] is False
         assert result["finance_meta"]["is_stale"] is False

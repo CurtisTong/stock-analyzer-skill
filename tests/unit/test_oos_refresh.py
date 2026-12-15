@@ -6,7 +6,7 @@
 2. 串行两池：调用顺序、命令含 `--update-validation`、任一池失败即停；
 3. stdout 纯 JSON 契约：解析失败 → 失败（不继续第二池）；
 4. 写后校验：缺 validated_at / 空指纹 / 过期时间 / 缺池 / 非法状态 /
-   oos_verified 与池明细不一致；
+   跨池标志与池明细不一致或误报时间样本外验证；
 5. 末根抽样：不匹配默认不阻断、--strict 阻断、N=0 关闭；
 6. dry-run 不执行子进程、不落盘报告；
 7. 报告落盘（tmp_path）与 -j stdout 纯 JSON；
@@ -40,11 +40,11 @@ import pytest
 from common.exceptions import DataNotReadyError
 from dev import clock
 from dev import oos_refresh as refresh
+from strategies.oos_validation import universe_fingerprint
 
 BEIJING = timezone(timedelta(hours=8))
 STRATEGIES = ("balanced", "ma_volume_momentum")
 POOLS = ("default", "large")
-FINGERPRINTS = {"default": "83e73ccb", "large": "600558a3"}
 
 # 2026-12-01 周二（交易日）；2026-12-05 周六（非交易日）
 TRADING_DAY = datetime(2026, 12, 1, 16, 0, tzinfo=BEIJING)
@@ -73,6 +73,7 @@ def _oos_payload(
     strategies: tuple[str, ...] = STRATEGIES,
     pools: tuple[str, ...] = POOLS,
     status: str = "in_sample",
+    cross_pool_verified: bool = False,
     win_rate: float = 35.7,
     total_return: float = -9.35,
     n_stocks: int = 100,
@@ -82,8 +83,9 @@ def _oos_payload(
 ) -> dict:
     """构造一份最小可校验的 strategy_oos_validation.json 结构。"""
     stamp = _now_iso() if validated_at is None else validated_at
-    fps = FINGERPRINTS if fingerprints is None else fingerprints
     included = pools if include_pools is None else include_pools
+    codes = {pool: [f"sh{600000 + i * 1000 + j}" for j in range(n_stocks)] for i, pool in enumerate(included)}
+    fps = fingerprints if fingerprints is not None else {p: universe_fingerprint(codes[p]) for p in included}
     data: dict[str, dict] = {}
     for strategy in strategies:
         pool_details = {
@@ -92,12 +94,15 @@ def _oos_payload(
                 "n_stocks": n_stocks,
                 "total_return_pct": total_return,
                 "universe_fingerprint": fps.get(pool, ""),
+                "effective_universe_codes": codes[pool],
                 "validated_at": stamp,
             }
             for pool in included
         }
         data[strategy] = {
             "validation_status": status,
+            "cross_pool_verified": cross_pool_verified,
+            "time_oos_verified": False,
             "validation_note": "单测构造",
             "validated_at": stamp,
             "win_rate_pct": win_rate,
@@ -319,7 +324,7 @@ class TestWriteValidation:
         return refresh.validate_oos_file(
             path,
             strategies=STRATEGIES,
-            pool_types=POOLS,
+            pool_types=kwargs.get("pool_types", POOLS),
             window_start=window_start,
             window_end=window_end,
             epsilon_sec=kwargs.get("epsilon_sec", 300.0),
@@ -364,16 +369,75 @@ class TestWriteValidation:
         assert not report.ok
         assert any("缺少该池记录" in item for item in report.violations)
 
-    def test_illegal_status_fails(self, tmp_path):
-        report = self._validate(tmp_path, _oos_payload(status="verified"))
+    @pytest.mark.parametrize("status", ["verified", "oos_verified", "cross_pool_verified"])
+    def test_illegal_status_fails(self, tmp_path, status):
+        report = self._validate(tmp_path, _oos_payload(status=status))
         assert not report.ok
         assert any("validation_status 非法" in item for item in report.violations)
 
-    def test_oos_verified_not_supported_by_pool_metrics_fails(self, tmp_path):
-        # 记录 oos_verified，但两池胜率/收益远未达标 → 必须报"池明细不支撑"
-        report = self._validate(tmp_path, _oos_payload(status="oos_verified", win_rate=28.6, total_return=-13.3))
+    def test_cross_pool_verified_not_supported_by_pool_metrics_fails(self, tmp_path):
+        payload = _oos_payload(cross_pool_verified=True, win_rate=28.6, total_return=-13.3)
+        report = self._validate(tmp_path, payload)
         assert not report.ok
         assert any("不支撑" in item for item in report.violations)
+
+    def test_cross_pool_verified_keeps_in_sample(self, tmp_path):
+        payload = _oos_payload(cross_pool_verified=True, win_rate=60.0, total_return=5.0)
+        report = self._validate(tmp_path, payload)
+        assert report.ok, report.violations
+        assert len(report.rows) == 4
+        for row in report.rows:
+            assert row.status == "in_sample"
+            assert row.cross_pool_verified is True
+            assert row.time_oos_verified is False
+
+    def test_single_pool_refresh_rechecks_retained_pool_ttl(self, tmp_path):
+        payload = _oos_payload(cross_pool_verified=True, win_rate=60.0, total_return=5.0)
+        large = payload["balanced"]["pools"]["large"]
+        large["validated_at"] = (datetime.now() - timedelta(days=2)).isoformat()
+        assert self._validate(tmp_path, payload, pool_types=("default",)).ok
+        large["validated_at"] = (datetime.now() - timedelta(days=100)).isoformat()
+        report = self._validate(tmp_path, payload, pool_types=("default",))
+        assert not report.ok
+        assert any("large" in item and "过期" in item for item in report.violations)
+
+    def test_missing_cross_pool_upgrade_fails(self, tmp_path):
+        report = self._validate(tmp_path, _oos_payload(win_rate=60.0, total_return=5.0))
+        assert not report.ok
+        assert any("写侧状态不一致" in item for item in report.violations)
+
+    @pytest.mark.parametrize(
+        "field,value", [("time_oos_verified", True), ("time_oos_verified", 0), ("cross_pool_verified", 0)]
+    )
+    def test_invalid_verification_flags_fail(self, tmp_path, field, value):
+        payload = _oos_payload()
+        payload["balanced"][field] = value
+        report = self._validate(tmp_path, payload)
+        assert not report.ok
+        assert any(field in item for item in report.violations)
+
+    @pytest.mark.parametrize("field", ["effective_universe_codes", "universe_fingerprint", "n_stocks"])
+    def test_in_sample_still_requires_valid_pool_evidence(self, tmp_path, field):
+        payload = _oos_payload()
+        detail = payload["balanced"]["pools"]["default"]
+        if field == "effective_universe_codes":
+            detail.pop(field)
+        elif field == "universe_fingerprint":
+            detail[field] = "ffffffff"
+        else:
+            detail[field] = 100.5
+        report = self._validate(tmp_path, payload)
+        assert not report.ok
+        assert any("实际入池名单" in item for item in report.violations)
+
+    def test_overlapping_members_cannot_support_cross_pool_claim(self, tmp_path):
+        payload = _oos_payload(cross_pool_verified=True, win_rate=60.0, total_return=5.0)
+        pools = payload["balanced"]["pools"]
+        members = pools["default"]["effective_universe_codes"][:-1] + ["sh600519"]
+        pools["large"].update(effective_universe_codes=members, universe_fingerprint=universe_fingerprint(members))
+        report = self._validate(tmp_path, payload)
+        assert not report.ok
+        assert any("重合" in item for item in report.violations)
 
     def test_missing_file_fails(self, tmp_path):
         report = refresh.validate_oos_file(

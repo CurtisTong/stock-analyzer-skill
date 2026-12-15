@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-03T06:43:01Z",
+    "generated_at": "2026-12-15T01:09:30Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 51,
+    "count": 52,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -382,6 +382,11 @@
         "-j",
         "--json",
         "--limit",
+        "--due-only",
+        "--reason",
+        "--invalidation",
+        "--review-date",
+        "--pred-id",
         "--sources",
         "--no-cache",
         "--debug"
@@ -467,6 +472,42 @@
           "required": false,
           "type": "int",
           "help": "每位专家最多显示的教训条数（默认全部）"
+        },
+        {
+          "flags": [
+            "--due-only"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "只看已到复核日的记录、关联预测及到期未结算预测"
+        },
+        {
+          "flags": [
+            "--reason"
+          ],
+          "required": true,
+          "help": "判断依据"
+        },
+        {
+          "flags": [
+            "--invalidation"
+          ],
+          "required": true,
+          "help": "可核验的判断失效条件"
+        },
+        {
+          "flags": [
+            "--review-date"
+          ],
+          "required": true,
+          "help": "计划复核日期 YYYY-MM-DD"
+        },
+        {
+          "flags": [
+            "--pred-id"
+          ],
+          "required": false,
+          "help": "关联同一标的的本地正式预测 ID"
         },
         {
           "flags": [
@@ -1085,7 +1126,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 输出加 {data_quality} 信封（默认裸对象，向后兼容）"
+          "help": "将事件对象放入 events 字段，与 data_quality 并列"
         },
         {
           "flags": [
@@ -2034,7 +2075,7 @@
     {
       "name": "multi_stock_backtest",
       "path": "scripts/multi_stock_backtest.py",
-      "description": "外样本多股票回测 + 基准对比（PR-G：解决 71.4% CLAIM 单股过拟合问题）",
+      "description": "多股票回测与基准对比。跨股票池复核不包含时间样本外验证",
       "cli": true,
       "flags": [
         "--codes",
@@ -2058,7 +2099,7 @@
             "--codes"
           ],
           "required": false,
-          "help": "逗号分隔股票代码列表（默认 50 只跨板块）"
+          "help": "逗号分隔股票代码列表（默认使用行业池）"
         },
         {
           "flags": [
@@ -2106,7 +2147,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "跑完后自动把结果写进 data/strategy_oos_validation.json，覆盖 STRATEGY_VALIDATION 默认 in_sample 状态"
+          "help": "将有效结果写入跨池验证历史，未做时间样本外验证"
         },
         {
           "flags": [
@@ -2126,7 +2167,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "（v1.23.1 起为默认行为，本标志仅保留兼容）多池联合判定：读取 JSON 中已有的全部池结果，所有池都达标才升级 oos_verified"
+          "help": "（v1.23.1 起为默认行为，本标志仅保留兼容）多池联合判定：所有池指标达标且实际名单通过重合度核验才算跨池通过"
         },
         {
           "flags": [
@@ -2295,6 +2336,145 @@
           "required": false,
           "action": "store_true",
           "help": "JSON 格式输出"
+        },
+        {
+          "flags": [
+            "--sources"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "显示可用数据源"
+        },
+        {
+          "flags": [
+            "--no-cache"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "禁用缓存，强制实时获取"
+        },
+        {
+          "flags": [
+            "--debug"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "portfolio_review",
+      "path": "scripts/portfolio_review.py",
+      "description": "组合日报、持仓绩效归因与情景压力测试",
+      "cli": true,
+      "flags": [
+        "--risk-days",
+        "--days",
+        "--market-shock",
+        "--sector",
+        "--sector-shock",
+        "--label",
+        "--top",
+        "--min-samples",
+        "-j",
+        "--json",
+        "--benchmark",
+        "--virtual",
+        "--sources",
+        "--no-cache",
+        "--debug"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--risk-days"
+          ],
+          "required": false,
+          "default": 120,
+          "type": "int",
+          "help": "压力测试回看收益日数（默认 120）"
+        },
+        {
+          "flags": [
+            "--days"
+          ],
+          "required": false,
+          "default": 120,
+          "type": "int",
+          "help": "计算 beta 与波动的收益日数（默认 120）"
+        },
+        {
+          "flags": [
+            "--market-shock"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "自定义指数冲击百分比，如 -10"
+        },
+        {
+          "flags": [
+            "--sector"
+          ],
+          "required": false,
+          "help": "自定义行业名称，缺省取权重最大行业"
+        },
+        {
+          "flags": [
+            "--sector-shock"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "自定义行业冲击百分比"
+        },
+        {
+          "flags": [
+            "--label"
+          ],
+          "required": false,
+          "help": "自定义情景名称"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 3,
+          "type": "int",
+          "help": "每情景展示主要贡献个数（默认 3）"
+        },
+        {
+          "flags": [
+            "--min-samples"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int",
+          "help": "展示命中率所需最少样本（默认 10）"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true"
+        },
+        {
+          "flags": [
+            "--benchmark"
+          ],
+          "required": false,
+          "default": "sh000300",
+          "help": "基准指数代码（默认沪深300）"
+        },
+        {
+          "flags": [
+            "--virtual"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用模拟盘账户（默认实盘）"
         },
         {
           "flags": [

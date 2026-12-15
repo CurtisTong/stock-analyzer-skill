@@ -219,7 +219,7 @@ class TestRenderHeader:
         )
         assert header.startswith("> ⚠️ 数据完整性：partial 1/2")
         assert "finance（缺失）" in header
-        assert "结论仅供参考" in header
+        assert "暂停方向与仓位判断" in header
 
     def test_header_never_empty(self):
         assert dq.render_header({}).startswith("> 数据完整性")

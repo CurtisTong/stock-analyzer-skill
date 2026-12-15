@@ -269,6 +269,8 @@ def test_dispatch_tag_input_normalizes_missing_v_prefix(tmp_path):
             GITHUB_OUTPUT=str(output),
         )
         proc = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env, text=True, capture_output=True)
+        if proc.returncode != 0:
+            assert "格式非法" in proc.stdout, proc.stderr
         return proc.returncode, output.read_text(encoding="utf-8")
 
     # dispatch 输入省略 v → 自动补全

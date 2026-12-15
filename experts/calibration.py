@@ -17,6 +17,7 @@
 
 import json
 import logging
+import math
 import os
 import statistics
 import tempfile
@@ -25,7 +26,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
-from experts.types import BEARISH_DIRECTIONS, BULLISH_DIRECTIONS, NEUTRAL_DIRECTION
+from experts.types import ALL_DIRECTIONS, BEARISH_DIRECTIONS, BULLISH_DIRECTIONS, NEUTRAL_DIRECTION
 
 try:
     import fcntl
@@ -296,14 +297,18 @@ def _load(strict: bool = False) -> dict:
         try:
             raw = _CALIBRATION_FILE.read_text(encoding="utf-8")
         except OSError:
+            if strict:
+                raise
             return _empty_data()
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as e:
             # （v1.26.0）文件损坏时不得静默返回空数据——后续任何一次 _save()
             # 都会用空结构覆盖原文件，历史永久丢失且无告警。现在：
-            # 1) 把损坏文件备份为 .corrupted-<时间戳>，保留现场可人工修复；
-            # 2) 写路径抛错中止（不会覆盖历史），只读路径降级告警。
+            # 只读查询仅告警，写路径才备份并中止。
+            if not strict:
+                logging.getLogger(__name__).error("校准文件损坏（%s），请人工修复后重试", e)
+                return _empty_data()
             backup = _CALIBRATION_FILE.with_suffix(f".corrupted-{datetime.now().strftime('%Y%m%d%H%M%S')}.json")
             try:
                 backup.write_text(raw, encoding="utf-8")
@@ -316,9 +321,7 @@ def _load(strict: bool = False) -> dict:
                 e,
                 backup_desc,
             )
-            if strict:
-                raise ValueError(f"校准文件损坏，已中止写操作以防覆盖历史: {_CALIBRATION_FILE}") from e
-            return _empty_data()
+            raise ValueError(f"校准文件损坏，已中止写操作以防覆盖历史: {_CALIBRATION_FILE}") from e
         return _ensure_active_experts(_migrate_synthetic_experts(_migrate_legacy_experts(data)))
     return _empty_data()
 
@@ -369,6 +372,7 @@ def _calibration_lock():
             ... 修改 data ...
             _save(data, assume_locked=True)
     """
+    _CALIBRATION_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = _CALIBRATION_FILE.with_suffix(".json.lock")
     lock_fd = None
     try:
@@ -428,9 +432,14 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
     # "取 >= start_date 的第一个交易日"会落到 13 天之后，窗口被静默缩短，
     # 长线专家的正确/错误判定双向失真（生产 long factor=-0.2886 由此而来）。
     # 现在按实际区间长度换算所需交易日数并留出冗余。
-    span_days = (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_date, "%Y-%m-%d")).days
-    # 自然日 → 交易日：周末约占 2/7，再留 15% 节假日冗余
-    required_bars = max(120, int(span_days / 7 * 5 * 1.15) + 30)
+    start = datetime.strptime(start_date, "%Y-%m-%d")
+    end = datetime.strptime(end_date, "%Y-%m-%d")
+    span_days = (end - start).days
+    if span_days <= 0:
+        raise ValueError("验证到期日必须晚于预测日")
+    # 日线接口从当前向前取，补结算旧窗口时也要覆盖预测日。
+    lookback = max(span_days, (datetime.now() - start).days)
+    required_bars = max(120, int(lookback / 7 * 5 * 1.15) + 30)
     bars = get_kline(stock_code, scale=240, datalen=required_bars)
     if not bars:
         raise ValueError(f"获取 {stock_code} K 线数据为空")
@@ -448,36 +457,21 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
     if not by_day:
         raise ValueError(f"{stock_code} K 线数据无有效 day/close 字段")
 
-    sorted_days = sorted(by_day.keys())
+    # 只取窗口内行情。按交易日历核实两端，防止用过期收盘价提前结算。
+    from data.config import is_trading_day
 
-    # 匹配起始日：取 >= start_date 的第一个交易日
-    start_day = None
-    start_close = None
-    for d in sorted_days:
-        if d >= start_date:
-            start_day = d
-            start_close = by_day[d]
-            break
-    # 匹配结束日：取 <= end_date 的最后一个交易日
-    end_close = None
-    for d in reversed(sorted_days):
-        if d <= end_date:
-            end_close = by_day[d]
-            break
-
-    if start_close is None or end_close is None or start_close <= 0:
+    while start < end and not is_trading_day(start.date()):
+        start += timedelta(days=1)
+    while end > start and not is_trading_day(end.date()):
+        end -= timedelta(days=1)
+    if start >= end:
+        raise ValueError(f"{stock_code} 验证窗口缺少两个交易日")
+    first, last = start.date().isoformat(), end.date().isoformat()
+    if first not in by_day or last not in by_day:
+        raise ValueError(f"{stock_code} K 线覆盖不足，需核实 {first} 与 {last} 的收盘价")
+    start_close, end_close = by_day[first], by_day[last]
+    if not all(math.isfinite(price) and price > 0 for price in (start_close, end_close)):
         raise ValueError(f"{stock_code} 在 [{start_date}, {end_date}] 区间无有效价格")
-
-    # 覆盖度校验：实际起点若明显晚于请求起点，说明 K 线不足以覆盖整个
-    # 窗口（数据源历史长度不够），此时算出的收益率对应的是被缩短的窗口，
-    # 会污染校准样本。此时报错让该样本跳过，而不是记入错误方向。
-    if start_day is not None:
-        actual_span = (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_day, "%Y-%m-%d")).days
-        if actual_span < span_days * 0.8:
-            raise ValueError(
-                f"{stock_code} K 线覆盖不足：请求窗口 {span_days} 天，"
-                f"实际起点 {start_day}（仅覆盖 {actual_span} 天）"
-            )
 
     return (end_close / start_close - 1) * 100
 
@@ -492,7 +486,7 @@ def record_prediction(
 ) -> str:
     """记录一次 debate 预测。
 
-    同日同股的重复记录会覆盖前一次（以最后一次 debate 结果为准）。
+    同日同股在首次结算前以最后一次 debate 为准，已有结算时保留当时的预测和结果。
 
     Args:
         stock_code: 股票代码（如 sh600989）
@@ -528,25 +522,21 @@ def record_prediction(
     with _calibration_lock():
         data = _load(strict=True)
 
-        # 去重：同日同股不重复记录
-        existing = [p for p in data["predictions"] if p["id"] == pred_id]
-        if existing:
-            prev = existing[0]
+        # 旧版 ID 格式可能不同，按同日同股一起去重。
+        for prev in data["predictions"]:
+            if prev.get("id") != pred_id and (prev.get("stock"), prev.get("date")) != (stock_code, date):
+                continue
+            pred_id = prev.get("id") or pred_id
+            # 结算已计入胜率，重放导入不能改写原始判断或通过删掉再加回专家重复计数。
+            if prev.get("verified") or prev.get("settled_experts") or prev.get("window_results"):
+                return pred_id
+            prev["id"] = pred_id
             prev["expert_scores"] = expert_scores
             prev["direction"] = direction
             prev["composite_score"] = composite_score
             prev["verify_after"] = verify_after
             prev["expert_horizons"] = expert_horizons
-            # （v1.26.0）保留已结算状态，不清空。
-            # 原实现把 settled_experts 重置为 [] 且 verified=False，但专家的
-            # events/correct 计数不回滚——下次 verify 会把同一次预测再结算一遍，
-            # 胜率被重复计入（实测 lynch events 1→2）。
-            # 触发路径：calibration_backfill import 重复执行、calibration_sync
-            # pull 覆盖本地后再次 verify。
-            # 已结算的专家保持结算（不重复计数），未结算的按新分数等待结算。
-            settled = set(prev.get("settled_experts", []))
-            prev["settled_experts"] = sorted(settled & set(expert_scores))
-            prev["verified"] = bool(prev.get("verified")) and set(prev["settled_experts"]) >= set(expert_scores)
+            prev.pop("marked_experts", None)
             _save(data, assume_locked=True)
             return pred_id
 
@@ -561,12 +551,32 @@ def record_prediction(
             "verify_after": verify_after,
             "expert_horizons": expert_horizons,
             "settled_experts": [],
+            "window_results": {},
+            "actual_window_end": None,
             "actual_return": None,
             "actual_direction": None,
         }
         data["predictions"].append(record)
         _save(data, assume_locked=True)
         return pred_id
+
+
+def _prediction_correct(direction: str | None, actual_direction: str | None) -> bool | None:
+    """旧记录方向缺失时无法判定对错。"""
+    if direction not in ALL_DIRECTIONS or actual_direction not in ("上涨", "下跌", "横盘"):
+        return None
+    return direction_matches(direction, actual_direction)
+
+
+def _prediction_horizons(pred: dict) -> dict:
+    """只使用记录内的到期日，旧版单窗口记录沿用 verify_after。"""
+    if pred.get("expert_horizons"):
+        return pred["expert_horizons"]
+    return {name: pred.get("verify_after") for name in pred.get("expert_scores") or {}}
+
+
+def _due_experts(horizons: dict, pending: set, today: str) -> list[str]:
+    return sorted(name for name in pending if horizons.get(name) and horizons[name] <= today)
 
 
 def verify_predictions(
@@ -612,6 +622,7 @@ def _verify_predictions_locked(
     today = datetime.now().strftime("%Y-%m-%d")
     verified_count = 0
     skipped_count = 0
+    updated = 0
     details = []
 
     from experts import direction_from_score
@@ -620,54 +631,46 @@ def _verify_predictions_locked(
         if pred.get("verified"):
             continue
 
-        horizons = pred.get("expert_horizons") or {}
-        expert_scores = pred.get("expert_scores", {})
-        settled = set(pred.get("settled_experts", []))
-        # mark_only 标记过的专家（仅提示"已到期待补价"，不影响结算资格）
-        marked = set(pred.get("marked_experts", []))
+        horizons = _prediction_horizons(pred)
+        expert_scores = pred.get("expert_scores") or {}
+        settled = set(pred.get("settled_experts") or [])
+        marked = set(pred.get("marked_experts") or [])
+        pending = set(expert_scores) - settled
+        due = _due_experts(horizons, pending - marked if mark_only else pending, today)
+        if not due:
+            continue
 
-        if horizons:
-            # 新记录：按专家 horizon 找本轮到期且未结算的专家
-            due = {
-                name for name, end in horizons.items() if end <= today and name not in settled and name in expert_scores
-            }
-            if not due:
-                continue
-            all_experts = {n for n in horizons if n in expert_scores}
-        else:
-            # 旧记录：无分桶字段，沿用顶层 verify_after 一次性结算
-            if pred["verify_after"] > today:
-                continue
-            due = set(expert_scores)
-            all_experts = set(expert_scores)
-            horizons = {n: pred["verify_after"] for n in expert_scores}
-
-        # 按验证窗口分组获取实际方向（同一条预测最多 3 种窗口，避免重复拉价）
-        direction_by_window: Dict[str, Optional[str]] = {}
-        return_by_window: Dict[str, Optional[float]] = {}
+        # 每个到期日只取价一次。失败和仅标记的窗口不生成结果，留待下次验证。
+        windows = {}
+        pred_direction = pred.get("direction", "")
         if get_price_fn is not None and not mark_only:
             threshold = _get_calibration_threshold()
             for window_end in sorted({horizons[n] for n in due}):
                 try:
                     actual_return = get_price_fn(pred["stock"], pred["date"], window_end)
-                    return_by_window[window_end] = actual_return
+                    if isinstance(actual_return, bool) or not math.isfinite(actual_return):
+                        raise ValueError("实际收益率无效")
                     if actual_return > threshold:
-                        direction_by_window[window_end] = "上涨"
+                        actual_direction = "上涨"
                     elif actual_return < -threshold:
-                        direction_by_window[window_end] = "下跌"
+                        actual_direction = "下跌"
                     else:
-                        direction_by_window[window_end] = "横盘"
+                        actual_direction = "横盘"
+                    windows[window_end] = {
+                        "actual_return": actual_return,
+                        "actual_direction": actual_direction,
+                        "correct": _prediction_correct(pred_direction, actual_direction),
+                        "experts": {},
+                    }
                 except (KeyError, ValueError, TypeError) as e:
                     logging.getLogger(__name__).debug("获取 %s 实际收益率失败: %s", pred["stock"], e)
-                    direction_by_window[window_end] = None
-                    return_by_window[window_end] = None
 
-        if not mark_only and all(direction_by_window.get(horizons[n]) is None for n in due):
+        if not mark_only and not windows:
             # 本轮到期专家的价格全部获取失败：跳过等待下次验证（v2.4.3 语义）
             skipped_count += 1
             details.append(
                 {
-                    "id": pred["id"],
+                    "id": pred.get("id"),
                     "stock": pred["stock"],
                     "direction": pred.get("direction", ""),
                     "actual_return": None,
@@ -678,99 +681,86 @@ def _verify_predictions_locked(
             )
             continue
 
-        # 逐位专家按自己的窗口结算
-        for expert_name in sorted(due):
-            window_end = horizons[expert_name]
-            actual_direction = direction_by_window.get(window_end)
-            if expert_name in data["experts"]:
-                if actual_direction is not None:
-                    expert_direction = direction_from_score(expert_scores[expert_name])
-                    is_correct = None
-                    is_correct = direction_matches(expert_direction, actual_direction)
-                    # （v1.26.0）残缺条目兜底：老数据/手工编辑可能缺 events 键，
-                    # 直接 += 会抛 KeyError 中断**整轮 verify**（_save 不执行，
-                    # 所有专家零进度）。改为从 0 起算。
-                    rec = data["experts"][expert_name]
-                    rec["events"] = rec.get("events", 0) + 1
-                    if is_correct:
-                        rec["correct"] = rec.get("correct", 0) + 1
-                        # v1.24.0 slugging 口径（ai-hedge-fund scorecard）：
-                        # 赢时结算的平均收益，仅统计方向性判断（中性正确不进入赔率）
-                        ret_win = return_by_window.get(window_end)
-                        if ret_win is not None and expert_direction not in ("中性",):
-                            rec = data["experts"][expert_name]
-                            rec["slug_win_sum"] = rec.get("slug_win_sum", 0.0) + _directional_return(
-                                ret_win, expert_direction
-                            )
-                            rec["slug_win_n"] = rec.get("slug_win_n", 0) + 1
-                    else:
-                        # v1.24.0 反思记忆：错误结算生成结构化教训（滚动保留 MAX_LESSONS 条）
-                        lesson = {
-                            "date": pred.get("date", ""),
-                            "stock": pred.get("stock", ""),
-                            "direction": expert_direction,
-                            "score": expert_scores[expert_name],
-                            "actual_direction": actual_direction,
-                            "actual_return": return_by_window.get(window_end),
-                            "window_days": _expert_horizon(expert_name),
-                            "lesson": (
-                                f"预测{expert_direction}({expert_scores[expert_name]:.0f}分)"
-                                f"但{_expert_horizon(expert_name)}日窗口实际{actual_direction}"
-                                f"（{return_by_window.get(window_end) or 0:+.1f}%）"
-                            ),
-                            "improvement": _lesson_improvement(
-                                expert_name, expert_direction, actual_direction, expert_scores[expert_name]
-                            ),
-                        }
-                        lessons = data["experts"][expert_name].setdefault("lessons", [])
-                        lessons.append(lesson)
-                        del lessons[:-MAX_LESSONS]
-                        # slugging 输侧统计：输时结算的平均收益（方向性判断）
-                        ret_loss = return_by_window.get(window_end)
-                        if ret_loss is not None and expert_direction not in ("中性",):
-                            rec = data["experts"][expert_name]
-                            rec["slug_loss_sum"] = rec.get("slug_loss_sum", 0.0) + _directional_return(
-                                ret_loss, expert_direction
-                            )
-                            rec["slug_loss_n"] = rec.get("slug_loss_n", 0) + 1
-                data["experts"][expert_name]["last_updated"] = today
-            # 只有取价成功（actual_direction 非 None）的专家才标记为已结算：
-            # 取价失败时标记 settled 会让该窗口样本永久丢失（不再重试）。
-            #
-            # （v1.26.0）mark_only 不再标记 settled：原实现把它也加入
-            # settled，导致后续带 get_price_fn 的验证会跳过这些专家——
-            # 该样本**永久无法结算**（数据丢失）。mark_only 的用途是
-            # "无网络环境下先标记到期、稍后补算"，标记 settled 与该意图
-            # 直接矛盾。现在 mark_only 只记入 marked_experts（提示用），
-            # settled 保持不变，样本仍可被后续带价格的验证正常结算。
-            if actual_direction is not None:
-                settled.add(expert_name)
-            elif mark_only:
-                marked.add(expert_name)
+        newly_settled = []
+        for expert_name in due:
+            window = windows.get(horizons[expert_name])
+            if window is None:
+                if mark_only:
+                    marked.add(expert_name)
+                continue
 
-        # 主窗口（顶层 verify_after）方向用于预测级 correct 与兼容字段。
-        # 多轮结算时顶层窗口可能不在本轮 due 集合内（direction_by_window 只含
-        # 本轮窗口），直接取会得到 None → 预测级 actual_return/correct 永久为空、
-        # updated_experts 归零。此处回退到本轮最短的可用窗口。
-        main_window = pred.get("verify_after") or horizons.get(next(iter(due))) or ""
-        if main_window not in direction_by_window:
-            available = sorted(w for w in direction_by_window if direction_by_window.get(w) is not None)
-            if available:
-                main_window = available[0]
-        main_direction = direction_by_window.get(main_window)
-        main_return = return_by_window.get(main_window)
+            actual_direction = window["actual_direction"]
+            expert_direction = direction_from_score(expert_scores[expert_name])
+            is_correct = direction_matches(expert_direction, actual_direction)
+            window["experts"][expert_name] = {
+                "score": expert_scores[expert_name],
+                "direction": expert_direction,
+                "correct": is_correct,
+            }
+            settled.add(expert_name)
+            newly_settled.append(expert_name)
+            marked.discard(expert_name)
+            if expert_name not in data["experts"]:
+                continue
+            # （v1.26.0）残缺条目兜底：老数据/手工编辑可能缺 events 键，
+            # 直接 += 会抛 KeyError 中断**整轮 verify**（_save 不执行，
+            # 所有专家零进度）。改为从 0 起算。
+            rec = data["experts"][expert_name]
+            rec["events"] = rec.get("events", 0) + 1
+            updated += 1
+            if is_correct:
+                rec["correct"] = rec.get("correct", 0) + 1
+                # v1.24.0 slugging 口径（ai-hedge-fund scorecard）：
+                # 赢时结算的平均收益，仅统计方向性判断（中性正确不进入赔率）
+                if expert_direction != NEUTRAL_DIRECTION:
+                    rec["slug_win_sum"] = rec.get("slug_win_sum", 0.0) + _directional_return(
+                        window["actual_return"], expert_direction
+                    )
+                    rec["slug_win_n"] = rec.get("slug_win_n", 0) + 1
+            else:
+                # v1.24.0 反思记忆：错误结算生成结构化教训（滚动保留 MAX_LESSONS 条）
+                lesson = {
+                    "date": pred.get("date", ""),
+                    "stock": pred.get("stock", ""),
+                    "direction": expert_direction,
+                    "score": expert_scores[expert_name],
+                    "actual_direction": actual_direction,
+                    "actual_return": window["actual_return"],
+                    "window_days": _expert_horizon(expert_name),
+                    "lesson": (
+                        f"预测{expert_direction}({expert_scores[expert_name]:.0f}分)"
+                        f"但{_expert_horizon(expert_name)}日窗口实际{actual_direction}"
+                        f"（{window['actual_return']:+.1f}%）"
+                    ),
+                    "improvement": _lesson_improvement(
+                        expert_name, expert_direction, actual_direction, expert_scores[expert_name]
+                    ),
+                }
+                lessons = rec.setdefault("lessons", [])
+                lessons.append(lesson)
+                del lessons[:-MAX_LESSONS]
+                # slugging 输侧统计：输时结算的平均收益（方向性判断）
+                if expert_direction != NEUTRAL_DIRECTION:
+                    rec["slug_loss_sum"] = rec.get("slug_loss_sum", 0.0) + _directional_return(
+                        window["actual_return"], expert_direction
+                    )
+                    rec["slug_loss_n"] = rec.get("slug_loss_n", 0) + 1
+            rec["last_updated"] = today
 
-        fully_settled = all_experts <= settled
+        # 保留原有摘要口径，分轮结算时只从本轮取价成功的窗口选取。
+        main_window = pred.get("verify_after")
+        if main_window not in windows:
+            main_window = min(windows, default=None)
+        main = windows.get(main_window, {})
+        if windows:
+            pred.setdefault("window_results", {}).update(windows)
+        fully_settled = set(expert_scores) <= settled
         if fully_settled:
             pred["verified"] = True
-            pred["actual_return"] = main_return
-            pred["actual_direction"] = main_direction
+            pred["actual_window_end"] = main_window
+            pred["actual_return"] = main["actual_return"]
+            pred["actual_direction"] = main["actual_direction"]
             verified_count += 1
-
-        pred_direction = pred.get("direction", "")
-        pred_correct = None
-        if main_direction is not None:
-            pred_correct = direction_matches(pred_direction, main_direction)
 
         pred["settled_experts"] = sorted(settled)
         if marked:
@@ -779,19 +769,19 @@ def _verify_predictions_locked(
             pred.pop("marked_experts", None)
         details.append(
             {
-                "id": pred["id"],
+                "id": pred.get("id"),
                 "stock": pred["stock"],
                 "direction": pred_direction,
-                "actual_return": main_return,
-                "actual_direction": main_direction,
-                "correct": pred_correct,
-                "settled_experts": sorted(due),
+                "actual_return": main.get("actual_return"),
+                "actual_direction": main.get("actual_direction"),
+                "correct": main.get("correct"),
+                "settled_experts": newly_settled,
                 "fully_settled": fully_settled,
             }
         )
 
-    _save(data, assume_locked=True)
-    updated = sum(1 for d in details if d.get("correct") is not None)
+    if len(details) > skipped_count:
+        _save(data, assume_locked=True)
     return {
         "verified": verified_count,
         "updated_experts": updated,
@@ -830,6 +820,86 @@ def is_synthetic_calibration(data: Optional[dict] = None) -> bool:
         data = _load()
     source = str((data.get("_meta") or {}).get("source", "")).strip().lower()
     return any(source.startswith(prefix) for prefix in _SYNTHETIC_SOURCE_PREFIXES)
+
+
+def normalize_history_stock(code: str) -> str:
+    """统一历史存储中的裸码与带前缀代码，保留沪深同号证券的区分。"""
+    import re
+
+    code = code.strip().lower() if isinstance(code, str) else ""
+    if not re.fullmatch(r"(?:sh|sz|bj)?[0-9]{6}", code):
+        raise ValueError("股票代码应为六位数字，可带 sh、sz 或 bj 前缀")
+    if len(code) == 8:
+        return code
+    if code.startswith(("43", "83", "87", "88", "92")):
+        return "bj" + code
+    return ("sh" if code.startswith(("6", "5")) else "sz") + code
+
+
+def read_prediction_snapshot() -> list[dict]:
+    """复盘只读原始记录，不触发迁移或损坏备份。读取失败须与无历史区分。"""
+    try:
+        data = json.loads(_CALIBRATION_FILE.read_text(encoding="utf-8"))
+        rows = data["predictions"]
+        if not isinstance(rows, list) or not all(isinstance(p, dict) for p in rows):
+            raise ValueError
+    except FileNotFoundError:
+        return []
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("本地校准文件损坏，无法核对预测历史") from exc
+    return rows
+
+
+def get_prediction_history(stock_code: str, limit: int | None = None) -> list[dict]:
+    """只读查询个股预测，按预测日期从新到旧返回，limit 为可选正整数。
+
+    pending_experts 包含所有未结算专家，due_experts 仅含其中已到期者。
+    window_results 以到期日为键，仅展示实际保存的结果。旧记录的顶层收益
+    可能来自不同轮次，不能据此反推窗口、专家对错或当时的评分。
+    """
+    stock = normalize_history_stock(stock_code)
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise ValueError("limit 必须为正整数")
+
+    predictions = []
+    for row in read_prediction_snapshot():
+        try:
+            code = normalize_history_stock(row.get("stock", ""))
+        except ValueError:
+            continue  # 兼容旧库的非 A 股和无标的记录
+        if code == stock:
+            predictions.append(row)
+    predictions.sort(key=lambda p: p.get("date") or "", reverse=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    history = []
+    for pred in predictions[:limit]:
+        verified = bool(pred.get("verified"))
+        scores = pred.get("expert_scores") or {}
+        settled = set(pred.get("settled_experts") or [])
+        pending = set() if verified else set(scores) - settled
+        history.append(
+            {
+                "id": pred.get("id"),
+                "stock": pred["stock"],
+                "date": pred.get("date"),
+                "direction": pred.get("direction"),
+                "composite_score": pred.get("composite_score"),
+                "expert_scores": scores,
+                "verified": verified,
+                "verify_after": pred.get("verify_after"),
+                "expert_horizons": pred.get("expert_horizons") or {},
+                "settled_experts": sorted(settled),
+                "marked_experts": sorted(pending.intersection(pred.get("marked_experts") or [])),
+                "pending_experts": sorted(pending),
+                "due_experts": _due_experts(_prediction_horizons(pred), pending, today),
+                "actual_return": pred.get("actual_return"),
+                "actual_direction": pred.get("actual_direction"),
+                "actual_window_end": pred.get("actual_window_end"),
+                "correct": _prediction_correct(pred.get("direction"), pred.get("actual_direction")),
+                "window_results": dict(sorted((pred.get("window_results") or {}).items())),
+            }
+        )
+    return history
 
 
 def get_pending_predictions() -> List[dict]:
@@ -1059,16 +1129,162 @@ def get_lessons(limit: int | None = None) -> Dict[str, list]:
     return out
 
 
+def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
+    """按专家汇总**真实已结算**的预测明细，用于绩效归因与压力测试（只读）。
+
+    只读取 `_load()`（非 strict），不使用校准库顶层的 events/correct——
+    那可能是回测初始化写入的合成胜率。样本来自 predictions[].window_results：
+    每条窗口的 key 是结算日，值内的 experts{name: {score, direction, correct}}
+    是该专家当时的判断与结果；预测日取记录的 date。
+
+    分组口径：
+    - overall：该专家全部已结算样本；
+    - by_horizon：按结算日 - 预测日（自然日）分 short(<=30) / mid(31-90) / long(>90)；
+    - by_direction：按专家当时的 direction 标签分组。
+    只有 correct 是严格的 True/False 才计入样本（脏数据不参与统计）。
+    某分组样本数 < min_samples 时 hit_rate_pct=None 且 status="insufficient"，
+    不把"样本不足"当成 0% 胜率。
+
+    Args:
+        min_samples: 分组胜率的最小样本数，默认 10（与胜率卡片口径一致）
+
+    Returns:
+        {"synthetic": bool, "min_samples": int, "experts": {...}, "note": str}
+        experts 为空 dict 表示没有可用的真实结算明细。
+    """
+    data = _load()
+    required = max(0, int(min_samples))
+    records: Dict[str, Dict[str, Any]] = {}
+    legacy_missing = 0
+    malformed = 0
+
+    def bump(bucket: Dict[str, int], correct: bool) -> None:
+        bucket["events"] += 1
+        bucket["correct"] += int(correct)
+
+    def finalize(bucket: Dict[str, int]) -> dict:
+        events = bucket["events"]
+        correct = bucket["correct"]
+        if events == 0 or events < required:
+            return {
+                "events": events,
+                "correct": correct,
+                "hit_rate_pct": None,
+                "status": "insufficient",
+            }
+        return {
+            "events": events,
+            "correct": correct,
+            "hit_rate_pct": round(correct * 100.0 / events, 1),
+            "status": "ok",
+        }
+
+    for pred in data.get("predictions") or []:
+        if not isinstance(pred, dict):
+            continue
+        # 旧记录没有按窗口保存明细，无法还原每位专家的结算，单独说明。
+        if "window_results" not in pred or pred.get("window_results") is None:
+            legacy_missing += 1
+            continue
+        windows = pred["window_results"]
+        if not isinstance(windows, dict):
+            malformed += 1
+            continue
+        try:
+            pred_day = datetime.strptime(str(pred.get("date", ""))[:10], "%Y-%m-%d")
+        except (TypeError, ValueError):
+            malformed += 1
+            continue
+
+        for window_end, window in windows.items():
+            if not isinstance(window, dict):
+                malformed += 1
+                continue
+            try:
+                settled_day = datetime.strptime(str(window_end)[:10], "%Y-%m-%d")
+            except (TypeError, ValueError):
+                malformed += 1
+                continue
+            horizon_days = (settled_day - pred_day).days
+            if horizon_days < 0:
+                malformed += 1
+                continue
+            if horizon_days <= 30:
+                horizon = "short"
+            elif horizon_days <= 90:
+                horizon = "mid"
+            else:
+                horizon = "long"
+
+            window_experts = window.get("experts")
+            if not isinstance(window_experts, dict):
+                continue
+            for name, detail in window_experts.items():
+                if not isinstance(detail, dict):
+                    continue
+                correct = detail.get("correct")
+                if not isinstance(correct, bool):
+                    continue
+                # 只统计有严格布尔结果的样本，避免 None/1/"true" 污染胜率。
+                profile = records.setdefault(
+                    name,
+                    {
+                        "overall": {"events": 0, "correct": 0},
+                        "by_horizon": {
+                            "short": {"events": 0, "correct": 0},
+                            "mid": {"events": 0, "correct": 0},
+                            "long": {"events": 0, "correct": 0},
+                        },
+                        "by_direction": {},
+                    },
+                )
+                bump(profile["overall"], correct)
+                bump(profile["by_horizon"][horizon], correct)
+                direction = detail.get("direction")
+                if isinstance(direction, str) and direction.strip():
+                    bucket = profile["by_direction"].setdefault(direction.strip(), {"events": 0, "correct": 0})
+                    bump(bucket, correct)
+
+    experts: Dict[str, dict] = {}
+    for name in sorted(records):
+        profile = records[name]
+        experts[name] = {
+            "overall": finalize(profile["overall"]),
+            "by_horizon": {horizon: finalize(profile["by_horizon"][horizon]) for horizon in ("short", "mid", "long")},
+            "by_direction": {
+                direction: finalize(bucket) for direction, bucket in sorted(profile["by_direction"].items())
+            },
+        }
+
+    synthetic = is_synthetic_calibration(data)
+    notes = []
+    if synthetic:
+        notes.append("校准库来自回测初始化，不是真实预测结算（synthetic）")
+    if legacy_missing:
+        notes.append(f"{legacy_missing} 条旧记录缺少 window_results 明细，未计入")
+    if malformed:
+        notes.append(f"{malformed} 处结算明细格式异常，未计入")
+
+    return {
+        "synthetic": synthetic,
+        "min_samples": required,
+        "experts": experts,
+        "note": "；".join(notes),
+    }
+
+
 __all__ = [
     "record_prediction",
     "verify_predictions",
     "get_calibration",
+    "get_prediction_history",
     "get_pending_predictions",
     "compute_calibration_factor",
     "compute_group_calibration",
     "get_kline_return",
     "get_calibration_report",
     "get_lessons",
+    "get_expert_profile",
     "direction_matches",
     "MIN_CALIBRATION_SAMPLES",
     "EXPERT_HORIZON_DAYS",

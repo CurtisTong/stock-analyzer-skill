@@ -5,22 +5,17 @@
 
     events = get_events("sh600519", days=30)
 
-内部遍历 5 个 event fetcher（earnings/lockup/dividend/shareholder/violation），
-按子类型聚合返回。不走 DataFetcherManager——event 域的 5 个 fetcher 返回的是
-不同类型的数据，不是同数据多源故障转移场景。
+分别查询六类事件并保留各自的覆盖状态，避免未查到数据时误报无事件。
 """
 
-import logging
 import sys
 from pathlib import Path
 
 # 直接运行本脚本时补齐 scripts/ 到 import 路径（供 common / fetchers 等同级包）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common import fetch_with_breaker, LazyFetcherRegistry
+from common import BaseFetcher, fetch_with_breaker, LazyFetcherRegistry
 from common.exceptions.silent_fallback import log_silent_fallback
-
-logger = logging.getLogger(__name__)
 
 
 def _get_event_fetchers_import():
@@ -31,6 +26,73 @@ def _get_event_fetchers_import():
 
 
 _registry = LazyFetcherRegistry(_get_event_fetchers_import)
+
+
+EVENT_TYPES = {
+    "earnings": "财报披露",
+    "lockup": "解禁",
+    "dividend": "分红",
+    "shareholder": "股东增减持",
+    "violation": "违规",
+    "forecast": "业绩预告",
+}
+_FETCHER_TYPES = {
+    "earnings_calendar": "earnings",
+    "lockup_calendar": "lockup",
+    "dividend_calendar": "dividend",
+    "shareholder_change": "shareholder",
+    "performance_forecast": "forecast",
+}
+EVENT_REASONS = {
+    "missing": "未配置",
+    "invalid_code": "标的无有效行情",
+    "unavailable": "未获取",
+    "circuit_open": "熔断",
+    "rate_limited": "限流",
+    "parse_error": "解析失败",
+    "fetch_failed": "请求失败",
+    "truncated": "分页截断",
+}
+
+
+class _EventRequest(BaseFetcher):
+    """按调用保留被公共熔断器转换为 None 的原因，避免在共享 fetcher 上存状态。"""
+
+    def __init__(self, fetcher):
+        self.fetcher = fetcher
+        self.name = getattr(fetcher, "name", "")
+        self.provider = getattr(fetcher, "provider", "")
+        self.reason: str | None = "unavailable"
+
+    def is_available(self):
+        available = self.fetcher.is_available()
+        if available:
+            # 通过熔断检查后，退避窗口会在进入 fetch 前直接返回 None。
+            self.reason = "rate_limited"
+        elif getattr(self.fetcher, "enabled", True):
+            self.reason = "circuit_open"
+        return available
+
+    def fetch(self, *args, **kwargs):
+        from fetchers.event.eastmoney_event import event_error_reason
+
+        try:
+            data = self.fetcher.fetch(*args, **kwargs)
+        except Exception as exc:
+            self.reason = event_error_reason(exc)
+            raise
+        self.reason = data.get("error") if isinstance(data, dict) else "unavailable"
+        return data
+
+    def on_failure(self):
+        self.fetcher.on_failure()
+
+    def on_success(self):
+        # 后页失败仍有可用记录，不能因此清零失败计数。429 沿用公共限流语义。
+        if not self.reason:
+            self.fetcher.on_success()
+        elif self.reason != "rate_limited":
+            self.fetcher.on_failure()
 
 
 def _code_has_quote(code: str) -> bool | None:
@@ -62,151 +124,58 @@ def _code_has_quote(code: str) -> bool | None:
     return False
 
 
-# fetch_with_breaker 把异常吞成 None（熔断/限流/网络错误都返回 None），
-# 因此"失败"与"确实没数据"在返回值上不可区分。以下两个探针用调用前后的
-# 全局指标/熔断器计数差值恢复这一信息（fetch_with_breaker 会记录 outcome）。
-_FAILURE_OUTCOMES = ("rate_limited", "http_4xx", "http_5xx", "timeout", "network", "error")
-
-
-def _provider_failure_snapshot(fetcher) -> int | None:
-    """当前 provider 的失败类 outcome 累计次数；不可观测返回 None。"""
-    try:
-        from common.metrics import get_collector
-
-        provider = str(getattr(fetcher, "provider", "") or "")
-        if not provider:
-            return None
-        row = (get_collector().snapshot() or {}).get(provider) or {}
-        outcomes = row.get("outcomes") or {}
-        return sum(int(outcomes.get(key, 0) or 0) for key in _FAILURE_OUTCOMES)
-    except Exception as e:  # pragma: no cover - 观测失败不影响业务
-        log_silent_fallback("event._provider_failure_snapshot", e)
-        return None
-
-
-def _breaker_failure_count(fetcher) -> int | None:
-    """fetcher 熔断器失败计数；无熔断器返回 None。"""
-    breaker = getattr(fetcher, "circuit_breaker", None)
-    if breaker is None:
-        return None
-    try:
-        return int(getattr(breaker, "failure_count", 0))
-    except (TypeError, ValueError):
-        return None
-
-
-def _fetcher_skipped(fetcher) -> bool:
-    """fetcher 是否因熔断/限流/风控冷却而被跳过（跳过=本次取数失败）。"""
-    try:
-        if not fetcher.is_available():
-            return True
-    except Exception as e:
-        log_silent_fallback("event._fetcher_skipped", e)
-    provider = str(getattr(fetcher, "provider", "") or "")
-    if provider:
-        try:
-            from common.rate_limiter import is_provider_disabled
-
-            if is_provider_disabled(provider):
-                return True
-        except Exception as e:  # pragma: no cover - 观测失败不影响业务
-            log_silent_fallback("event._fetcher_skipped", e)
-        try:
-            from common.risk_group import is_cooling_down
-
-            if is_cooling_down(provider):
-                return True
-        except Exception as e:  # pragma: no cover
-            log_silent_fallback("event._fetcher_skipped", e)
-    return False
-
-
-def _fetch_event_domain(fetcher, code: str, days: int) -> tuple[dict | None, bool]:
-    """取单个事件域，返回 (data, failed)。
-
-    failed 判定依据（任一）：
-    - fetcher 因熔断/限流/风控冷却被跳过；
-    - 调用期间 provider 的失败类 outcome 计数增加（异常/429/HTTP/网络）；
-    - fetcher 熔断器 failure_count 增加。
-    连接成功但无数据（outcome=empty）不算失败。
-    """
-    name = getattr(fetcher, "name", None) or fetcher.__class__.__name__
-    if _fetcher_skipped(fetcher):
-        logger.debug("事件 fetcher %s 被熔断/限流/冷却跳过 %s", name, code)
-        return None, True
-
-    before_fail = _provider_failure_snapshot(fetcher)
-    before_breaker = _breaker_failure_count(fetcher)
-    try:
-        data = fetch_with_breaker(fetcher, code, days=days)
-    except Exception as e:  # 防御：fetch_with_breaker 正常不抛
-        log_silent_fallback("event.get_events", e)
-        logger.debug("事件 fetcher %s 失败 %s: %s", name, code, e)
-        return None, True
-
-    failed = False
-    after_fail = _provider_failure_snapshot(fetcher)
-    if before_fail is not None and after_fail is not None and after_fail > before_fail:
-        failed = True
-    after_breaker = _breaker_failure_count(fetcher)
-    if before_breaker is not None and after_breaker is not None and after_breaker > before_breaker:
-        failed = True
-    if failed:
-        logger.debug("事件 fetcher %s 取数失败 %s（指标/熔断器计数增加）", name, code)
-        return None, True
-    if not isinstance(data, dict):
-        return None, False
-    return data, False
-
-
 def get_events(code: str, days: int = 30, *, probe_invalid_code: bool = False) -> dict:
-    """获取指定股票的近期事件。
+    """获取六类事件和逐类状态，只有全部成功时才能确认无事件。
 
-    Args:
-        code: 股票代码（如 sh600519）
-        days: 查询天数（默认 30）
-        probe_invalid_code: 无任何事件时是否用行情接口校验标的是否存在。
-            CLI 入口传 True，以区分「取数失败/标的无效」与「确实无事件」；
-            批量内部调用方（如事件因子）保持 False，避免逐票额外探测。
-
-    Returns:
-        {"code":..., "query_days":..., "earnings":[], "lockup":[],
-         "dividend":[], "shareholder":[], "violation":[], "summary": str,
-         "data_quality": {"status": "ok|degraded|failed",
-                          "failed_domains": [...], "total_fetchers": int,
-                          "failed_count": int, "conclusions_allowed": bool}}
+    CLI 在无事件时额外探测标的行情，批量调用默认跳过探测。
     """
-    result = {
-        "code": code,
-        "query_days": days,
-        "earnings": [],
-        "lockup": [],
-        "dividend": [],
-        "shareholder": [],
-        "violation": [],
-        "forecast": [],  # (#10) 业绩预告
-    }
+    statuses = {kind: {"status": "failed", "reason": "missing"} for kind in EVENT_TYPES}
+    result: dict = {"code": code, "query_days": days, "event_status": statuses}
+    result.update({kind: [] for kind in EVENT_TYPES})
+    try:
+        fetchers = _registry.get_all()
+    except Exception as exc:
+        log_silent_fallback("event.registry", exc)
+        fetchers = []
 
-    fetchers = _registry.get_all()
-    total = len(fetchers)
-    failed_domains: list = []
-    # 全部 fetcher 都接受 **kwargs，calendar 类用 days，个股类忽略
+    failed_domains: list[str] = []
     for fetcher in fetchers:
-        data, failed = _fetch_event_domain(fetcher, code, days)
-        if failed:
-            failed_domains.append(getattr(fetcher, "name", None) or fetcher.__class__.__name__)
+        request = _EventRequest(fetcher)
+        kind = _FETCHER_TYPES.get(request.name, request.name)
+        try:
+            data = fetch_with_breaker(request, code, days=days, include_empty=True)
+        except Exception as exc:
+            log_silent_fallback("event.get_events", exc)
+            request.reason = "fetch_failed"
+            data = None
+        if not isinstance(data, dict):
+            failed_domains.append(request.name or fetcher.__class__.__name__)
+            if kind in EVENT_TYPES:
+                statuses[kind] = {"status": "failed", "reason": request.reason or "unavailable"}
             continue
-        if data and data.get("items"):
-            result[data["type"]] = data["items"]
+        if kind not in EVENT_TYPES:
+            fallback_kind = data.get("type")
+            if not isinstance(fallback_kind, str) or fallback_kind not in EVENT_TYPES:
+                failed_domains.append(request.name or fetcher.__class__.__name__)
+                continue
+            kind = fallback_kind
+        items = data.get("items")
+        if data.get("type") != kind or not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            failed_domains.append(request.name or kind)
+            statuses[kind] = {"status": "failed", "reason": "parse_error"}
+            continue
+        result[kind] = items
+        reason = data.get("error") or ("truncated" if data.get("truncated") else None)
+        if reason:
+            statuses[kind] = {"status": "partial", "reason": reason}
+        else:
+            statuses[kind] = {"status": "ok" if items else "empty"}
 
-    # 取数状态：全失败 → failed；部分失败 → degraded；全成功 → ok。
-    # 注意：空 items 的 fetcher 不算失败（真没事件也是合法结果）。
-    if total == 0:
-        status = "failed"
+    if not fetchers:
         failed_domains.append("event.no_fetchers")
-    elif len(failed_domains) >= total:
+    if all(info["status"] == "failed" for info in statuses.values()):
         status = "failed"
-    elif failed_domains:
+    elif failed_domains or any("reason" in info for info in statuses.values()):
         status = "degraded"
     else:
         status = "ok"
@@ -248,29 +217,26 @@ def get_events(code: str, days: int = 30, *, probe_invalid_code: bool = False) -
         ftype = nearest.get("forecast_type_raw", "") or nearest.get("forecast_type", "")
         summary_parts.append(f"📋 业绩预告({ftype}): {nearest.get('notice_date', '?')}")
 
-    # 无事件时按需校验标的是否存在：无效代码（如 sh999999）不得被写成"无重大事件"。
-    if not summary_parts and status == "ok" and probe_invalid_code:
-        exists = _code_has_quote(code)
-        if exists is False:
-            status = "failed"
-            failed_domains.append("event.invalid_code")
+    if not summary_parts and status != "failed" and probe_invalid_code and _code_has_quote(code) is False:
+        status = "failed"
+        failed_domains.append("event.invalid_code")
+        for kind in EVENT_TYPES:
+            statuses[kind] = {"status": "failed", "reason": "invalid_code"}
 
-    if summary_parts:
-        result["summary"] = " | ".join(summary_parts)
-        if status != "ok":
-            # mypy: result 是 dict[str, object]，不能直接 += str，先收敛类型。
-            result["summary"] = str(result["summary"]) + "（部分事件域取数失败，结论不完整）"
-    elif status == "failed":
-        result["summary"] = f"事件取数失败（{len(failed_domains)} 个数据域失败），无法判断是否有重大事件"
-    elif status == "degraded":
-        result["summary"] = "部分事件数据域取数失败，无法判断是否有重大事件"
-    else:
-        result["summary"] = f"近 {days} 日无重大事件"
-
+    issues = [
+        f"{label}（{EVENT_REASONS.get(statuses[kind]['reason'], '未获取')}）"
+        for kind, label in EVENT_TYPES.items()
+        if "reason" in statuses[kind]
+    ]
+    if status != "ok":
+        warning = "事件查询失败" if status == "failed" else "事件数据不完整"
+        detail = "、".join(issues or failed_domains)
+        summary_parts.append(f"{warning}，无法排除事件风险。取数失败或待核实：{detail}")
+    result["summary"] = " | ".join(summary_parts) or f"近 {days} 日无重大事件"
     result["data_quality"] = {
         "status": status,
         "failed_domains": failed_domains,
-        "total_fetchers": total,
+        "total_fetchers": len(fetchers),
         "failed_count": len(failed_domains),
         "conclusions_allowed": status == "ok",
     }

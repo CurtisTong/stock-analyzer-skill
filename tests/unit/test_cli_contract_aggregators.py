@@ -15,7 +15,7 @@
    断言失败路径仍是纯 JSON 并 skip，避免环境把契约测试变成假绿）。
 2. **环境容错分层**（2026-12-02 第九轮）：结构性契约（失败路径输出形状 /
    error_code 集合，如 announcements/events/chip/chip_dist/industry_beta）
-   一次性严格断言；输入侧依赖真实取数链的用例（backtest 三种模式 / factor_ic /
+   一次性严格断言；回测无结果用例在子进程注入空日线。依赖真实取数链的用例（factor_ic /
    multi_stock_backtest / 成功路径）走 ``tests/helpers/cli_retry.py`` 的受限
    重试——只重试"stderr 有 429/限流/超时/连接/空数据信号且 stdout 为空或非
    确定性 JSON"的环境性失败，JSON 结构/error_code/退出码断言不变。screener 的
@@ -89,19 +89,19 @@ FAILURE_CASES = [
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--all", "--days", "10", "--rounds", "2"),
-        True,
+        False,
         id="backtest-all-no-result",
     ),
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--walk-forward", "--n-windows", "2", "--train-days", "20", "--test-days", "10"),
-        True,
+        False,
         id="backtest-walk-forward-no-result",
     ),
     pytest.param(
         "backtest.py",
         ("-j", "--codes", "sh999999", "--optimize", "--days", "10", "--no-validate"),
-        True,
+        False,
         id="backtest-optimize-no-result",
     ),
     pytest.param(
@@ -126,7 +126,31 @@ def test_aggregator_no_data_emits_json_error_and_nonzero(script, args, retried):
     retried=True 的用例只是把"数据源瞬时抖动导致 stdout 为空/非 JSON"这类
     **环境性失败**重试掉；JSON 结构 / error_code 集合 / 退出码断言不变。
     """
-    cp = _run_retried(script, *args) if retried else _run(script, *args)
+    if script == "backtest.py":
+        # 固定失败输入，避免每个权重和窗口都去外部查询无效代码。保留真实 CLI、引擎及进程退出码。
+        cp = subprocess.run(
+            [
+                PY,
+                "-c",
+                """
+import runpy, sys
+from pathlib import Path
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+import data
+data.get_kline = lambda *args, **kwargs: []
+runpy.run_path(sys.argv[0], run_name="__main__")
+""",
+                str(ROOT / "scripts" / script),
+                *args,
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    else:
+        cp = _run_retried(script, *args) if retried else _run(script, *args)
     assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；{_note(cp)}；stdout={cp.stdout[:300]}"
     # 失败时 stdout 必须是合法 JSON（重试用例在解析失败时自动带重试记录）
     payload = cp.json() if retried else json.loads(cp.stdout)
@@ -223,6 +247,12 @@ def _patch_event_fetchers(monkeypatch, fetchers):
     return event_mod
 
 
+def _empty_event_fetchers():
+    from data.event import EVENT_TYPES
+
+    return [_fake_fetcher(kind, result={"type": kind, "items": []}) for kind in EVENT_TYPES]
+
+
 class TestEventsFetchFailureVsNoEvents:
     """P1-15：取数失败 ≠ 确实无事件。"""
 
@@ -251,7 +281,7 @@ class TestEventsFetchFailureVsNoEvents:
         assert "无法下" in result["summary"] or "取数失败" in result["summary"]
 
     def test_valid_code_no_events_stays_ok(self, monkeypatch):
-        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        fetchers = _empty_event_fetchers()
         event_mod = _patch_event_fetchers(monkeypatch, fetchers)
         monkeypatch.setattr(event_mod, "_code_has_quote", lambda code: True)
         result = event_mod.get_events("sh600519", probe_invalid_code=True)
@@ -259,7 +289,7 @@ class TestEventsFetchFailureVsNoEvents:
         assert "无重大事件" in result["summary"]
 
     def test_invalid_code_marked_failed(self, monkeypatch):
-        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        fetchers = _empty_event_fetchers()
         event_mod = _patch_event_fetchers(monkeypatch, fetchers)
         monkeypatch.setattr(event_mod, "_code_has_quote", lambda code: False)
         result = event_mod.get_events("sh999999", probe_invalid_code=True)
@@ -267,9 +297,16 @@ class TestEventsFetchFailureVsNoEvents:
         assert "event.invalid_code" in result["data_quality"]["failed_domains"]
         assert "无重大事件" not in result["summary"]
 
+    def test_partial_empty_sources_do_not_hide_invalid_code(self, monkeypatch):
+        event_mod = _patch_event_fetchers(monkeypatch, [_fake_fetcher("ok", result={"type": "earnings", "items": []})])
+        monkeypatch.setattr(event_mod, "_code_has_quote", lambda code: False)
+        result = event_mod.get_events("sh999999", probe_invalid_code=True)
+        assert result["data_quality"]["status"] == "failed"
+        assert "event.invalid_code" in result["data_quality"]["failed_domains"]
+
     def test_probe_skipped_by_default_for_batch_consumers(self, monkeypatch):
         """内部批量调用方（事件因子）不传 probe 时不得逐票探测行情。"""
-        fetchers = [_fake_fetcher("ok", result={"type": "earnings", "items": []})]
+        fetchers = _empty_event_fetchers()
         event_mod = _patch_event_fetchers(monkeypatch, fetchers)
         called = {"n": 0}
 

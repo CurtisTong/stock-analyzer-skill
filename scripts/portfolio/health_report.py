@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 from common.exceptions.silent_fallback import log_silent_fallback
+from portfolio.review_data import DailyHistory, degraded_quote as _degraded_quote, quote_prices
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def _position_status_label(row: dict) -> str:
         return "⚠️ 技术破位"
     if kind == "cost":
         return "⚠️ 超成本线"
-    return "🟢 健康"
+    return "待核实" if row.get("pnl") is None else "🟢 健康"
 
 
 def _limit_pct_for(code: str, name: str = "") -> float:
@@ -179,141 +180,82 @@ def _read_regime_state() -> dict:
     return result
 
 
-def _fetch_protections(
-    positions: list,
-    initial_capital: float | None,
-    position_pnl_pct: float | None = None,
-    position_cost: float | None = None,
-    drawdown_enabled: bool = True,
-) -> dict:
-    """计算组合保护机制三件套（回撤熔断/连亏熔断/冷却期）。
+def _fetch_protections(manager, positions, watchlist, position_pnl, position_pnl_pct) -> dict:
+    """只读当前账户；即使尚无清仓记录也检查浮亏和已有熔断。"""
+    from portfolio.guardrails import account_initial_capital, check_protections
 
-    v1.24.0 落地了 guardrails 模块但从未接入任何生产路径——用户在
-    /portfolio 看不到任何保护提示。此处接入 health_report：
-    交易日志缺失时返回空 dict（无历史 ≠ 安全，只是无数据）。
-
-    Args:
-        positions: 当前持仓（用于冷却期代码检查）
-        initial_capital: 账户初始资金（回撤按权益口径计算时需要）
-        position_pnl_pct: 当前持仓整体盈亏%（并入权益曲线，避免持仓浮亏时回撤看不到亏损）
-        position_cost: 当前持仓总成本（元）。浮亏金额必须按 **持仓成本** 折算，
-            不能用 initial_capital——pct 是"相对持仓成本"的比例，用总资产折算会把
-            持仓浮亏按总资产/成本之比放大（review P1，2026-11-27）
-        drawdown_enabled: 权益口径是否可用（False = 缺 total_assets，
-            回撤熔断仅置空不计算，连亏/冷却期不受影响，见 review P1-11）
-
-    Returns:
-        guardrails.check_protections 的输出；无交易记录时返回 {}
-    """
+    if manager.is_example:
+        return {}
+    capital, source = account_initial_capital(manager._data)
     try:
-        from portfolio.guardrails import check_protections
-        from portfolio.trade_log import TradeLog
-
-        trades = TradeLog().query()
-        if not trades:
-            return {}
-        cooldown_codes = [p.get("code", "") for p in positions if p.get("code")]
-        # 注意：这里只读。熔断状态的写入点在 crud._record_trade_log（清仓落账），
-        # 报告生成器不得有写副作用（实测会污染状态文件并造成跨测试污染）。
-        return check_protections(
+        trades = manager.trade_log().query(limit=None)
+        codes = [p["code"] for p in positions + watchlist if p.get("code")]
+        result = check_protections(
             trades,
             position_pnl_pct=position_pnl_pct,
-            cooldown_codes=cooldown_codes,
-            initial_capital=initial_capital or None,
-            position_cost=position_cost,
-            drawdown_enabled=drawdown_enabled,
+            position_pnl=position_pnl,
+            cooldown_codes=codes,
+            initial_capital=capital,
+            state_path=manager.guardrails_path,
+            drawdown_enabled=capital is not None,
         )
-    except Exception as e:  # 保护机制是附加信息，失败不应影响健康报告主体
-        log_silent_fallback("health_report._fetch_protections", e)
-        logger.debug("保护机制检查失败: %s", e)
-        return {}
+        if not positions and not trades and not result.get("active_breakers") and not result.get("cooldowns"):
+            return {}
+        result["capital_basis"] = source
+        result["initial_capital"] = capital
+        if not capital:
+            missing = (
+                "期初权益 initial_capital 无效"
+                if "initial_capital" in manager._data
+                else "缺少 total_assets 或其值无效"
+            )
+            result["drawdown_warning"] = f"回撤口径降级：{missing}，无法计算权益回撤（回撤熔断已禁用）"
+        elif positions and position_pnl is None:
+            result["drawdown_warning"] = "持仓估值不完整，回撤仅覆盖已实现盈亏，未计入当前浮盈亏"
+        elif result["drawdown"] is None:
+            result["drawdown_warning"] = "交易盈亏数据不完整，无法计算账户回撤"
+        if result.get("drawdown_warning") and result["all_clear"]:
+            result.update(all_clear=False, summary="当前账户回撤待核实")
+        return result
+    except Exception as exc:
+        log_silent_fallback("health_report._fetch_protections", exc)
+        return {"all_clear": False, "error": True, "summary": "保护机制检查失败，需核实账户历史"}
 
 
-def _account_initial_capital(manager) -> tuple[Optional[float], str]:
-    """取账户初始资金（review P2 回撤口径）。
+def _fetch_technical_features(
+    positions: list, quotes_map: dict, kline_datalen: int = 60, *, history: DailyHistory | None = None
+) -> dict:
+    """与技术分析入口复用支撑位算法，仅计算体检消费的指标。"""
+    from technical.core import _parse_records, stale_trading_days
+    from technical.factions import support_broken
+    from technical.moving_average import ma_system
+    from technical.trend import support_resistance
+    from common.utils import normalize_quote_code
 
-    统一用落盘的 ``manager._data['total_assets']``，不再把"当前持仓成本"
-    当初始资金（两者口径不一致会产生 969% 假回撤）。缺失/非法时返回
-    (None, "missing")，由调用方显式标注降级，而不是无声退化。
-    """
-    data = getattr(manager, "_data", None) or {}
-    try:
-        value = data.get("total_assets")
-        if value is None:
-            raise ValueError("total_assets missing")
-        number = float(value)
-        if math.isfinite(number) and number > 0:
-            return number, "total_assets"
-    except (TypeError, ValueError, OverflowError, AttributeError):
-        pass
-    return None, "missing"
-
-
-def _fetch_technical_features(positions: list, quotes_map: dict, kline_datalen: int = 60) -> dict:
-    """批量调用 technical.py 拉取持仓技术特征（H1 集成）。
-
-    返回 {code: {breakdown: bool, stop_loss_pct: float, support: float}}。
-    单只失败不中断整体（按 code 容错）。
-    拉取失败时该 code 不会被加入返回 dict（调用方按 absence 视为"无技术信号"）。
-    """
-    # scripts/technical.py 是顶层模块，scripts/technical/ 是同名包。
-    # Python "包优先于同名模块"，直接 import 会拿到包。必须用 importlib
-    # 显式加载 scripts/technical.py 顶层文件才能拿到 TechnicalInput / _compute_all。
-    import importlib.util
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location(
-        "portfolio_technical_top",
-        Path(__file__).resolve().parent.parent / "technical.py",
-    )
-    assert spec is not None and spec.loader is not None
-    tech_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tech_mod)
-    TechnicalInput = tech_mod.TechnicalInput
-    _compute_all = tech_mod._compute_all
-
-    result: dict = {}
-    for p in positions:
-        code = p.get("code", "")
-        if not code:
+    history = history or DailyHistory(kline_datalen)
+    prices = quote_prices(quotes_map)
+    result = {}
+    for position in positions:
+        code = position.get("code")
+        price = prices.get(normalize_quote_code(code)) if code else None
+        if price is None:
             continue
         try:
-            from data import get_kline
-
-            bars = get_kline(code, 240, kline_datalen, use_cache=True)
-            if not bars or len(bars) < 20:
+            bars, _ = history.window(code, kline_datalen)
+            if not bars or stale_trading_days(history.day(bars[-1])) > 3:
                 continue
-            closes = [b["close"] for b in bars]
-            opens = [b["open"] for b in bars]
-            highs = [b["high"] for b in bars]
-            lows = [b["low"] for b in bars]
-            volumes = [b["volume"] for b in bars]
-            quote = quotes_map.get(code, {})
-            inp = TechnicalInput(
-                closes=closes,
-                opens=opens,
-                highs=highs,
-                lows=lows,
-                volumes=volumes,
-                records=bars,
-                board="",
-                quote=quote,
-                args=None,
-            )
-            features = _compute_all(inp)
-            # 与 technical.py:330-338 一致：stop_loss_pct<0 意味着破位
-            stop_loss_pct = features.get("stop_loss_pct", 0) or 0
-            sr = features.get("support_resistance", {}) or {}
-            nearest_support = sr.get("nearest_support")
+            closes, _, highs, lows, _ = _parse_records(bars)
+            if len(closes) < 20 or len(closes) != len(bars):
+                continue
+            sr = support_resistance(closes, highs, lows, ma_system(closes))
+            level = sr.get("nearest_support")
             result[code] = {
-                "breakdown": features.get("breakdown", False),
-                "stop_loss_pct": stop_loss_pct,
-                "nearest_support": nearest_support,
+                "breakdown": support_broken(level, price),
+                "stop_loss_pct": round((price - level) / price * 100, 1) if level else None,
+                "nearest_support": level,
             }
         except Exception as exc:
             log_silent_fallback("health_report._fetch_technical_features", exc)
-            # 拉取/计算失败按"无信号"处理，不抛错
-            continue
     return result
 
 
@@ -379,29 +321,28 @@ def health_report(
     """
     positions = manager.get_positions()
     watchlist = manager.get_watchlist()
-    quotes_map = quotes or {}
-
+    quotes_map = {k: v for k, v in (quotes or {}).items() if isinstance(v, dict) or k == "__as_of__"}
     # 行情缺失判定：无报价 dict、缺 code，或报价存在但 price<=0（review P2）。
     # 原实现只按"code 是否在 quotes_map"判断，price=0 时把全部成本记成真实
     # 亏损（pnl=-总成本），风险评级与盈亏全部失真。
     # 缺报价分两档：整批缺失（failed）vs 部分标的缺失（degraded，市值/盈亏仍必须 None）
+    from portfolio.guardrails import positive_amount
+
     def _quote_price(code: str) -> float:
-        q = quotes_map.get(code, {})
-        try:
-            price = float(q.get("price", 0) or 0) if isinstance(q, dict) else 0.0
-        except (TypeError, ValueError, OverflowError):
-            return 0.0
-        return price if math.isfinite(price) else 0.0
+        return positive_amount(quotes_map.get(code, {}).get("price")) or 0.0
 
     missing_quote_codes = [
         code for p in positions if (code := p.get("code", "")) and (code not in quotes_map or _quote_price(code) <= 0)
     ]
     quotes_all_missing = not quotes_map or (bool(positions) and len(missing_quote_codes) == len(positions))
     quotes_missing = quotes_all_missing or bool(missing_quote_codes)
+    degraded_codes = [p["code"] for p in positions if p.get("code") and _degraded_quote(quotes_map.get(p["code"], {}))]
+    quotes_untrusted = quotes_missing or bool(degraded_codes)
+    unknown_cost = any(positive_amount(p.get("cost")) is None for p in positions)
     # H1 集成：自动调 technical.py 拉 features.breakdown
     # auto_technical=True（默认）时，对每只持仓调 technical 拉 60 根日 K
     # 算 nearest_support + breakdown；失败按 absence 容错
-    if auto_technical and not technical_features and positions:
+    if auto_technical and technical_features is None and positions:
         tech_map = _fetch_technical_features(positions, quotes_map)
     else:
         tech_map = technical_features or {}
@@ -416,31 +357,28 @@ def health_report(
     for p in positions:
         code = p.get("code", "")
         name = p.get("name", code)
-        cost = float(p.get("cost", 0) or 0)
+        cost = positive_amount(p.get("cost")) or 0.0
         qty = int(p.get("quantity", 0) or 0)
         q = quotes_map.get(code, {})
-        price = float(q.get("price", 0) or 0) if q else 0.0
-        change_pct = float(q.get("change_pct", 0) or 0) if q else 0.0
-        # review P1-26：非有限报价按缺失处理，禁止 NaN 流进 JSON/盈亏
-        if not math.isfinite(price):
-            price = 0.0
-        if not math.isfinite(change_pct):
-            change_pct = 0.0
-
-        # review P2：price<=0 / 非有限价一律视为无有效报价——pnl/pnl_pct 置 None，
-        # 不把成本当成"真实亏损"。cost=0（未知成本价）同理不计算虚假盈亏。
-        valid_price = price > 0 and math.isfinite(price)
+        price = _quote_price(code)
+        valid_price = price > 0 and code not in degraded_codes
+        try:
+            change_pct = float(q.get("change_pct")) if valid_price else None
+            if change_pct is not None and not math.isfinite(change_pct):
+                change_pct = None
+        except (TypeError, ValueError, OverflowError):
+            change_pct = None
         cost_value = cost * qty
         mv = price * qty if valid_price else 0.0
-        pnl = (mv - cost_value) if valid_price else None
-        pnl_pct = (pnl / cost_value * 100) if (pnl is not None and cost_value) else None
+        pnl = (mv - cost_value) if valid_price and cost_value > 0 else None
+        pnl_pct = (pnl / cost_value * 100) if pnl is not None else None
 
         total_cost += cost_value
         total_value += mv
 
         # H1 破位判定：technical.breakdown 是权威"技术破位"信号；
         # 成本 -5% 只是"浮亏超成本纪律线"（review P1-10，不得混称破位）。
-        cost_breakdown = bool(cost > 0 and price > 0 and price < cost * breakdown_threshold)
+        cost_breakdown = bool(cost > 0 and valid_price and price < cost * breakdown_threshold)
         tech_breakdown = bool(tech_map.get(code, {}).get("breakdown", False) if code in tech_map else False)
         breakdown = cost_breakdown or tech_breakdown  # 兼容字段：OR 语义保持不变
         if cost_breakdown and tech_breakdown:
@@ -466,13 +404,15 @@ def health_report(
             "code": code,
             "name": name,
             "tags": p.get("tags", []),
-            "price": round(price, 2),
+            "price": round(price, 2) if price > 0 else None,
             "cost": round(cost, 2),
             "qty": qty,
-            "change_pct": round(change_pct, 2),
+            "change_pct": round(change_pct, 2) if change_pct is not None else None,
             "pnl": round(pnl, 0) if pnl is not None else None,
             "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
             "market_value": round(mv, 0) if valid_price else None,
+            "technical_checked": code in tech_map,
+            "nearest_support": tech_map.get(code, {}).get("nearest_support"),
             "quote_ok": quote_ok,
             "is_suspended": is_suspended,
             "breakdown": breakdown,
@@ -486,18 +426,8 @@ def health_report(
         if not quote_ok:
             no_quote_rows.append(row)
 
-    # L17 行情缺失时 total_pnl_pct = None
-    # review P2：price<=0 已计入 missing_quote_codes——此时不得把总成本
-    # 记成"真实亏损"（pnl=-总成本），totals 统一输出 None（降级口径）。
-    if quotes_missing:
-        total_pnl = 0.0
-        total_pnl_pct = None
-    elif total_cost and total_value > 0:
-        total_pnl = total_value - total_cost
-        total_pnl_pct = (total_pnl / total_cost * 100) if total_pnl else 0.0
-    else:
-        total_pnl = -total_cost if total_cost else 0.0
-        total_pnl_pct = None
+    total_pnl = None if quotes_untrusted or unknown_cost else total_value - total_cost
+    total_pnl_pct = total_pnl / total_cost * 100 if total_pnl is not None and total_cost else None
 
     # 自选股状态分级（未持仓标的，不判"已破止损"）
     # target_sell 是目标卖出价（区间上沿），不是止损价；止损只对有成本价的持仓生效。
@@ -506,11 +436,11 @@ def health_report(
         code = w.get("code", "")
         name = w.get("name", code)
         q = quotes_map.get(code, {})
-        price = float(q.get("price", 0) or 0) if q else 0.0
+        price = _quote_price(code) if not _degraded_quote(q) else 0.0
         tb = float(w.get("target_buy", 0) or 0)
         ts = float(w.get("target_sell", 0) or 0)
-        gap_to_buy = round((price - tb) / tb * 100, 2) if tb else None
-        gap_to_sell = round((price - ts) / ts * 100, 2) if ts else None
+        gap_to_buy = round((price - tb) / tb * 100, 2) if tb and price > 0 else None
+        gap_to_sell = round((price - ts) / ts * 100, 2) if ts and price > 0 else None
         # 舍入边界：比较用原始值，展示用舍入值（5.004% 舍入 5.0 不应误判"接近"）
         raw_gap_to_buy = (price - tb) / tb * 100 if tb else None
         raw_gap_to_sell = (price - ts) / ts * 100 if ts else None
@@ -563,7 +493,7 @@ def health_report(
 
     # 集中度（复用 check_concentration 的合并映射逻辑）
     # check_concentration 接受 code -> price 映射，需要从 quote_dict 提取
-    price_map = {code: q.get("price", 0) for code, q in quotes_map.items() if code != "__as_of__"}
+    price_map = None if quotes_untrusted else {p["code"]: _quote_price(p["code"]) for p in positions}
     concentration = manager.check_concentration(
         quotes=price_map,
         top3_limit=top3_limit,
@@ -588,7 +518,9 @@ def health_report(
     if industry_dist:
         top_industry = max(industry_dist.items(), key=lambda x: x[1])
         ind_name, ind_pct = top_industry
-        if ind_pct > industry_limit * 100:
+        if quotes_untrusted:
+            screener_hint = "请补齐持仓行情后复核行业集中度"
+        elif ind_pct > industry_limit * 100:
             # 找对应行业大类推荐的 screener 策略
             # （值必须来自 screener 的合法策略集：balanced/quality_value/
             #   growth_momentum/defensive/turning_point/ma_volume_momentum，
@@ -616,25 +548,7 @@ def health_report(
     else:
         screener_hint = "暂无持仓数据，screener 联动待定"
 
-    # 保护机制三件套（回撤熔断/连亏熔断/冷却期）——v1.24.0 落地但未接线，
-    # 此处接入：交易日志缺失时静默跳过（无历史不代表安全，只是无数据）。
-    # review P2（回撤口径）：初始资金统一取落盘 total_assets，不再用
-    # total_cost（持仓成本）——两者口径不一致会算出荒谬的假回撤。
-    # review P1-11（2026-11-30）：缺 total_assets 时权益口径不可用——回撤熔断
-    # 必须整段禁用（drawdown=None），否则"一笔盈利清仓 + 当前浮亏"的利润曲线
-    # 会算出 260% 假回撤并建议暂停加仓。连亏/冷却期不依赖权益口径，保持可用。
-    # total_pnl_pct 为当前持仓浮动盈亏——并入权益曲线，回撤才能反映浮亏。
-    initial_capital, capital_source = _account_initial_capital(manager)
-    equity_basis_available = capital_source != "missing"
-    protections = _fetch_protections(
-        positions,
-        initial_capital,
-        total_pnl_pct,
-        total_cost,
-        drawdown_enabled=equity_basis_available,
-    )
-    if protections:
-        protections["capital_basis"] = capital_source
+    protections = _fetch_protections(manager, positions, watchlist, total_pnl, total_pnl_pct)
 
     # M8 risk_rating 改自然语言摘要（F6/F9：按类型排序 + 分类型计数）
     # 集中度告警由 check_concentration 带类型返回；旧消费方仍可用 warnings 字符串列表。
@@ -676,16 +590,10 @@ def health_report(
                 f"⏸ {len(no_quote_rows)} 只停牌/无报价：{', '.join(r['name'] for r in no_quote_rows)}（不计入浮亏）",
             )
         )
-    if protections and not protections.get("all_clear", True):
-        warning_items.append(_warning_item("protection", f"🛡️ {protections.get('summary', '保护机制触发')}"))
-    # review P1-11：初始资金缺失必须显式标注降级，且明确 drawdown 不可用
-    if protections and capital_source == "missing":
-        warning_items.append(
-            _warning_item(
-                "drawdown_degraded",
-                "⚠️ 回撤口径降级：缺少 total_assets，无法计算权益回撤" "（回撤熔断已禁用，不再用累计利润曲线触发）",
-            )
-        )
+    if protections.get("triggered") or protections.get("error"):
+        warning_items.append(_warning_item("protection", protections["summary"]))
+    if protections.get("drawdown_warning"):
+        warning_items.append(_warning_item("drawdown_degraded", protections["drawdown_warning"]))
     warning_items.sort(key=lambda item: (item.get("severity", 90), item.get("message", "")))
     warnings = [item["message"] for item in warning_items]
 
@@ -717,8 +625,11 @@ def health_report(
         risk_rating = "；".join(parts) if parts else "组合处于安全区间"
 
     # L17 行情缺失时降级标注
-    if quotes_missing:
-        risk_rating = f"⚠️ 行情缺失（仅基于成本口径）| {risk_rating}"
+    if quotes_untrusted:
+        reason = "行情缺失" if quotes_missing else "行情降级"
+        risk_rating = f"⚠️ {reason}（集中度仅基于成本）| {risk_rating if warnings else '风险待核实'}"
+    if unknown_cost:
+        risk_rating = f"成本未知，盈亏待核实 | {risk_rating}"
 
     # L10: as_of 用 datetime.now() 兜底，保证 SKILL 模板的
     # "📊 我的持仓 (YYYY-MM-DD HH:MM)" 时间戳位始终有值。
@@ -743,19 +654,15 @@ def health_report(
         "regime_hint": regime_hint,
         "screener_hint": screener_hint,
         "protections": protections,
-        "position_ratio": manager.compute_total_position_ratio(
-            {
-                code: float(q.get("price", 0) or 0)
-                for code, q in quotes_map.items()
-                if isinstance(q, dict) and q.get("price")
-            }
-            if quotes_map
-            else None
-        ),
+        "position_ratio": manager.compute_total_position_ratio(price_map),
+        "missing_quote_codes": missing_quote_codes,
+        "degraded_quote_codes": degraded_codes,
+        "account_file": "portfolio_example.json" if manager.is_example else manager._path.name,
+        "unknown_cost": unknown_cost,
         "totals": {
             "cost": round(total_cost, 0),
-            "value": round(total_value, 0) if not quotes_missing else None,
-            "pnl": round(total_pnl, 0) if not quotes_missing else None,
+            "value": round(total_value, 0) if not quotes_untrusted else None,
+            "pnl": round(total_pnl, 0) if total_pnl is not None else None,
             "pnl_pct": (round(total_pnl_pct, 2) if total_pnl_pct is not None else None),
         },
         "type": manager.portfolio_type,
@@ -788,8 +695,9 @@ def health_report(
         field_map={"quote": ()},
         conclusion_keys=(),
         failed=("quote",) if quotes_all_missing else (),
-        degraded=("quote",) if (missing_quote_codes and not quotes_all_missing) else (),
-        row_stats={"quote": (len(missing_quote_codes), len(positions))} if positions else None,
+        degraded=("quote",) if (quotes_untrusted and not quotes_all_missing) else (),
+        events={"quote": ()},
+        row_stats={"quote": (len(set(missing_quote_codes + degraded_codes)), len(positions))} if positions else None,
     )
 
 
@@ -854,8 +762,11 @@ def health_report_markdown(report: dict) -> str:
             f"({totals.get('pnl_pct') or 0:+.2f}%)"
         )
     else:
-        # 行情缺失
-        lines.append(f"总成本 {totals.get('cost', 0):,.0f} | " f"总市值 ⚠️ 行情缺失 | 总盈亏 ⚠️ 行情缺失")
+        reason = "行情降级" if report.get("degraded_quote_codes") else "行情缺失"
+        if report.get("unknown_cost"):
+            lines.append("部分持仓成本未知，总盈亏待核实")
+        else:
+            lines.append(f"总成本 {totals.get('cost', 0):,.0f} | 总市值 ⚠️ {reason} | 总盈亏 ⚠️ {reason}")
     lines.append("")
 
     # 保护机制三件套（回撤熔断/连亏熔断/冷却期）
@@ -865,10 +776,19 @@ def health_report_markdown(report: dict) -> str:
         lines.append("")
         dd = protections.get("drawdown")
         losses = protections.get("losses") or {}
+        if protections.get("capital_basis") in ("initial_capital", "total_assets"):
+            lines.append(f"- 期初权益 {protections['initial_capital']:,.2f} 元（{protections['capital_basis']}）")
+        if protections.get("drawdown_warning"):
+            lines.append(f"- {protections['drawdown_warning']}")
+        if protections.get("breaker"):
+            lines.append(f"- 已生效熔断：{protections['breaker']['message']}")
         if dd and dd.get("message"):
             emoji = "🔴" if dd.get("triggered") else "🟢"
             lines.append(f"- {emoji} 回撤熔断: {dd['message']}")
-        elif protections.get("drawdown_unavailable") == "missing_equity_basis":
+        elif (
+            not protections.get("drawdown_warning")
+            and protections.get("drawdown_unavailable") == "missing_equity_basis"
+        ):
             # P1-11：缺 total_assets 时不显示任何回撤百分比，只显式说不可用
             lines.append("- ⏸ 回撤熔断: 缺少 total_assets，无法计算权益回撤（已禁用）")
         if losses.get("message"):
@@ -963,7 +883,7 @@ def health_report_markdown(report: dict) -> str:
     regime_age = report.get("regime", {}).get("age_minutes")
     regime_str = f"regime_state {regime_age}分钟前" if regime_age is not None else "regime_state 未知"
     lines.append(f"📅 行情 {as_of} | 持仓 {data_mtime or 'N/A'} | {regime_str}")
-    lines.append("🔌 数据源：tencent（行情）+ portfolio.json（持仓）")
+    lines.append(f"持仓数据源：{report.get('account_file', '未提供')}")
     lines.append("📜 免责声明：本工具非证券投资咨询业务持牌机构，输出为数据汇总与个人研判参考，不构成投资建议。")
 
     return "\n".join(lines)
@@ -979,7 +899,9 @@ def health_summary_markdown(report: dict) -> str:
     `--full` 才展开持仓表/自选股/保护机制明细。定位上默认入口只回答
     "我的持仓现在有没有问题、我要做什么"，详细数据留给显式展开。
     """
-    lines: list[str] = []
+    from common import data_quality as dq
+
+    lines = [dq.render_header(report.get("data_quality")), ""]
     type_label = report.get("type", "持仓")
     as_of = report.get("as_of", "")
     lines.append(f"## 📊 我的{type_label}（{as_of}）")
@@ -996,7 +918,10 @@ def health_summary_markdown(report: dict) -> str:
             f"{totals.get('pnl') or 0:+,.0f} ({totals.get('pnl_pct') or 0:+.2f}%)"
         )
     else:
-        lines.append("**盈亏**: ⚠️ 行情缺失，仅成本口径可用")
+        reason = "行情降级" if report.get("degraded_quote_codes") else "行情缺失"
+        if report.get("unknown_cost"):
+            reason = "持仓成本未知"
+        lines.append(f"**盈亏**: ⚠️ {reason}，盈亏待核实")
 
     positions = report.get("positions", [])
     changes = [p for p in positions if p.get("change_pct") is not None]
@@ -1005,7 +930,7 @@ def health_summary_markdown(report: dict) -> str:
         down = sum(1 for p in changes if p["change_pct"] < 0)
         worst = min(changes, key=lambda p: p["change_pct"])
         drag = f"{worst['name']} {worst['change_pct']:+.2f}%"
-        lines.append(f"**今日**: 涨 {up} / 跌 {down}，最大拖累 {drag}")
+        lines.append(f"**今日**: 涨 {up} / 跌 {down}，最低涨跌幅 {drag}")
     lines.append("")
 
     warnings = report.get("warnings") or []
@@ -1038,6 +963,8 @@ def health_summary_markdown(report: dict) -> str:
             lines.append(f"- {message}")
         if len(warnings) > len(shown):
             lines.append(f"- …另 {len(warnings) - len(shown)} 项，见 `--full`")
+    elif positions and (not report.get("data_quality", {}).get("conclusions_allowed") or report.get("unknown_cost")):
+        lines.append("- 估值不完整，请先核实报价与持仓成本")
     else:
         lines.append("- 无，组合在阈值内")
     lines.append("")

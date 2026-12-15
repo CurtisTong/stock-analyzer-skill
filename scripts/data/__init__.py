@@ -432,7 +432,7 @@ def get_kline(
     # P0-2：显式要求复权口径时把它编入缓存键，前复权/不复权互不污染。
     # 默认 adjust="" 保持旧键语义（不破坏既有缓存与调用方）。
     requested_adjust = (adjust or "").strip().lower()
-    key_params: dict[str, Any] = {"scale": scale, "datalen": datalen}
+    key_params: dict[str, int | str] = {"scale": scale, "datalen": datalen}
     if requested_adjust:
         key_params["adjust"] = requested_adjust
     key = cache.cache_key_for_stock("kline", code, **key_params)

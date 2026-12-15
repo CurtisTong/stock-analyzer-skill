@@ -1,17 +1,14 @@
 """东方财富事件日历数据源（财报披露、解禁、分红、增减持、违规）。"""
 
 import json
+from dataclasses import dataclass
 from datetime import timedelta
 
 from dev.clock import now
 
 from common import BaseFetcher, http_get, to_float, strip_prefix
-from common.exceptions import (
-    NetworkError,
-    RateLimitError,
-    HTTPStatusError,
-    ParseError,
-)
+from common.exceptions import ParseError, RateLimitError
+from common.exceptions.silent_fallback import log_silent_fallback
 
 # 单次抓取最大页数（防失控，pageSize=50，理论上限 1000 条记录）
 MAX_PAGES = 20
@@ -32,42 +29,79 @@ SHAREHOLDER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get?sortColu
 VIOLATION_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get?sortColumns=PUNISH_DATE&sortTypes=-1&pageSize=50&pageNumber={page}&reportName=RPT_PUNISH_DETAIL&columns=SECURITY_CODE,SECURITY_NAME_ABBR,PUNISH_DATE,PUNISH_CONTENT,PUNISH_REASON,REGULATOR&filter=(SECURITY_CODE='{code}')"
 
 
-def _fetch_all_pages(build_url, timeout: int, retry: int):
-    """分页抓取东财 datacenter API，累积所有页的 result.data。
+@dataclass
+class _EventPages:
+    records: list[dict]
+    truncated: bool = False
+    error: str | None = None
 
-    Args:
-        build_url: 接收页码 page(int)、返回完整请求 URL 的回调。
-        timeout / retry: 透传给 http_get。
+    def result(self, kind, items, include_empty):
+        # 单独调用 fetch 时保留原有空结果接口，聚合查询需要显式的成功空响应。
+        if not self.records and not include_empty:
+            return None
+        result = {"type": kind, "items": items, "truncated": self.truncated}
+        if self.error:
+            result["error"] = self.error
+        return result
 
-    Returns:
-        (all_records, truncated): all_records 为累积的原始记录列表；
-        truncated 表示实际总页数超过 MAX_PAGES 而被截断。
 
-    Note:
-        网络/限速/HTTP 异常向上抛出（触发熔断），与单页实现保持一致；
-        仅 json.JSONDecodeError 会中断循环并保留已累积记录。
-    """
-    all_records = []
-    page = 1
-    total_pages = 1
-    while page <= total_pages and page <= MAX_PAGES:
-        raw = http_get(build_url(page), timeout=timeout, max_retries=retry)
+def _parse_page(raw, *, forecast):
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise ParseError("", "event", "响应不是有效 JSON") from exc
+    # 预告接口可能省略 success，但显式失败仍须拦截。
+    if not isinstance(data, dict) or data.get("success", forecast) is not True:
+        raise ParseError("", "event", "接口未返回成功状态")
+    result = data.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+        raise ParseError("", "event", "缺少有效的 result.data")
+    records = result["data"]
+    pages = result.get("pages", 1)
+    if type(pages) is not int or pages < 0 or (pages == 0 and records):
+        raise ParseError("", "event", "无效的分页信息")
+    count = result.get("count")
+    if count is not None and (type(count) is not int or count < 0 or (count > 0 and not records)):
+        raise ParseError("", "event", "记录总数与响应不符")
+    for row in records:
+        code = row.get("SECURITY_CODE") if isinstance(row, dict) else None
+        if not isinstance(code, str) or not code.isdigit():
+            raise ParseError("", "event", "事件记录缺少有效证券代码")
+    return records, pages, count
+
+
+def _fetch_all_pages(url, timeout, retry, *, get, max_pages, forecast=False):
+    """首屏失败抛给熔断器，后续失败保留前页并明确标记不完整。"""
+    result = _EventPages([])
+    for page in range(1, max_pages + 1):
         try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            break
-        if not data or data.get("success") is not True:
-            break
-        result = data.get("result", {}) or {}
-        if page == 1:
-            # eastmoney datacenter 返回 result.pages；缺失时默认只取第一页
-            total_pages = result.get("pages", 1) or 1
-        records = result.get("data", []) or []
-        if not records:
-            break
-        all_records.extend(records)
-        page += 1
-    return all_records, total_pages > MAX_PAGES
+            raw = get(url.format(page=page), timeout=timeout, max_retries=retry)
+            records, pages, count = _parse_page(raw, forecast=forecast)
+            if page == 1:
+                total_pages, total_count = pages, count
+            if pages != total_pages or (not records and total_pages > 1):
+                raise ParseError("", "event", "分页不完整")
+        except Exception as exc:
+            if not result.records:
+                raise
+            log_silent_fallback("eastmoney_event.partial_page", exc, extra_context={"page": page})
+            result.error = event_error_reason(exc)
+            return result
+        result.records.extend(records)
+        if page >= total_pages:
+            if total_count is not None and len(result.records) != total_count:
+                result.error = "parse_error"
+            return result
+    result.truncated = True
+    return result
+
+
+def event_error_reason(exc):
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    if isinstance(exc, ParseError):
+        return "parse_error"
+    return "fetch_failed"
 
 
 class EarningsCalendarFetcher(BaseFetcher):
@@ -84,19 +118,10 @@ class EarningsCalendarFetcher(BaseFetcher):
         start_date = now().strftime("%Y-%m-%d")
 
         url = EARNINGS_URL.format(start_date=start_date, end_date=end_date, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
-            raise
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES)
 
         items = []
-        for r in result_data:
+        for r in pages.records:
             item = {
                 "code": r.get("SECURITY_CODE", ""),
                 "name": r.get("SECURITY_NAME_ABBR", ""),
@@ -108,7 +133,7 @@ class EarningsCalendarFetcher(BaseFetcher):
                 continue
             items.append(item)
 
-        return {"type": "earnings", "items": items, "truncated": truncated}
+        return pages.result("earnings", items, kwargs.get("include_empty", False))
 
 
 class LockupCalendarFetcher(BaseFetcher):
@@ -125,19 +150,10 @@ class LockupCalendarFetcher(BaseFetcher):
         start_date = now().strftime("%Y-%m-%d")
 
         url = LOCKUP_URL.format(start_date=start_date, end_date=end_date, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
-            raise
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES)
 
         items = []
-        for r in result_data:
+        for r in pages.records:
             item = {
                 "code": r.get("SECURITY_CODE", ""),
                 "name": r.get("SECURITY_NAME_ABBR", ""),
@@ -150,7 +166,7 @@ class LockupCalendarFetcher(BaseFetcher):
                 continue
             items.append(item)
 
-        return {"type": "lockup", "items": items, "truncated": truncated}
+        return pages.result("lockup", items, kwargs.get("include_empty", False))
 
 
 class DividendCalendarFetcher(BaseFetcher):
@@ -167,19 +183,10 @@ class DividendCalendarFetcher(BaseFetcher):
         start_date = now().strftime("%Y-%m-%d")
 
         url = DIVIDEND_URL.format(start_date=start_date, end_date=end_date, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
-            raise
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES)
 
         items = []
-        for r in result_data:
+        for r in pages.records:
             item = {
                 "code": r.get("SECURITY_CODE", ""),
                 "name": r.get("SECURITY_NAME_ABBR", ""),
@@ -192,7 +199,7 @@ class DividendCalendarFetcher(BaseFetcher):
                 continue
             items.append(item)
 
-        return {"type": "dividend", "items": items, "truncated": truncated}
+        return pages.result("dividend", items, kwargs.get("include_empty", False))
 
 
 class ShareholderChangeFetcher(BaseFetcher):
@@ -208,19 +215,10 @@ class ShareholderChangeFetcher(BaseFetcher):
             return None
         clean_code = strip_prefix(code)
         url = SHAREHOLDER_URL.format(code=clean_code, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
-            raise
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES)
 
         items = []
-        for r in result_data:
+        for r in pages.records:
             # review 3.1-P1-11：default=None 区分"缺失/-"与真实 0，四分支判定方向
             change_num = to_float(r.get("CHANGE_NUM"), default=None)
             if change_num is None:
@@ -245,7 +243,7 @@ class ShareholderChangeFetcher(BaseFetcher):
                 }
             )
 
-        return {"type": "shareholder", "items": items, "truncated": truncated}
+        return pages.result("shareholder", items, kwargs.get("include_empty", False))
 
 
 class ViolationFetcher(BaseFetcher):
@@ -261,19 +259,10 @@ class ViolationFetcher(BaseFetcher):
             return None
         clean_code = strip_prefix(code)
         url = VIOLATION_URL.format(code=clean_code, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
-            raise
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES)
 
         items = []
-        for r in result_data:
+        for r in pages.records:
             items.append(
                 {
                     "code": r.get("SECURITY_CODE", ""),
@@ -285,7 +274,7 @@ class ViolationFetcher(BaseFetcher):
                 }
             )
 
-        return {"type": "violation", "items": items, "truncated": truncated}
+        return pages.result("violation", items, kwargs.get("include_empty", False))
 
 
 __all__ = [

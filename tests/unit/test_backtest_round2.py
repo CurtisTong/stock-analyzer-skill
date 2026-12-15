@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from data.types import FinanceRecord, KlineBar  # noqa: E402
+from strategies.oos_validation import universe_fingerprint  # noqa: E402
 
 # ═══════════════════════════════════════════════════════════════
 # 公共构造/桩
@@ -152,12 +153,20 @@ def _iso_days_ago(days: float) -> str:
     return (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
 
 
-def _pool(win=60.0, n=60, ret=5.0, fp="bbbb2222", validated_at=None) -> dict:
+def _assert_validation(entry: dict, *, cross_pool: bool) -> None:
+    assert entry["validation_status"] == "in_sample"
+    assert entry["cross_pool_verified"] is cross_pool
+    assert entry["time_oos_verified"] is False
+
+
+def _pool(win=60.0, n=60, ret=5.0, validated_at=None) -> dict:
+    codes = [f"sz{i:06d}" for i in range(1, n + 1)]
     pool = {
         "win_rate_pct": win,
         "n_stocks": n,
         "total_return_pct": ret,
-        "universe_fingerprint": fp,
+        "universe_fingerprint": universe_fingerprint(codes),
+        "effective_universe_codes": codes,
     }
     if validated_at is not None:
         pool["validated_at"] = validated_at
@@ -173,6 +182,7 @@ def _strategy_results(win=60.0, n=60, ret=5.0) -> list[dict]:
         {
             "strategy": "balanced",
             "effective_universe_size": n,
+            "effective_universe_codes": [f"sh{600000 + i}" for i in range(n)],
             "result": {
                 "win_rate_pct": win,
                 "total_return_pct": ret,
@@ -210,17 +220,17 @@ class TestOosWriteSideTtl:
         _run_update()
         data = json.loads(oos_file.read_text(encoding="utf-8"))
         entry = data["balanced"]
-        assert entry["validation_status"] == "in_sample"
+        _assert_validation(entry, cross_pool=False)
         assert "结果已过期" in entry["validation_note"]
         assert "large" in entry["validation_note"]
 
         # 读写两侧口径一致：读侧重算同样 in_sample
         from strategies.registry import get_validation
 
-        assert get_validation("balanced")["validation_status"] == "in_sample"
+        _assert_validation(get_validation("balanced"), cross_pool=False)
 
     def test_fresh_pools_upgraded_on_write(self, oos_file):
-        """两池都新鲜且达标 → 写侧 oos_verified（TTL 不误杀新池）。"""
+        """两池都新鲜且达标，写侧跨池通过，仍属时间样本内。"""
         now = _iso_days_ago(0)
         _write_oos(
             oos_file,
@@ -235,14 +245,19 @@ class TestOosWriteSideTtl:
         _run_update()
         data = json.loads(oos_file.read_text(encoding="utf-8"))
         entry = data["balanced"]
-        assert entry["validation_status"] == "oos_verified"
+        _assert_validation(entry, cross_pool=True)
         # 池级时间戳都在，且没有"新鲜度未校验"的旧提示
         assert "新鲜度未校验" not in entry["validation_note"]
         assert set(entry["pools"]) == {"default", "large"}
+        assert entry["pools"]["large"]["validated_at"] == now
+        default = entry["pools"]["default"]
+        assert datetime.fromisoformat(default["validated_at"])
+        assert default["effective_universe_codes"] == _strategy_results()[0]["effective_universe_codes"]
+        assert default["universe_fingerprint"] == universe_fingerprint(default["effective_universe_codes"])
 
         from strategies.registry import get_validation
 
-        assert get_validation("balanced")["validation_status"] == "oos_verified"
+        _assert_validation(get_validation("balanced"), cross_pool=True)
 
     def test_legacy_top_level_timestamp_migrated_to_pools(self, oos_file):
         """旧格式只有顶层 validated_at：写入前迁移到池明细，过期则判 in_sample。"""
@@ -262,7 +277,7 @@ class TestOosWriteSideTtl:
         data = json.loads(oos_file.read_text(encoding="utf-8"))
         entry = data["balanced"]
         assert entry["pools"]["large"]["validated_at"] == old, "旧顶层时间戳必须迁移到池明细"
-        assert entry["validation_status"] == "in_sample"
+        _assert_validation(entry, cross_pool=False)
         assert "结果已过期" in entry["validation_note"]
 
     def test_missing_timestamp_keeps_in_sample(self, oos_file):
@@ -279,7 +294,7 @@ class TestOosWriteSideTtl:
         _run_update()
         data = json.loads(oos_file.read_text(encoding="utf-8"))
         entry = data["balanced"]
-        assert entry["validation_status"] == "in_sample"
+        _assert_validation(entry, cross_pool=False)
         assert "validated_at" in entry["validation_note"]
 
 
