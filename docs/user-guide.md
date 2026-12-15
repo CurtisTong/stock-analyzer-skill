@@ -1,483 +1,214 @@
-<!-- markdownlint-disable MD040 -->
-
 # 使用者指南
 
-> **你不需要看完整份指南**——挑一个目标进去就行，剩下的按需翻。
+首次使用请先完成[安装和行情检查](quick-start.md)。本页的 `/` 命令在客户端对话框中输入，`python3` 命令在项目根目录的终端中运行。你也可以直接描述问题、股票代码和时间范围。
 
-## 🎯 TL;DR · 核心 skill 一句话表
+## 按任务选择命令
 
-命令列都是**可直接复制**的示例（换成你关心的股票/板块即可）：
+| 我想做什么 | 在对话框输入 | 先看哪一项 |
+| --- | --- | --- |
+| 检查持仓风险 | `/portfolio health` | 账户类型、报价覆盖、持仓集中度 |
+| 回顾今天的市场 | `/market quick` | 指数与个股涨跌分布是否一致 |
+| 比较同行公司 | `/sector 消费 compare` | 同期估值、经营表现和股价相对强弱 |
+| 快速了解一只股票 | `/stock sh600519 quick` | 影响判断的主要证据和风险 |
+| 只看技术指标 | `/stock-technical sh600519 --quick` | 趋势、成交量和关键价位 |
+| 分析财务质量 | `/research financial 分析贵州茅台的财务质量` | 利润能否转化为经营现金流 |
+| 筛选候选股 | `/screener --strategy balanced --top 5` | 哪些股票通过筛选，哪些被剔除，原因是什么 |
+| 检验选股策略 | `/backtest --all --benchmark sh000300` | 计入交易成本后的收益、最大回撤与基准差异 |
+| 在浏览器中练习记账 | `/portfolio-web --virtual --no-notify` | 是否为模拟账户，通知是否已关闭 |
+| 用自然语言记账 | “在模拟盘记录买入 100 股贵州茅台，每股 1,200 元” | 确认前核对账户、代码、数量和单价 |
+| 理解指标 | `/learn 什么是市盈率` | 计算口径、适用范围和常见误读 |
+| 查找其他命令 | `/stock-help` | 按场景定位技能和参数 |
 
-| 你的目标              | 命令                                  | 一句话价值                              |
-| --------------------- | ------------------------------------- | --------------------------------------- |
-| 🔍 找几只值得关注的股票 | `/screener`                           | 6 策略 × 9 因子维度 → 候选池 + 跟踪清单 |
-| 📊 看今天大盘涨跌     | `/market quick`                       | 三大指数 + 板块 Top3 + 一句话策略       |
-| 💼 看看我的持仓       | `/portfolio health`                   | 涨跌 + 板块集中度 + 风险预警 + 调仓建议 |
-| 🎯 分析一只股票       | `/stock sh600519 quick`               | 单股 5 层分析 / 8 位专家圆桌 / 纯技术面 |
-| 🌐 某个板块怎么样     | `/sector 白酒 overview`               | 板块全景 + 标的对比 + 板块内筛选        |
-| 🔬 深度研究一只股票   | `/research financial 分析贵州茅台财务质量` | 财务建模 + 排雷 + DCF + 投资建议   |
-| 🧪 验证选股策略       | `/backtest --all`                     | 胜率 + 收益 + 夏普 + 回撤 + 基准对比    |
-| 📚 学投资基础         | `/learn 什么是PE`                     | PE/ROE/MACD/均线/缠论 系统化学习路径    |
-| ❓ 不知道哪个命令      | `/stock-help`                         | 场景入口 + 全部命令一览                 |
+本文中的股票、价格和数量仅用于演示。研究结论不构成投资建议，记账操作只更新本地记录，不会向券商下单。
 
-> ⚠️ **风险提示**：本指南及所有输出示例中出现"买入 / 卖出 / 止损 / 仓位 / 目标价"等字样，均为演示，**仅供参考，不构成投资建议**。投资有风险，决策需谨慎。
+## 如何阅读报告
 
-## 🗺️ 4 个组合使用场景
+1. **确认分析对象。** 核对证券名称、代码、账户类型和统计区间。尽量使用带交易所前缀的代码，例如 `sh600519`（沪市）和 `sz000858`（深市）。输入六位数字时会推断市场，简称有歧义时请提供完整代码。
+2. **检查数据是否够用。** 查看数据来源、时间和覆盖率。查询两只股票只返回一只时，`1/2` 表示有一只缺少报价。此时无法比较两只股票的涨跌。`N/A` 或空值表示缺失，不能当作 0。
+3. **区分事实、估算和假设。** 收盘价是观测值，估值模型给出的是估算值，压力测试展示的是假设情景。若报告标记 `conclusions_allowed=false`，只核对已知事实、影响和待补数据，暂缓方向判断。
+4. **记录复核条件。** 例如，当判断依赖利润改善时，应同时核对下一期财报中的利润和经营现金流。若两者变化方向相反，需要重新检查盈利质量。
 
-> **按问题选深度**：想快速看要点用 `quick`，需要五层证据用 `full`，想看专家分歧用 `debate`，只看指标用 `technical`，财务建模或完整研究用 `research`。可以直接描述任务，无需逐级执行。
+## 大盘复盘和板块比较
 
-### 场景 A：自上而下选股（最常用）
+| 命令 | 适合回答的问题 |
+| --- | --- |
+| `/market quick` | 主要指数怎么走？上涨是否集中在少数行业？ |
+| `/market full` | 市场风格、资金流向与板块表现能否相互印证？ |
+| `/market intraday` | 盘中哪些时段出现了明显变化？ |
+| `/sector 消费 overview` | 消费板块的整体表现和估值如何？ |
+| `/sector 消费 compare` | 板块内哪些公司的表现存在明显差异？ |
+| `/sector 消费 stock` | 板块内有哪些候选公司值得进一步核对？ |
+| `/sector 消费 stock 贵州茅台` | 贵州茅台的经营、估值和走势与同行相比如何？ |
 
-```
-market → sector → screener → stock → technical → portfolio
-```
+**市场宽度**描述上涨和下跌的股票各有多少。指数上涨时，若上涨家数占比仍低，涨势可能集中在权重较大的股票。市场宽度缺失时，板块排行榜只能说明板块间的相对表现。
 
-1. `/market quick` — 了解市场状态（进攻 / 均衡 / 防守）
-2. `/sector AI算力 overview` — 找当前资金偏好
-3. `/screener --sector AI算力 --strategy quality_value` — 板块内筛选
-4. `/stock sh600519 quick` — 快速分析候选
-5. `/stock sh600519 technical` — 确认买点 / 止损位
-6. `/portfolio` — 决定是否纳入持仓、仓位多少
+## 单股分析和专家圆桌
 
-### 场景 B：诊断现有持仓
+`/stock sh600519` 默认给出快评。需要完整证据或多空分歧时，可以直接指定模式。
 
-```
-portfolio → stock → technical
-```
+| 命令 | 报告内容 |
+| --- | --- |
+| `/stock sh600519 quick` | 关键依据、主要风险和观察条件 |
+| `/stock sh600519 full` | 逐项分析基本面、估值、技术面、板块和风险收益比，列出支持依据、相反信号及失效条件 |
+| `/stock sh600519 debate` | 汇总长线组和短线组的观点、投票、主要分歧及风险 |
+| `/stock sh600519 debate 长线` | 仅讨论成长性、估值、行业、宏观与风险等长线问题 |
+| `/stock sh600519 debate 短线` | 仅讨论题材、市场情绪和价格动量 |
 
-1. `/portfolio health` — 持仓健康度（涨跌 + 板块集中度 + 风险）
-2. `/stock sh600519 debate` — 听 8 位 active 专家辩论
-3. `/stock sh600519 technical` — 确认技术面是否破位
+圆桌由 5 个长线角色和 3 个短线角色组成。阅读时先看双方使用的时间尺度和证据，再看汇总结果。票数不能换算成上涨概率。若当前环境缺少量化投票工具，报告会区分定性讨论与实际投票。
 
-### 场景 C：挖掘板块机会
+**预测记录。** 正式 `debate` 命令在数据允许时会记录预测，供后续校准。自然语言试算默认不写入预测。只想查看分歧时，可以说“请长短线专家讨论 sh600519，这次只做试算”。
 
-```
-market → sector → screener
-```
+### 技术分析
 
-1. `/market` — 看今日板块 Top3 / Bot3
-2. `/sector 白酒 overview` — 板块全景
-3. `/sector 白酒 compare` — 板块内核心标的横向对比
+只研究走势时，可用 `/stock sh600519 technical` 或 `/stock-technical sh600519`。技术指标取决于数据周期和复权方式，比较两份报告前应先核对这两项。
 
-### 场景 D：深度研究单股
+| 命令 | 查看内容 |
+| --- | --- |
+| `/stock-technical sh600519 --quick` | 趋势、量价、支撑和阻力摘要 |
+| `/stock-technical sh600519` | 均线、MACD、KDJ、布林带和 RSI 等指标 |
+| `/stock-technical sh600519 --classify` | 加入个股分类、缠论结构、K 线形态和市场环境分析 |
+| `/stock-technical sh600519 --chip` | 附加持仓成本分布估算。该分布由行情推算，无法反映每个账户的真实成本 |
 
-```
-stock debate → research financial → research report
-```
+### 财务分析与研究报告
 
-1. `/stock sh600519 debate` — 8 位专家圆桌 + 最终方向
-2. `/research financial 分析贵州茅台财务质量` — 财务建模 / 杜邦 / DCF
-3. `/research report 研究贵州茅台，给一份完整投资报告` — 全维度投资研究报告
+- 想知道利润增长来自哪里，可用 `/research financial 分析贵州茅台的盈利质量，比较净利润和经营现金流`。需要估值时，可以要求列出现金流折现模型（DCF）的增长率、折现率和情景假设。
+- 想把公司、行业、估值和风险放在一起评估，可用 `/research report 研究贵州茅台的竞争优势和主要风险，列出可能推翻判断的证据`。
 
-> 想看"持仓再平衡"等更多流程？见下方 [完整使用流程](#完整使用流程自下而上--再平衡--研究报告) 段。
+**常用指标。** 市盈率（PE）为股价除以每股收益，比较时要使用同一盈利口径。净资产收益率（ROE）衡量股东权益产生利润的效率，高杠杆也可能推高这一指标。市盈率相对盈利增长比率（PEG）将估值与盈利增速联系起来，增速为负或接近 0 时解释价值有限。更多术语见[分析方法](../methodology.md)。
 
-## 股票代码格式
+## 持仓管理
 
-支持以下格式输入股票代码：
+### 区分实盘、模拟盘和示例持仓
 
-| 格式        | 示例       | 说明           |
-| ----------- | ---------- | -------------- |
-| `sh` + 代码 | `sh600519` | 上海证券交易所 |
-| `sz` + 代码 | `sz000858` | 深圳证券交易所 |
-| 纯数字      | `600519`   | 自动推断交易所 |
-| 股票名称    | `贵州茅台` | 按名称模糊匹配 |
+| 类型 | 本地文件 | 使用方式 |
+| --- | --- | --- |
+| 实盘记录 | `scripts/data/portfolio.json` | 默认账户。只录入自己核对过的持仓 |
+| 模拟盘 | `scripts/data/portfolio_virtual.json` | 操作和查询时都加 `--virtual` |
+| 示例持仓 | `scripts/data/portfolio_example.json` | 缺少实盘文件时可能展示，仅供熟悉报告格式 |
 
-## 技能概览
-
-| Skill     | 命令（可复制示例）                       | 用途         | 模式 / 更多选项                           |
-| --------- | ---------------------------------------- | ------------ | ----------------------------------------- |
-| stock     | `/stock sh600519 quick`                  | 单股分析     | 五层框架¹ + 专家圆桌²；另有 full / debate |
-| market    | `/market quick`                          | 大盘复盘     | 指数+板块+风格+资金；另有 full / intraday |
-| sector    | `/sector 白酒 overview`                  | 板块分析     | 标的对比+多空博弈；另有 compare / stock   |
-| portfolio | `/portfolio health`                      | 持仓健康检查 | 涨跌+支撑+风险预警；另有 rebalance        |
-| screener  | `/screener --strategy balanced --top 5`  | 选股策略系统 | 多因子筛选+硬过滤³+候选池；另有 init      |
-| research  | `/research financial 分析贵州茅台财务质量` | 深度研究   | 财务建模 / 市场研究 / 尽调 / 估值         |
-| backtest  | `/backtest --all`                        | 策略回测     | 历史胜率+收益验证；另有 --strategy / --days |
-| stock-help | `/stock-help`                            | 使用说明     | 场景入口 + 显示所有可用 skills            |
-| stock-technical | `/stock-technical sh600519`        | 纯技术分析   | 均线/MACD/KDJ/BOLL/RSI/缠论/战法          |
-| portfolio-web | `/portfolio web`                     | Web 录入     | HTTP API :8765，浏览器/手机录入           |
-| portfolio-natural | 自然语言持仓操作                  | 持仓 NL 映射 | 我买了/减仓/破位止损 → 命令               |
-| learn     | `/learn 什么是PE`                        | 投资学习     | PE/ROE/MACD/缠论 系统化学习路径           |
-
-> **术语说明**：
->
-> - ¹ **五层框架**：基本面/估值/技术面/板块/风险收益比，详见 [../methodology.md](../methodology.md)
-> - ² **专家圆桌**：16 份专家人设（8 active + 8 legacy），`debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）；8 位 legacy 已合并入 active 视角
-> - ³ **硬过滤**：排除 ST 股、低成交额（主板≥5000万、创业板/科创板≥3000万、北交所≥1000万）、低市值（主板≥40亿、创业板/科创板≥20亿、北交所≥10亿）标的
-> - ⁴ **缠论**：基于走势中枢和买卖点的技术分析方法
-> - ⁵ **本土战法**：A 股特色 K 线形态（如涨停板、连板、断板等）
-> - **PE（市盈率）**：股价 ÷ 每股盈利，粗略理解成"按当前利润多少年回本"，要和同行比才有意义。**ROE（净资产收益率）**：公司用股东的钱赚钱的效率，价值派最看重的单一指标。**PEG**：PE ÷ 盈利增速，通常 <1 视为增长与估值匹配。三者详见 [methodology.md](../methodology.md) 附录，或随时用 `/learn`。
-> - **胜率**：历史信号中盈利次数占比。⚠️ **样本内胜率不能外推**——目前多数策略的外样本状态仍为 `in_sample`，详见 [strategy-validation.md](strategy-validation.md)。
-
-## 初始化股票池 (/screener init)
-
-命令格式：`/screener init [force|default|top N]`
-
-为 A 股各板块初始化前 20 只活跃股票，供选股、板块分析等 skill 使用。
-
-### 自动初始化（推荐）
-
-```
-/screener init
-```
-
-首次运行自动初始化，已有数据时跳过。**零配置可用**：无需任何 token 或 API 密钥。
-
-### 强制刷新
-
-```
-/screener init force
-```
-
-强制重新初始化，联网获取最新数据。
-
-### 离线模式
-
-```
-/screener init default
-```
-
-使用预置默认数据，不访问 API，适合离线环境。
-
-### 自定义数量
-
-```
-/screener init top 30
-```
-
-每板块取 Top 30 只股票（默认 20）。
-
-### 数据源优先级
-
-1. 东方财富 push2 API（联网获取最新数据）
-2. 预置默认数据（`sector_stocks.default.json`，离线可用）
-
-无 token 时自动尝试免费访问 API，失败时自动 fallback 到预置数据。
-
-## 单股分析 (/stock)
-
-用法：`/stock sh600519 full`（把 sh600519 换成你的股票；模式可用 quick / full / debate）
-
-### quick 模式（3 分钟快评）
-
-```
-/stock sh600989 quick
-```
-
-返回：基本面+估值+技术面快速评估。
-
-### full 模式（五层分析）
-
-```
-/stock sh600989 full
-```
-
-返回：五层分析（基本面/估值/技术面/板块/风险收益比），包括支持判断的证据、相反信号和失效条件，无需再追问“展开”。
-
-### debate 模式（专家辩论）
+首次练习建议使用模拟盘。以下第一条命令会在确认后写入模拟持仓，参数依次为证券代码、股数和每股成本。重复执行会增加持股数量。
 
 ```text
-/stock sh600989 debate         # 全模式：8 人专家圆桌（5 长线 + 3 短线）
-/stock sh600989 debate 长线    # 仅长线组（林奇/索罗斯/价值机构锚/行业专家/风控）
-/stock sh600989 debate 短线    # 仅短线组（题材龙头/情绪技术/动量派）
+/portfolio add sh600989 1000 18.50 --virtual
+/portfolio health --virtual
 ```
 
-返回：五层分析、投票、关键分歧和风险。只指定长线或短线时仅讨论该组。也可直接说“请长短线专家讨论 sh600989”，自然语言试算默认不写预测；正式 `debate` 命令会在数据允许时记录预测。若安装包未提供量化圆桌工具，会说明局限，定性观点与真实投票分开。
+用自然语言记账时，先核对系统识别出的操作和参数，再确认写入。涉及买卖、止损或清仓时还需二次确认。请避免同时在网页和命令行修改同一账户，以免后一次保存覆盖前一次修改。
 
-## 大盘复盘 (/market)
+### 选择组合报告
 
-命令格式：`/market [full|quick|intraday]`
+| 命令 | 适用场景 |
+| --- | --- |
+| `/portfolio health` | 查看风险摘要和优先核对项 |
+| `/portfolio health --full` | 核对持仓、自选股、风险提示和缺失数据 |
+| `/portfolio daily` | 同时查看持仓体检、收益贡献、压力情景和待核清单 |
+| `/portfolio attribution` | 查看各项持仓对区间表现的贡献 |
+| `/portfolio stress` | 估算假设市场冲击下的组合损失 |
+| `/portfolio profile` | 查看专家过往预测的已结算样本及表现 |
+| `/portfolio rebalance` | 结合市场和持仓情况讨论再平衡方案，分析本身不会修改持仓 |
 
-### full 模式（完整复盘）
+组合日报默认用最近 20 根前复权日线的首末收盘价计算区间涨跌，按**当前市值权重**汇总。比如一只股票今天才加入组合，日报仍会回看它在整个区间内的表现。核对个人账户实际收益时，需要另查成交、费用和现金流水。压力测试默认使用 120 个收益日估算风险。
 
-```
-/market full
-```
-
-返回：主要指数+板块+风格+资金流向完整分析。
-
-### quick 模式（快评）
-
-```
-/market quick
-```
-
-返回：主要指数涨跌+最强最弱板块+一句话结论。
-
-### intraday 模式（盘中分时）
-
-```
-/market intraday
-```
-
-返回：盘中分时复盘。
-
-## 板块分析 (/sector)
-
-用法：`/sector 白酒 overview`（把"白酒"换成你的板块；模式可用 overview / compare / stock）
-
-### overview 模式（板块全景）
-
-```
-/sector 资源 overview
-```
-
-返回：板块全景分析。
-
-### compare 模式（核心标的对比）
-
-```
-/sector 资源 compare
-```
-
-返回：核心标的横向对比。
-
-### stock 模式（板块内个股深度分析）
-
-```
-/sector 资源 stock               # 板块内筛选
-/sector 医药 stock 恒瑞医药      # 板块内指定个股深度分析
-```
-
-返回：板块内个股筛选或指定个股的五层分析（含板块内横向对比）。
-
-## 持仓管理 (/portfolio)
-
-命令格式：`/portfolio [health|daily|attribution|stress|profile|rebalance]`
-
-### 自定义持仓
-
-```bash
-cp scripts/data/portfolio_example.json scripts/data/portfolio.json
-# 编辑 portfolio.json，修改 codes 字段
-```
-
-> **说明**：`/portfolio` 命令读取 `scripts/data/portfolio.json`，如果不存在则回退到 `scripts/data/portfolio_example.json` 作为示例。
-
-### health 模式（健康检查）
-
-```
-/portfolio health
-```
-
-返回：持仓实时涨跌、仓位/板块集中度、风险预警。
-
-### daily 模式（组合日报）
-
-收盘后用 `/portfolio daily` 同时查看风险提示、当前持仓的区间贡献和假设情景损失。命令行可指定窗口和账户。
+在终端可以单独指定两个窗口，或读取模拟盘的 JSON 报告。两条命令均为只读查询。
 
 ```bash
 python3 scripts/portfolio_review.py daily --days 20 --risk-days 120
 python3 scripts/portfolio_review.py daily --virtual -j
 ```
 
-默认按最近 20 根前复权日线的首末收盘价计算区间涨跌，按当前市值权重汇总。期间买卖、现金流和费用需要另查账户流水。压力测试默认回看 120 个收益日。两项分析与体检共享报价和日线，结果只读。首行显示数据完整性，`checks` 列出需要补齐的数据。示例账户不能用于判断实盘风险。
+先读首行的数据完整性提示。查看 JSON 时，用 `checks` 定位待补数据，按顶层 `conclusions_allowed` 判断能否继续解读。
 
-### rebalance 模式（调仓再平衡）
+### 在浏览器中录入
 
-```
-/portfolio rebalance
-```
+在对话框输入 `/portfolio-web --virtual --no-notify`，或在终端启动本地服务。
 
-返回：调仓建议、再平衡方案。
-
-> `compare` 模式未实现——持仓/标的对比由 `/stock` 多股对比或 `/sector` 覆盖。
-
-## 多因子选股 (/screener)
-
-命令格式：`/screener [--sector 板块] [--strategy 策略]`
-
-### 6 种策略
-
-| 策略            | 市场环境          | 说明     |
-| --------------- | ----------------- | -------- |
-| balanced        | 震荡/方向不明     | 均衡精选 |
-| quality_value   | 价值修复/防守     | 质量价值 |
-| growth_momentum | 进攻行情/主线题材 | 成长动量 |
-| defensive       | 缩量弱市/避险     | 防守低波 |
-| turning_point   | 超跌修复/拐点     | 拐点修复 |
-| ma_volume_momentum | 量价配合/趋势跟涨 | 量价动量 |
-
-### 参数说明
-
-- `--sector 白酒`：板块名称（换成你关心的板块）
-- `--strategy balanced`：策略名称（6 选 1，见下表）
-- `--top 5`：返回前 5 个候选（换成你想要的个数）
-- `--codes sh600519,sz000858`：自定义股票池（逗号分隔）
-- `--exclude-loss`：剔除亏损股
-- `--json`：JSON 格式输出
-
-### 使用示例
-
-```
-/screener --sector 资源 --strategy quality_value --top 5
+```bash
+python3 scripts/portfolio_web.py --virtual --no-notify
 ```
 
-返回：硬过滤结果 + 多因子评分 + 候选池 + 跟踪条件。
+按启动提示在本机浏览器访问 [127.0.0.1:8765](http://127.0.0.1:8765/)。此示例使用模拟盘并关闭持仓变更通知。终端前台运行时，按 `Ctrl+C` 停止服务。访问令牌、含令牌的网址和持仓文件均应保密。
 
-## 纯技术分析 (/stock technical)
+## 股票池与多因子选股
 
-用法：`/stock sh600519 technical`（可加 `--quick` 快速版或 `--classify` 分类版）
+### 选择筛选范围
 
-### 快速模式
+股票池决定哪些证券参与筛选。板块池默认按每个板块最多 20 只初始化。已有可用股票池时，普通初始化会跳过。预置清单无需 API 密钥，行情与财报仍需联网获取。
 
-```
-/stock sh600989 technical --quick
-```
+| 命令 | 作用 |
+| --- | --- |
+| `/screener init` | 检查板块股票池，缺少数据时初始化 |
+| `/screener init force` | 尝试联网更新，若使用了预置清单，请核对数据来源 |
+| `/screener init default` | 使用预置清单离线初始化 |
+| `/screener init top 30` | 初始化时将每个板块的数量上限设为 30 |
+| `/screener init full-market` | 准备独立的全市场股票池 |
+| `/screener --full-market --top 10` | 在已初始化的全市场池中筛选，最多展示 10 只 |
 
-返回：趋势、量价、支撑阻力、技术触发和失效条件。
+### 选择策略
 
-### 完整模式（默认）
+| 策略参数 | 名称 | 主要考察内容 |
+| --- | --- | --- |
+| `balanced` | 均衡精选 | 综合质量、估值、动量和波动等因素，默认使用 |
+| `quality_value` | 质量价值 | 经营质量与估值水平 |
+| `growth_momentum` | 成长动量 | 价格动量与公司质量 |
+| `defensive` | 防守低波 | 波动水平、盈利质量和分红 |
+| `turning_point` | 拐点修复 | 分阶段筛选可能出现改善的标的 |
+| `ma_volume_momentum` | 量价动量 | 趋势、动量和成交活跃度 |
 
-```
-/stock sh600989 technical
-```
-
-返回：完整技术分析（均线/MACD/KDJ/BOLL/缠论/本土战法）。
-
-### 分类模式
-
-```
-/stock sh600989 technical --classify
-```
-
-返回：完整分析 + 个股类型分类 + 缠论结构 + 市场环境自适应。
-
-## 财务分析 (/research financial)
-
-用法：`/research financial 分析贵州茅台财务质量`（换成你想研究的公司）
-
-用途：建模、预测、场景分析。
-
-```
-/research financial 分析宝丰能源的财务质量
-```
-
-## 投资研究 (/research report)
-
-用法：`/research report 研究贵州茅台，给一份完整投资报告`（换成你想研究的公司）
-
-用途：市场研究、尽调、估值。
+例如，在消费板块内筛选估值和质量较突出的公司，最多显示 5 只。
 
 ```text
-/research report 宝丰能源投资价值研究
+/screener --sector 消费 --strategy quality_value --top 5
 ```
 
-## 策略回测 (/backtest)
+先看输入股票数、过滤后数量和实际展示数量，再看排名和剔除原因。若只有 3 只符合条件，`--top 5` 不会补足其余 2 只。未入选可能源于报价缺失、触发过滤规则或排名低于展示范围。
 
-命令格式：`/backtest [--strategy 策略] [--all] [--days N]`
+| 参数 | 说明 |
+| --- | --- |
+| `--codes sh600519,sz000858` | 指定候选代码，优先于 `--sector`。指定代码后仍会应用过滤规则 |
+| `--exclude-loss` | 额外剔除每股收益（EPS）小于或等于 0 的股票 |
+| `--board-strict` | 在板块模式下使用严格过滤条件 |
+| `--show-sentiment` | 附加情绪指标供参考 |
+| `--json` | 输出结构化数据，便于后续处理 |
 
-可以说“用沪深 300 作基准，回测均衡策略近 60 天”。只问回测指标含义时会解释概念，不启动新回测。
+## 策略回测
+
+比较两种策略时，先统一股票池、时间窗口、基准和交易成本。以下示例分别演示单策略回测、跨策略对比和指定股票池。
 
 ```text
-/backtest                            # 默认均衡精选，60 天回测
-/backtest --strategy quality_value   # 质量价值策略
-/backtest --all                      # 比较所有 6 种策略
-/backtest --days 120                 # 回测 120 天
-/backtest --codes 600519,000858      # 指定股票池
+/backtest --strategy balanced --days 60 --benchmark sh000300
+/backtest --all --days 120 --benchmark sh000300
+/backtest --strategy quality_value --codes sh600519,sz000858 --days 120
 ```
 
-返回：策略胜率、平均收益、最大回撤等统计指标。
+**先看收益与回撤，再看胜率。** 假设两笔等额交易分别盈利 3% 和亏损 8%，胜率是 50%，合计仍亏损。最大回撤衡量净值从前期高点到随后低点的最大跌幅，可以帮助判断持有过程中承受过多大损失。
+
+看到 `in_sample` 时，结果只反映样本内表现。换一个股票池可以检验结果对选股范围是否敏感。要检验策略在新时期的表现，还需使用未参与调参的时间区间。具体标准见[策略验证](strategy-validation.md)。历史表现不能保证未来收益。
+
+## 组合使用示例
+
+- **从市场找到候选公司。** 先用 `/market quick` 判断涨跌分布，再用 `/sector 消费 overview` 查看消费板块。运行 `/screener --sector 消费 --strategy quality_value --top 5` 后，把实际入选的代码交给 `/stock` 做完整分析。
+- **核对持仓风险。** 先用 `/portfolio daily` 找出风险集中在哪些持仓，再对相关股票查看技术走势和财务证据。若需要比较调整方案，继续用 `/portfolio rebalance`。
+- **从公司出发做研究。** 先用 `/stock sh600519 full` 提取关键假设，再用 `/research financial` 核对利润和现金流，结合 `/sector 消费 compare` 检查同行差异。最后用 `/research report` 汇总仍未解决的问题。
 
 ## 数据源健康检查
 
-```text
-python3 scripts/monitor.py --cache       # 显示缓存状态
-python3 scripts/monitor.py --sources     # 显示数据源状态
-python3 scripts/monitor.py --cleanup     # 清理过期缓存
-```
+在项目根目录运行以下终端命令，按需要选择一项。
 
-数据源故障转移与缓存管理工具，无持仓推送功能。持仓 CRUD 推送通过
-`/portfolio-web --no-notify` 关闭。
+| 命令 | 能确认什么 |
+| --- | --- |
+| `python3 scripts/monitor.py --sources` | 查看配置和熔断状态，不发送网络请求 |
+| `python3 scripts/monitor.py --probe --code 600519 --domain quote` | 实际请求报价。可将 `quote` 改为 `kline` 或 `finance`，分别检查 K 线或财报 |
+| `python3 scripts/monitor.py --cache` | 查看本地缓存状态 |
+| `python3 scripts/monitor.py --cleanup` | 清理过期缓存 |
 
-## 完整使用流程（自下而上 / 再平衡 / 研究报告）
+### 为什么查不到行情？
 
-> 顶部 TL;DR 已覆盖最常见的 4 个场景（A/B/C/D）。这里是补充流程：自下而上验证、持仓再平衡、深度研究报告。
+先用 `python3 scripts/quote.py sh600519` 核对证券代码，再用 `--probe` 检查对应数据源。如果返回空表或提示请求受限，请保留时间和错误信息，稍后重试。重新初始化股票池只能恢复证券清单，无法补齐缺失报价。
 
-### 自下而上验证
+### 为什么股票被剔除？
 
-`stock` → `research financial` → `sector` → `technical` → `portfolio`
+查看本次筛选的剔除原因。风险警示（ST）、成交额、市值和财务状况都可能影响结果，具体阈值与交易板块、筛选模式及参数有关。若提示财报过期或市值缺失，请先补齐数据，再评估过滤结果。
 
-适合用户已经给定个股。先判断公司质量和估值，再看板块是否配合，最后确认技术触发。
+### 如何核对策略权重和数据接口？
 
-### 持仓再平衡
-
-`portfolio` → `market` → `technical` → `screener` → `stock`
-
-1. 先找组合风险，再确认市场风格
-2. 对弱势持仓跑 `technical` 判破位
-3. 用 `screener` 找替代候选，再用 `stock` 精筛
-
-### 深度研究报告
-
-`research report` 作为总控，按需调用：
-
-- `market`：宏观市场和风格
-- `sector`：行业景气和竞争格局
-- `research financial`：财务质量、预测、场景
-- `stock`：投资结论和风险收益比
-- `technical`：交易窗口和失效条件
-
-## 常见问题
-
-### 数据源是否稳定？
-
-```text
-【症状】某类数据（行情 / K 线 / 财务）突然全部为空或报错。
-【根因】上游 API 端点变更或限频。37 个 fetcher 会自动故障转移，但整类数据源同时变更时会一起失效。
-【下一步】① 先跑 python3 scripts/monitor.py --sources 看各源状态；② 再按下面「如何处理 API 变更」定位；③ 急用可切预置快照 python3 scripts/init_pool.py --default。
-```
-
-### 如何处理 API 变更？
-
-端点**不在** `scripts/common/__init__.py`（那里只是 re-export），而在各 fetcher 源文件顶部常量（如 `scripts/fetchers/quote/tencent_quote.py` 的 `TENCENT_URL`）与 `scripts/config/data_source.yaml`：
-
-1. 定位端点：查 `scripts/config/data_source.yaml` 或在 `scripts/fetchers/` 下搜索 `URL`
-2. 更新端点 URL
-3. 验证数据格式是否变化：`python3 scripts/quote.py sh600519`
-4. 更新字段映射
-
-### 如何自定义选股策略？
-
-当前策略权重在 `scripts/config/scoring.yaml` 中定义。如需自定义：
-
-1. 修改策略权重配置
-2. 添加新因子定义
-3. 更新评分逻辑
-
-### API 返回空数据怎么办？
-
-```text
-【症状】命令返回空表、"未找到标的"，或字段全是 N/A。
-【根因】三种常见原因：网络不通、股票代码前缀写错、上游临时限频——先按顺序排查前两种（都是输入/环境问题，不是分析结果）。
-【下一步】
- ① 查网络：curl -s "https://qt.gtimg.cn/q=sh600519"，有行情文本即网络正常；
- ② 查代码：sh600519（沪）/ sz000858（深），用 python3 scripts/quote.py sh600519 验证；
- ③ 查源状态：python3 scripts/monitor.py --sources；系统会自动 fallback 到备用源；
- ④ 仍为空：python3 scripts/init_pool.py --default 切预置快照。
-```
-
-### 股票名称有多个匹配怎么办？
-
-系统会返回第一个匹配结果。建议使用股票代码（如 `sh600519`）而非名称，避免歧义。
-
-### 为什么某些股票被排除？
-
-选股器默认排除：
-
-- ST 股（风险警示）
-- 成交额低于阈值（主板≥5000万，创业板/科创板≥3000万，北交所≥1000万）
-- 市值低于阈值（主板≥40亿，创业板/科创板≥20亿，北交所≥10亿）
-
-如需包含这些股票，可使用 `--codes` 参数手动指定。
-
-## Skill 边界说明
-
-| Skill                 | 定位   | 适用场景         |
-| --------------------- | ------ | ---------------- |
-| `/stock`              | 判断   | 买/卖/持有决策   |
-| `/stock technical`    | 技术面 | 买入时机、止损位 |
-| `/research financial` | 建模   | 估值、预测、场景 |
-| `/research report`    | 报告   | 深度研究、存档   |
-| `/screener`           | 筛选   | 批量选股、候选池 |
-| `/backtest`           | 验证   | 策略历史表现     |
+开发者可查看[策略注册表](../scripts/strategies/registry.py)中的内置权重，以及[数据源配置](../scripts/config/data_source.yaml)和[数据获取模块](../scripts/fetchers/)中的接口实现。扩展步骤见[开发者指南](developer-guide.md)。

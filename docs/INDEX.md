@@ -1,14 +1,12 @@
-# 文档索引（docs/）
+# 文档索引
 
-> 🟢 **一句话**：docs/ 目录下分两层 —— **核心指南**（活跃维护）+ **archive/**（历史归档），按"你是谁 / 你想干啥"两条线分类。
-> 🟡 **只想看一份**？
-> 🆕 新用户 → [quick-start.md](quick-start.md) · 📈 投资者 → [product-architecture.md](product-architecture.md) · 🛠️ 开发者 → [developer-guide.md](developer-guide.md) · 🤝 贡献者 → [CONTRIBUTING.md](../CONTRIBUTING.md)
-> ⚫ **文档数（2026-12-09 实测）**：docs/ 共 **90 份** Markdown —— 活跃 **54 份**（核心指南 + 审查视角 + positioning / scheduling / strategy-validation + ADR 5 份 + 上游 issue 草稿 1 份 + mdBook 源 `docs/src/` **24 份**）+ 历史归档 **36 份**（designs 11 / reviews 20 / reports 2 / releases 3，只读）。计数口径：`git ls-tree -r HEAD docs | grep '\.md$'`（需 `-c core.quotepath=false`，否则中文文件名会被漏计）
-> 📦 投资方法论新版见 [../methodology.md](../methodology.md)（已从 docs/ 移到仓库根目录）
+首次使用请从[快速入门](quick-start.md)开始。已完成安装的用户可以在[使用者指南](user-guide.md)中按任务查找命令，或查阅[分析方法](../methodology.md)了解指标含义和计算口径。
+
+开发和集成请参考[开发者指南](developer-guide.md)。准备提交改动时，请先阅读[贡献指南](../CONTRIBUTING.md)。`archive/` 保留历史设计和审查记录，当前用法以维护中的指南为准。
 
 > 适用文档：stock-analyzer-skill v1.37.0
-> 索引目的：解决 docs/ 目录下"找不到入口"问题
-> 上次核对：2026-12-15（新增发布流程手册 release-process.md；计数按实测重算；本索引 **141 条相对链接**由 `scripts/dev/check_docs_links.py --check` 常态化校验（pre-commit + CI 双入口），文档份数与对外声明数字由 `scripts/dev/check_doc_numbers.py --check` 单源对账）
+>
+> 上次核对：2026-12-15。`docs/` 共 **90 份** Markdown 文档，其中活跃 **54 份**，历史归档 **36 份**。本索引 **141 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
 
 ---
 
@@ -22,8 +20,6 @@
 6. [文档维护责任](#6-文档维护责任)
 7. [历史归档（archive/）](#7-历史归档archive)
 
-> 语义说明：🟢 健康 / 🟡 中性 / ⚫ 数据事实。角色 emoji：🆕 新用户 / 📈 投资者 / 🛠️ 开发者 / 🤝 贡献者 / 📐 审查者。
-
 ---
 
 ## 1. 按角色索引
@@ -32,24 +28,24 @@
 
 | 阶段 | 文档 | 说明 |
 | :--- | :--- | :--- |
-| 上手 | [quick-start.md](quick-start.md) | 5 分钟安装 + 第一个 `/stock` 命令 |
-| 上手 | [user-guide.md](user-guide.md) | 使用者指南：12 个 skill 完整流程 |
-| 上手 | [tutorials/walkthrough-600519.md](tutorials/walkthrough-600519.md) | 贵州茅台完整演练（12 skill 串联） |
-| 入门 | [../methodology.md](../methodology.md) | 投资方法论（PE/ROE/PEG 等术语翻译） |
+| 上手 | [quick-start.md](quick-start.md) | 安装技能、验证行情连接并运行 `/market quick` |
+| 上手 | [user-guide.md](user-guide.md) | 按任务选择命令，理解报告及使用限制 |
+| 上手 | [tutorials/walkthrough-600519.md](tutorials/walkthrough-600519.md) | 以贵州茅台为例演练研究流程 |
+| 入门 | [../methodology.md](../methodology.md) | 了解 PE、ROE 和 PEG 等指标的含义和计算方法 |
 | 入门 | [../skills/learn/SKILL.md](../skills/learn/SKILL.md) | `/learn <概念>` 学习助手 |
 
 ### 📈 投资者（已上手）
 
 | 阶段 | 文档 | 说明 |
 | :--- | :--- | :--- |
-| 决策 | [positioning.md](positioning.md) | **定位单一事实源**：一句话定位 / ICP / 楔子 / 反定位 |
-| 决策 | [product-architecture.md](product-architecture.md) | 产品架构：五层分析 / 16 份专家人设 / 数据源 |
-| 决策 | [../methodology.md](../methodology.md) | 投资方法论 + 评分公式 |
-| 决策 | [../experts/README.md](../experts/README.md) | 16 份专家档案库（8 active + 8 legacy） |
+| 决策 | [positioning.md](positioning.md) | 了解项目服务的用户、主要用途和适用范围 |
+| 决策 | [product-architecture.md](product-architecture.md) | 了解五层分析、专家圆桌和数据源的工作方式 |
+| 决策 | [../methodology.md](../methodology.md) | 核对分析方法和评分公式 |
+| 决策 | [../experts/README.md](../experts/README.md) | 查看 8 个活跃研究角色和 8 份历史档案 |
 | 决策 | [persona.md](persona.md) | 3 类用户画像 + 设计启示 |
 | 风控 | [user_expert.md](user_expert.md) · [visual_expert.md](visual_expert.md) | 用户面 / 视觉审查视角 |
 
-### 🛠️ 二次开发者（要写代码）
+### 🛠️ 开发者
 
 | 阶段 | 文档 | 说明 |
 | :--- | :--- | :--- |
@@ -60,7 +56,7 @@
 | 进阶 | [design/rsi-evidence-loop.md](design/rsi-evidence-loop.md) | RSI 自我迭代闭环：证据快照/打包/决策记录与配置对账 |
 | 进阶 | [archive/reviews/](archive/reviews/) | 历史架构审查（2026-07 系列，含 90+ 技术债修复） |
 
-### 🤝 贡献者（要发 PR）
+### 🤝 贡献者
 
 | 阶段 | 文档 | 说明 |
 | :--- | :--- | :--- |
@@ -70,39 +66,39 @@
 | 流程 | [archive/reviews/review-issues.md](archive/reviews/review-issues.md) · [archive/reviews/review-verification.md](archive/reviews/review-verification.md) | 审查问题清单 + 验证记录（Round 11 收官归档） |
 | 流程 | [archive/designs/implementation-plan-2026-q3-q4.md](archive/designs/implementation-plan-2026-q3-q4.md) | Q3/Q4 实施计划（历史，2026-06-15 ~ 11-01 窗口） |
 
-### 📐 审查视角（要做评审）
+### 📐 审查者
 
 | 角色 | 文档 | 说明 |
 | :--- | :--- | :--- |
 | 用户专家 | [user_expert.md](user_expert.md) | 12 项硬指标 + 三明治错误信息 |
 | 视觉专家 | [visual_expert.md](visual_expert.md) | 14 项硬指标 + 视觉三级层 |
 | 产品专家 | [persona.md](persona.md) · [product-architecture.md](product-architecture.md) · [INDEX.md](INDEX.md) | 画像 / 架构事实自洽 / 导航与维护责任 |
-| 投资专家 | [../methodology.md](../methodology.md) · [../experts/README.md](../experts/README.md) | 投资逻辑 + 16 份专家人设 |
+| 投资专家 | [../methodology.md](../methodology.md) · [../experts/README.md](../experts/README.md) | 分析依据和专家评分规则 |
 
 ---
 
 ## 2. 按阶段索引
 
-### 🚀 阶段 1：上手（30 秒 → 5 分钟）
+### 安装与首次使用
 
-- [quick-start.md](quick-start.md) — 5 分钟快速入门
-- [README.md §30 秒上手](../README.md#-30-秒上手) — 3 条命令跑通
-- [tutorials/walkthrough-600519.md](tutorials/walkthrough-600519.md) — 完整演练教程
+- [快速入门](quick-start.md)介绍安装、环境检查和常见问题。
+- [项目首页](../README.md#快速开始)提供安装步骤和首次查询示例。
+- [贵州茅台研究演练](tutorials/walkthrough-600519.md)展示如何组合使用多项技能。
 
-### 📖 阶段 2：精通（1 天 → 1 周）
+### 日常研究与复盘
 
-- [user-guide.md](user-guide.md) — 12 skill 完整流程
-- [../methodology.md](../methodology.md) — 投资方法论
-- [product-architecture.md](product-architecture.md) — 产品架构
-- [../experts/README.md](../experts/README.md) — 16 份专家人设
+- [使用者指南](user-guide.md)介绍常用参数、筛选条件和报告解读。
+- [分析方法](../methodology.md)解释常用指标及评分方法。
+- [产品架构](product-architecture.md)介绍模块分工和数据来源。
+- [专家档案](../experts/README.md)介绍研究角色、分组和投票规则。
 
-### 🔧 阶段 3：扩展（1 周 → 1 月）
+### 开发与扩展
 
 - [developer-guide.md](developer-guide.md) — 开发者指南
 - [api-reference.md](api-reference.md) — API 参考
-- [archive/reviews/architecture-review-2026-07-07.md](archive/reviews/architecture-review-2026-07-07.md) — 最近期架构审查
+- [archive/reviews/architecture-review-2026-07-07.md](archive/reviews/architecture-review-2026-07-07.md) — 2026 年 7 月架构审查记录
 
-### 🏛 阶段 4：维护（持续）
+### 发布与维护
 
 - [CHANGELOG.md](../CHANGELOG.md) — 变更日志
 - [archive/reviews/review-issues.md](archive/reviews/review-issues.md) — 审查问题清单（Round 11 收官归档）
@@ -112,7 +108,7 @@
 
 ## 3. 角色 × 阶段交叉矩阵
 
-| | 上手（5 min） | 精通（1 天） | 扩展（1 周） | 维护（持续） |
+| 角色 | 首次使用 | 深入了解 | 扩展 | 维护 |
 | :--- | :---: | :---: | :---: | :---: |
 | 🆕 **新用户**     | [quick-start](quick-start.md) | [user-guide](user-guide.md) | — | — |
 | 📈 **投资者**     | [quick-start](quick-start.md) | [../methodology](../methodology.md) · [product-architecture](product-architecture.md) | — | [CHANGELOG](../CHANGELOG.md) |
@@ -162,22 +158,22 @@
 
 ## 5. 入口跳转（按意图）
 
-| 我现在想…… | 直接看 |
+| 任务 | 参考文档 |
 | :--- | :--- |
-| 装上试试 | [quick-start.md](quick-start.md) |
-| 知道有哪些命令 | [README.md §12 个 Skill 速查](../README.md#-12-个-skill-速查) |
-| 跑个单股分析 | `/stock sh600519 quick` → [user-guide.md](user-guide.md) |
-| 看懂专家怎么打分 | [../experts/README.md](../experts/README.md) |
-| 改个 fetcher | [developer-guide.md](developer-guide.md) + [api-reference.md](api-reference.md) |
-| 加个新数据源 | [developer-guide.md §扩展数据源](developer-guide.md) + [free-data-tools-research.md](free-data-tools-research.md) |
-| 写新策略 | [../scripts/strategies/registry.py](../scripts/strategies/registry.py) 注释 + [../methodology.md](../methodology.md) |
-| 改专家人设 | [../experts/registry.py](../experts/registry.py) + 对应 expert yaml |
-| 看最近改了什么 | [CHANGELOG.md](../CHANGELOG.md) |
-| 要发版 / 补发 | [release-process.md](release-process.md) |
-| 找术语解释 | [../methodology.md §术语表](../methodology.md) |
+| 安装并验证环境 | [quick-start.md](quick-start.md) |
+| 查询可用命令 | [README.md §12 个 Skill 速查](../README.md#-12-个-skill-速查) |
+| 分析单只股票 | `/stock sh600519 quick` → [user-guide.md](user-guide.md) |
+| 核对专家评分规则 | [../experts/README.md](../experts/README.md) |
+| 修改数据获取模块 | [developer-guide.md](developer-guide.md) + [api-reference.md](api-reference.md) |
+| 接入新数据源 | [developer-guide.md §扩展数据源](developer-guide.md) + [free-data-tools-research.md](free-data-tools-research.md) |
+| 新增选股策略 | [../scripts/strategies/registry.py](../scripts/strategies/registry.py) 注释 + [../methodology.md](../methodology.md) |
+| 修改专家配置 | [../experts/registry.py](../experts/registry.py) + 对应 expert yaml |
+| 查阅版本变更 | [CHANGELOG.md](../CHANGELOG.md) |
+| 发布或补发版本 | [release-process.md](release-process.md) |
+| 查询术语 | [../methodology.md §术语表](../methodology.md) |
 | 检查文档质量 | [user_expert.md](user_expert.md) + [visual_expert.md](visual_expert.md) |
-| 翻历史审查报告 | [archive/reviews/](archive/reviews/) |
-| 翻历史设计稿 | [archive/designs/](archive/designs/) |
+| 查阅历史审查报告 | [archive/reviews/](archive/reviews/) |
+| 查阅历史设计稿 | [archive/designs/](archive/designs/) |
 
 ---
 
@@ -195,7 +191,7 @@
 | 规划文档 | 产品专家 | 投资专家 | 季度 |
 | CHANGELOG | 贡献者 | — | 每次发版 |
 
-> **本文档版本**：v1.33.1 / 2026-11-22 / 与 [README.md](../README.md) §"文档导航"段配合使用
+项目首页的[文档导航](../README.md#文档导航)列出了常用指南。
 
 ---
 
