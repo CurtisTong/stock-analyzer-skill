@@ -40,6 +40,7 @@ def run_debate(
     stock_data: Optional[dict] = None,
     record: bool = True,
     group: Optional[str] = None,
+    adaptive: bool = False,
 ) -> dict:
     """运行完整 debate 流程：校准因子回灌 + 风险分级 + 投票聚合 + 预测落库。
 
@@ -60,6 +61,7 @@ def run_debate(
         stock_data: 股票数据 dict（含 finance/quote/kline_features），
                     传入时自动评估 veto_conditions 生成 risk_coefficients
         group: 显式单组模式 long_term / short_term；默认双组，不从有效票推断。
+        adaptive: 仅试算同环境、同期限及标准验证窗口的组内权重，强制不落库。
         record: 是否把本次预测落库到校准库（默认 True）。
                 探索/试跑场景可传 False——落库会参与未来的校准因子计算与
                 胜率统计，临时数据不应污染真实校准历史。
@@ -101,10 +103,47 @@ def run_debate(
         except Exception as e:
             _logger.warning("风险分级评估失败（不影响 debate 结果）: %s", e)
 
+    # 只使用调用方已有的环境。投票引擎的默认“震荡”不能作为历史证据。
+    from experts.calibration import market_label
+
+    context = market_state or {}
+    market = market_label(context.get("state"))
+    if context.get("observed") is False or "fail-safe" in str(context.get("reason", "")):
+        market = None
+    preview = None
+    weights = None
+    if adaptive:
+        from experts.adaptive import adaptive_calibration
+        from experts.calibration import EXPERT_HORIZON_DAYS, INVESTMENT_HORIZONS
+        from experts.types import ABSTAIN
+
+        record = False
+        names = {
+            r["name"]
+            for r in expert_results
+            if r.get("name") and r.get("score") is not None and not r.get("abstain") and r.get("direction") != ABSTAIN
+        }
+        weights = dict.fromkeys(names, 1.0)
+        if market and horizon in INVESTMENT_HORIZONS:
+            preview = adaptive_calibration(market_state=market, horizon=horizon, require_dated=True)
+            preview["items"] = [
+                row
+                for row in preview["items"]
+                if row["expert"] in names and row["window_days"] == EXPERT_HORIZON_DAYS[row["expert"]]
+            ]
+            weights.update({row["expert"]: row["weight"] for row in preview["items"]})
+        else:
+            preview = {"items": [], "note": "未取得有效市场环境或投资期限，所有专家使用中性权重。"}
+        preview["weights"] = weights
+
     # 2. 投票聚合
     if group is not None:
         result = aggregate_group_votes(
-            expert_results, group=group, veto_results=veto_results, risk_coefficients=risk_coefficients
+            expert_results,
+            group=group,
+            veto_results=veto_results,
+            risk_coefficients=risk_coefficients,
+            adaptive_weights=weights,
         )
     else:
         result = aggregate_votes(
@@ -115,7 +154,10 @@ def run_debate(
             prefer_horizon=prefer_horizon,
             veto_results=veto_results,
             risk_coefficients=risk_coefficients,
+            adaptive_weights=weights,
         )
+    if preview is not None:
+        result["_adaptive_calibration"] = preview
 
     # 2.5. 反思记忆注入（v1.24.0）：把每位参与专家的近期错误教训挂到
     # 结果上（近 LESSON_INJECT_LIMIT 条），formatter 渲染成"上轮教训"段。
@@ -158,6 +200,8 @@ def run_debate(
                 expert_scores=expert_scores,
                 direction=result.get("direction", "中性"),
                 composite_score=float(composite),
+                market_state=market,
+                horizon=horizon,
             )
         except Exception as e:
             _logger.warning("记录预测失败（不影响 debate 结果）: %s", e)

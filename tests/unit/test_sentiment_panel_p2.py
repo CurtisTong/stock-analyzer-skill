@@ -6,7 +6,7 @@ import pytest
 
 
 @pytest.fixture
-def pool_data(monkeypatch):
+def pool_data(monkeypatch, freeze_time):
     """mock 涨停/炸板池数据（两个池各一只）。"""
     import data.sentiment_panel as panel
     import market_breadth as breadth
@@ -38,6 +38,7 @@ def pool_data(monkeypatch):
         }
     ]
 
+    freeze_time("2026-10-22 15:30:00")
     calls = {"n": 0}
 
     def fake_fetch(endpoint, date):
@@ -47,8 +48,8 @@ def pool_data(monkeypatch):
 
     monkeypatch.setattr(panel, "_fetch_pool", fake_fetch)
     # 测试隔离：重置模块级缓存（共享 state，monkeypatch 不会自动清理）
-    panel._cache = {}
-    panel._cache_ts = 0.0
+    monkeypatch.setattr(panel, "_cache", {})
+    monkeypatch.setattr(panel, "_cache_ts", 0.0)
 
     # 跌停家数通道：默认不可用（返回降级 → limit_down_count 留 None）
     def fake_limit_data():
@@ -104,7 +105,7 @@ class TestSnapshotSchema:
         # 降级通道 → None（诚实缺失，不伪装成 0）
         assert snapshot["limit_down_count"] is None
 
-    def test_limit_down_count_not_taken_for_historical_backfill(self, monkeypatch):
+    def test_limit_down_count_not_taken_for_historical_backfill(self, pool_data, monkeypatch):
         """历史回填不得写入"今天"的跌停家数（v1.28.0 修复）。
 
         get_limit_data() 内部用 datetime.now() 取当天的跌停池，回填历史日期时
@@ -123,33 +124,18 @@ class TestSnapshotSchema:
 
         monkeypatch.setattr(breadth, "get_limit_data", ok_limit_data)
         snapshot = panel.refresh_panel(date="20261020")
+        assert pool_data["n"] == 2 and snapshot["date"] == "20261020"
         assert snapshot["limit_down_count"] is None
         assert called["n"] == 0, "历史回填不应调用只返回今天数据的通道"
 
-    def test_limit_down_count_taken_for_today(self, monkeypatch):
-        """当日采集仍应取跌停家数（字段要真的有值）。
-
-        回归修复（2026-11-03）：本测试原先依赖真实涨停/炸板池接口
-        （push2ex，当日无数据时 _fetch_pool 返回空 → refresh_panel 返回
-        None → 断言 TypeError）。按 FRAMEWORK.md 规范 mock 池接口，
-        让"当日采集"路径脱离网络确定性执行。
-        """
+    def test_limit_down_count_taken_for_today(self, pool_data, monkeypatch):
+        """同一时钟下当日采集允许读取当日跌停池。"""
         import data.sentiment_panel as panel
         import market_breadth as breadth
-        from datetime import datetime
 
-        def ok_limit_data():
-            return {"_degraded": False, "limit_down_count": 7}
-
-        def fake_pool(endpoint, date):
-            # review P1（§4.2）：_fetch_pool 现返回 (pool, ok)
-            return [{"c": "600989", "n": "宝丰能源", "hybk": "煤炭", "lbc": 1}], True
-
-        monkeypatch.setattr(breadth, "get_limit_data", ok_limit_data)
-        monkeypatch.setattr(panel, "_fetch_pool", fake_pool)
-        today = datetime.now().strftime("%Y%m%d")
-        snapshot = panel.refresh_panel(date=today)
-        assert snapshot is not None
+        monkeypatch.setattr(breadth, "get_limit_data", lambda: {"_degraded": False, "limit_down_count": 7})
+        snapshot = panel.refresh_panel()
+        assert pool_data["n"] == 2 and snapshot["date"] == "20261022"
         assert snapshot["limit_down_count"] == 7
 
 

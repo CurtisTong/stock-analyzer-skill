@@ -1,0 +1,9 @@
+{
+  "changes": [
+    {"code": "sh600001", "action": "add", "effective_date": "2024-03-01", "known_date": "2024-02-28"},
+    {"code": "sh600001", "action": "remove", "effective_date": "2024-03-04", "known_date": "2024-03-03"},
+    {"code": "sz000002", "action": "add", "effective_date": "2024-03-04", "known_date": "2024-03-06"},
+    {"code": "sh600001", "action": "add", "effective_date": "2024-03-11", "known_date": "2024-03-09"},
+    {"code": "sz000002", "action": "remove", "effective_date": "2024-03-13", "known_date": "2024-03-16"}
+  ]
+}

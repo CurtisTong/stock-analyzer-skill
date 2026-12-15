@@ -343,7 +343,16 @@ def _buffett_downweight_policy(buffett_score: float, horizon: str) -> dict:
     return {"triggered": True, "mode": "weight", "factor": 0.8}
 
 
-def _apply_buffett_long_downweight(long_experts: List[dict]) -> float:
+def _group_mean(experts: list[dict], scores: list[float], weights: dict[str, float] | None) -> float:
+    if not scores:
+        return 50
+    if not weights:
+        return statistics.mean(scores)
+    factors = [weights.get(r.get("name", ""), 1.0) for r in experts]
+    return statistics.fmean(scores, weights=factors)
+
+
+def _apply_buffett_long_downweight(long_experts: List[dict], weights: dict[str, float] | None = None) -> float:
     """短期模式下，对除 buffett/value_institution 外的长线专家×0.8 加权平均。
 
     v2.3.0 修正：使用加权平均（权重和为分母），而非简单平均（人数为分母），
@@ -360,6 +369,8 @@ def _apply_buffett_long_downweight(long_experts: List[dict]) -> float:
     weight_total = 0.0
     for r in long_experts:
         w = 1.0 if r.get("name") in identity_names else 0.8
+        if weights:
+            w *= weights.get(r.get("name", ""), 1.0)
         weighted_sum += r["score"] * w
         weight_total += w
     return weighted_sum / weight_total if weight_total > 0 else 50.0
@@ -546,6 +557,7 @@ def aggregate_votes(
     prefer_horizon: bool = False,
     veto_results: Optional[Dict[str, Dict[str, bool]]] = None,
     risk_coefficients: Optional[Dict[str, float]] = None,
+    adaptive_weights: dict[str, float] | None = None,
 ) -> dict:
     """整合 8 位 active 专家投票（5 长线 + 3 短线），输出最终决策（decide.md 完整规则）。
 
@@ -678,9 +690,6 @@ def aggregate_votes(
     long_scores = [r["score"] for r in long_experts]
     short_scores = [r["score"] for r in short_experts]
 
-    long_avg = statistics.mean(long_scores) if long_scores else 50
-    short_avg = statistics.mean(short_scores) if short_scores else 50
-
     # 市场环境权重 vs 投资期限权重：prefer_horizon=True 时 horizon 优先
     if prefer_horizon:
         mkt = market_state["state"] if market_state else "震荡"
@@ -750,7 +759,6 @@ def aggregate_votes(
                 adjusted_scores.append(r["score"])
             else:
                 adjusted_scores.append(r["score"] * 0.7)
-        short_avg = statistics.mean(adjusted_scores) if adjusted_scores else short_avg
         # 同步更新投票统计，确保方向与均值一致
         short_scores = adjusted_scores
         short_votes = _count_votes(adjusted_scores)
@@ -759,7 +767,9 @@ def aggregate_votes(
     # v2.2.0 起收敛到 _buffett_downweight_policy + _apply_buffett_long_downweight
     buffett_policy = _buffett_downweight_policy(buffett_score, horizon)
     if buffett_policy["triggered"] and buffett_policy["mode"] == "weight":
-        long_avg = _apply_buffett_long_downweight(long_experts)
+        long_avg = _apply_buffett_long_downweight(long_experts, adaptive_weights)
+    else:
+        long_avg = _group_mean(long_experts, long_scores, adaptive_weights)
 
     # v2.4.3 引入：防御市/熊市短线组分数乘子。
     # 短线专家在防御市历史准确率仅 20%，权重钳制 [0.3,0.7] 不足以压制。
@@ -768,9 +778,11 @@ def aggregate_votes(
     short_defensive_factor = _get_short_defensive_factor(market_state, is_yangjia_ice)
     if short_defensive_factor < 1.0 and short_scores:
         short_scores = [s * short_defensive_factor for s in short_scores]
-        short_avg = statistics.mean(short_scores)
         short_votes = _count_votes(short_scores)
         pre_notes.append(f"防御市短线降权：短线组分数 ×{short_defensive_factor:.1f}" f"（{mkt} 市场短线历史准确率低）")
+
+    # 风控折扣之后才加权，票数和原始判断分保持不变。
+    short_avg = _group_mean(short_experts, short_scores, adaptive_weights)
 
     # 综合分
     # I16: 综合分用校准率加权--校准率越高（历史预测越准）的组权重越大
@@ -922,6 +934,7 @@ def aggregate_group_votes(
     *,
     veto_results: Optional[dict] = None,
     risk_coefficients: Optional[Dict[str, float]] = None,
+    adaptive_weights: dict[str, float] | None = None,
 ) -> dict:
     """单组模式投票整合（decide.md §七）。
 
@@ -955,7 +968,7 @@ def aggregate_group_votes(
     abstain_count = len(expert_results) - len(valid_results)
     veto_notes = _apply_vote_risks(valid_results, risk_coefficients, veto_results)
     scores = [r["score"] for r in valid_results]
-    avg = statistics.mean(scores) if scores else 50
+    avg = _group_mean(valid_results, scores, adaptive_weights)
 
     # 空输入守卫：all([]) 恒真会让空组误判"强烈看多+满仓"（实测复现）
     if not scores:

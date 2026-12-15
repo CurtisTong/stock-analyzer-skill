@@ -13,15 +13,17 @@ class _Inputs:
     raw: dict[tuple, Any] = field(default_factory=dict)
     indicators: dict[tuple, dict] = field(default_factory=dict)
     incomplete_batches: int = 0
+    freeze_missing: bool = False
+    missing: set[tuple] = field(default_factory=set)
 
 
 _current: ContextVar[_Inputs | None] = ContextVar("backtest_inputs", default=None)
 
 
 @contextmanager
-def reuse_inputs() -> Iterator[None]:
-    """每次调用独立，嵌套运行和异常退出均恢复外层上下文。"""
-    token = _current.set(_Inputs())
+def reuse_inputs(*, freeze_missing: bool = False) -> Iterator[None]:
+    """每次调用独立。训练选参时连缺项也固定，避免不同候选遇到不同原始样本。"""
+    token = _current.set(_Inputs(freeze_missing=freeze_missing))
     try:
         yield
     finally:
@@ -40,12 +42,14 @@ def fetch_many(group, codes: list, load: Callable, valid: Callable = bool) -> di
     if inputs is None:
         return load(codes)
     hits = {code: inputs.raw[group, code] for code in codes if (group, code) in inputs.raw}
-    missing = [code for code in codes if code not in hits]
+    missing = [code for code in codes if code not in hits and (group, code) not in inputs.missing]
     if missing:
         try:
             fetched = load(missing)
+            if inputs.freeze_missing:
+                inputs.missing.update((group, code) for code in missing if code not in fetched)
             for code, value in fetched.items():
-                if valid(value):
+                if inputs.freeze_missing or valid(value):
                     inputs.raw[group, code] = value
         finally:
             if any((group, code) not in inputs.raw for code in missing):

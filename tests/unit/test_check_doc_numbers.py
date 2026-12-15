@@ -1,6 +1,6 @@
 """check_doc_numbers.py 的单元测试（review 2026-11-30 §13.5-5 / §14.5-5）。
 
-覆盖：AST fetcher 计数（39/37）、exact/floor/drift 三类判定规则、声明规则在真实仓库中
+覆盖：AST fetcher 计数（40/38）、exact/floor/drift 三类判定规则、声明规则在真实仓库中
 全部命中、真实仓库对账门禁为绿，以及 ``--fix`` 自动回写（drift 回写 / exact·floor 不动 /
 幂等 / 无规则匹配不改 / 采集失败只告警 / 全量 passed·skipped 解析）。
 """
@@ -34,9 +34,9 @@ def _rule(kind: str, tolerance: float = 0.0) -> chk.Rule:
 
 
 class TestFetcherCount:
-    def test_repo_fetcher_counts_are_39_and_37(self):
+    def test_repo_fetcher_counts_are_40_and_38(self):
         total, core = chk.count_fetcher_classes(_REPO / "scripts" / "fetchers")
-        assert (total, core) == (39, 37)
+        assert (total, core) == (40, 38)
 
     def test_indirect_bulk_subclasses_are_not_core(self):
         total, core = chk.count_fetcher_classes(_REPO / "scripts" / "fetchers")

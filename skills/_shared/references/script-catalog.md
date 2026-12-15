@@ -48,7 +48,7 @@ done
 | `python3 scripts/concept.py` | 题材概念板块数据层 | -j、--top、--board、--arbitrage、--scan |
 | `python3 scripts/events.py` | 个股事件日历查询 | -j、--days、--json-envelope、--json、--sources |
 | `python3 scripts/factor_ic.py` | 因子 IC 评估 CLI（v1.26 阶段 2） | -j、--strategy、--days、--rounds、--top |
-| `python3 scripts/finance.py` | 财务数据查询（多数据源自动切换） | -c、-j、--codes、--periods、--json-envelope |
+| `python3 scripts/finance.py` | 财务数据查询（多数据源自动切换） | -c、-j、--codes、--periods、--changes |
 | `python3 scripts/hot_rank.py` | 热度榜（活跃 Top N） | -v、-j、--version、--top、--days |
 | `python3 scripts/indicator_env_backtest.py` | 指标信号 × 市场环境 条件回测（逐日重放，与 technical 模块同源） | --codes、--datalen、--output、--json-out |
 | `python3 scripts/industry_beta.py` | 个股 beta 系数计算（v2.6.0 新增） | -j、--index、--window、--json、--sources |
@@ -63,7 +63,7 @@ done
 | `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
-| `python3 scripts/portfolio_review.py` | 组合日报、持仓绩效归因与情景压力测试 | -j、--risk-days、--days、--market-shock、--sector |
+| `python3 scripts/portfolio_review.py` | 组合日报、净值回放、风险预算、收益归因与压力测试 | -j、--risk-days、--with-risk-budget、--include-current、--virtual |
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
 | `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json-envelope、--json、--sources、--no-cache |
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |

@@ -9,10 +9,20 @@ FINANCE_FIELD_MAP = {
     "report_date": [
         "REPORT_DATE",
         "REPORTDATETIME",
-        "NOTICE_DATE",
         "报告日期",
         "截止日期",
         "report_date",
+    ],
+    # 公告时间与财报截止日分别保留，不能用公告日替代报告期。
+    "disclosure_date": [
+        "NOTICE_DATE",
+        "ANN_DATE",
+        "公告日期",
+        "披露日期",
+        "disclosure_date",
+        "notice_date",
+        "announce_date",
+        "ann_date",
     ],
     # 报告期类型：东财 REPORT_TYPE 取值 一季报/中报/三季报/年报
     # _dict_to_finance 中 _normalize_period_type 归一化为 annual/cumulative/quarterly

@@ -14,6 +14,10 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ```text
 /stock <股票名称或代码> [quick|full|debate|technical] [长线|短线]
 /stock <股票名称或代码> history [--due-only] [--limit N]
+/stock <股票代码> valuation --as-of YYYY-MM-DD [--history-file 文件]
+/stock calibration [--market-state 震荡] [--horizon short|medium|long] [--window-days 14]
+/stock <股票代码> debate --adaptive [--horizon short|medium|long]
+/stock <股票名称或代码> thesis [--status due|pending|active|invalidated] [--as-of YYYY-MM-DD]
 ```
 
 - `quick`（默认）：概括基本面、估值、技术面与主要风险
@@ -26,7 +30,16 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 用户指定模式时按指定模式执行。只给标的或笼统问“怎么看”时默认 `quick`；要完整论证用 `full`，只问图形、指标用 `technical`。要求专家讨论、圆桌或多空辩论即选 `debate`，无需另写英文参数。只想知道上涨与下跌的理由，可以直接比较正反证据。名称先核实代码和市场，无法唯一定位再追问。
 
+### 历史估值与专家校准
+
+- 历史分位使用 `python3 scripts/stock.py <代码> --valuation-history --as-of YYYY-MM-DD -j`。未指定截止日且只问当前估值时取北京时间当天，标明实际观察日。有本地 CSV 或 JSON 时使用 `--history-file`。检查每个指标各自的有效样本和缺口。低分位只表示历史位置，禁止将行业相对估值或当前财报推算成多年历史。
+- 查询专家表现用 `python3 scripts/calibration.py adaptive -j`，按需加 `--market-state`、`--horizon`、`--window-days`、`--as-of`。区分投资期限与专家验证窗口，未标记的历史记录不得套用当前环境。
+- 只有用户明确要试算动态权重时才执行 `python3 scripts/dev/experts_cli.py <代码> --debate --adaptive --no-record -j`。可加 `--horizon` 指定期限。按 `_adaptive_calibration` 说明各专家样本与权重。仅调整组内均分，票数和否决规则不变，不写预测。普通圆桌沿用原规则。
+
 ### 研究复盘与决策记录
+
+- 查看投资假设用 `python3 scripts/calibration.py hypotheses --stock <代码> -j`。用户要求查看全部标的时省略 `--stock`。`--status due` 按最新复核日筛选，`--as-of` 按证据实际录入日期回看。核对原理由、失效条件和最新证据。用户想核实经营变化时，用 `python3 scripts/finance.py <代码> --changes -j` 取证。
+- 仅当用户明确要求记录复核时，先核对同股决策 ID、证据、结论和日期，再执行 `python3 scripts/calibration.py review --stock <代码> --decision-id <ID> --verdict <结论> --evidence <证据>`。`active`（仍有效）和 `pending`（待核）须加 `--next-review-date YYYY-MM-DD`。`invalidated`（已证伪）为终态，不带下一日期。不得仅凭到期、价格涨跌或一次经营变化自动写入。
 
 - `/stock <代码> history` 或“上次为什么看好、现在验证到哪一步了”使用 `python3 scripts/calibration.py history --stock <代码> -j`。只读本地历史，可加 `--limit 5` 或 `--due-only`。先展示原判断、失效条件和到期复核项，再按 `pred_id` 对应正式预测，分窗口说明实际收益和专家对错。缺少关联时分别列出，不按相近日期猜测。
 - 仅在用户明确要求保存研究判断时执行 `python3 scripts/calibration.py decision --stock <代码> --reason <依据> --invalidation <可核验的失效条件> --review-date <YYYY-MM-DD>`。逐项使用用户确认的内容并安全引用参数。只有明确关联已核验的同股正式预测时才加 `--pred-id`。缺少必要信息先补齐，不用试算结果创建正式预测。

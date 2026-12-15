@@ -32,13 +32,19 @@ from typing import Any
 from common import normalize_quote_code
 from common.exceptions.silent_fallback import log_silent_fallback
 from data import get_kline
-from portfolio.review_data import DailyHistory, field as _field, quote_prices
+from portfolio.review_data import (
+    MIN_RETURN_DAYS as MIN_RETURN_DAYS,
+    DailyHistory,
+    daily_returns,
+    field as _field,
+    position_sector,
+    quote_prices,
+)
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["stress_test", "format_stress_report"]
 
-MIN_RETURN_DAYS = 40  # beta / 相关性情景的最小共同收益日
 DEFAULT_INDEX_SHOCK = -0.10
 DEFAULT_SECTOR_SHOCK = -0.15
 Z_SCORE_95 = 1.65
@@ -68,18 +74,6 @@ def _normalize_code(code: Any) -> str:
     if not text:
         return ""
     return normalize_quote_code(text)
-
-
-def _fetch_returns(history: DailyHistory, code: str, days: int):
-    """按相邻日期对齐，避免把停牌期间累计收益与基准单日收益配对。"""
-    bars, error = history.window(code, days + 1)
-    returns = {}
-    for left, right in zip(bars, bars[1:]):
-        previous = _to_float(_field(left, "close"))
-        current = _to_float(_field(right, "close"))
-        if previous and previous > 0 and current and current > 0:
-            returns[(history.day(left), history.day(right))] = current / previous - 1
-    return returns, history.day(bars[-1]) if bars else None, error
 
 
 def _compute_beta(
@@ -136,19 +130,7 @@ def _resolve_sector(code: str, name: str, position: Any, sector_of: Callable[...
         if value:
             return str(value).strip(), notes
 
-    tags = _field(position, "tags") or []
-    if isinstance(tags, str):
-        tags = [tags]
-    from portfolio.manager import PortfolioManager
-
-    cleaned = [
-        str(tag).strip()
-        for tag in tags
-        if tag and str(tag).strip() and str(tag).strip() not in PortfolioManager._STATUS_TAGS
-    ]
-    if cleaned:
-        return cleaned[0], notes
-    return UNCLASSIFIED, notes
+    return position_sector(position), notes
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -323,11 +305,11 @@ def stress_test(
 
     # 真实日线：基准 + 每只持仓（去重）
     benchmark_returns, benchmark_last_day, benchmark_error = (
-        _fetch_returns(history, benchmark, lookback_days) if entries else ({}, None, "")
+        daily_returns(history, benchmark, lookback_days) if entries else ({}, None, "")
     )
     latest_day = benchmark_last_day
     for entry in entries:
-        returns, last_day, error = _fetch_returns(history, entry["code"], lookback_days)
+        returns, last_day, error = daily_returns(history, entry["code"], lookback_days)
         entry["returns"] = returns
         entry["fetch_error"] = error
         if last_day and (latest_day is None or last_day > latest_day):

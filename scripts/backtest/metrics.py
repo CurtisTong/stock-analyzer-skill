@@ -6,6 +6,7 @@ from datetime import datetime
 
 from ._run_inputs import index_bars
 from .engine import simulate_strategy, SimContext
+from .universe_history import UniverseHistory
 
 
 def run_backtest(
@@ -24,6 +25,7 @@ def run_backtest(
     stamp_tax: float = 0.001,
     slippage: float = 0.001,
     min_commission: float = 5.0,
+    universe_history: UniverseHistory | None = None,
 ):
     """
     运行滚动窗口回测。
@@ -72,6 +74,7 @@ def run_backtest(
             stamp_tax=stamp_tax,
             slippage=slippage,
             min_commission=min_commission,
+            universe_history=universe_history,
         )
     )
 

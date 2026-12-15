@@ -50,12 +50,12 @@ version: 1.37.0
 
 | Skill        | 命令                                             | 用途                                  |
 | ------------ | ------------------------------------------------ | ------------------------------------- |
-| `/stock`     | `<代码或名称> [quick\|full\|debate\|technical\|history]`  | 默认快评 / 完整五层分析 / 专家圆桌 / 技术面 / 研究复盘 |
+| `/stock`     | `<代码或名称> [quick\|full\|debate\|technical\|history\|thesis\|valuation\|calibration]`  | 默认快评 / 完整五层分析 / 专家圆桌 / 技术面 / 研究复盘 |
 | `/market`    | `[full\|quick\|intraday]`                        | 大盘复盘（指数/板块/风格/资金）       |
 | `/sector`    | `<板块> [overview\|compare\|stock <个股>]`        | 板块全景 / 标的对比 / 深入分析指定个股 |
-| `/portfolio` | `[health\|daily\|attribution\|stress\|profile\|rebalance]`                            | 体检 / 日报 / 归因 / 压力测试 / 专家画像 / 调仓 |
+| `/portfolio` | `[health\|daily\|ledger\|nav\|risk-budget\|attribution\|stress\|profile\|rebalance]`                            | 体检 / 日报 / 成交核账 / 归因 / 压力测试 / 专家画像 / 调仓 |
 | `/screener`  | `[--sector 板块] [--strategy 策略]`              | 6 策略 × 9 因子批量选股 + 股票池 init |
-| `/research`  | `[financial\|report] <任务>`                     | 财务建模 / 全维度研究报告             |
+| `/research`  | `[earnings\|financial\|report] <任务>`                     | 财报对比 / 财务建模 / 全维度研究报告             |
 | `/backtest`  | `[--strategy 策略] [--all]`                      | 策略历史胜率 + 收益 + 夏普 + 回撤     |
 | `/learn`     | `[basics\|valuation\|technical\|strategy\|risk]` | 系统化投资学习路径                    |
 

@@ -476,6 +476,25 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
     return (end_close / start_close - 1) * 100
 
 
+_MARKET_LABELS = {
+    "bull": "牛市",
+    "bear": "熊市",
+    "sideways": "震荡",
+    "panic": "冰点",
+    "euphoria": "亢奋",
+    "defensive": "防御型",
+}
+INVESTMENT_HORIZONS = ("short", "medium", "long")
+
+
+def market_label(state: object) -> str | None:
+    """兼容 market_anchor 的英文枚举和 detector 的中文标签，缺数据不推断。"""
+    if not isinstance(state, str):
+        return None
+    state = state.strip().lower()
+    return state if state in _MARKET_LABELS.values() else _MARKET_LABELS.get(state)
+
+
 def record_prediction(
     stock_code: str,
     expert_scores: Dict[str, float],
@@ -483,6 +502,9 @@ def record_prediction(
     composite_score: float = 0.0,
     verify_days: int = 30,
     timestamp: Optional[str] = None,
+    *,
+    market_state: str | None = None,
+    horizon: str | None = None,
 ) -> str:
     """记录一次 debate 预测。
 
@@ -495,6 +517,8 @@ def record_prediction(
         composite_score: 调整后综合分
         verify_days: 多少天后验证（默认30）
         timestamp: ISO 格式时间戳，默认 now
+        market_state: 预测当时的市场标签，缺失留空
+        horizon: 投资期限，与每位专家的验证窗口独立
 
     Returns:
         预测记录 ID
@@ -504,6 +528,11 @@ def record_prediction(
     verify_after = (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=verify_days)).strftime("%Y-%m-%d")
 
     pred_id = f"pred_{date.replace('-', '')}_{stock_code}"
+    context = {
+        "market_state": market_label(market_state),
+        "horizon": horizon if horizon in INVESTMENT_HORIZONS else None,
+        "source": "debate" if timestamp is None else "historical",
+    }
 
     # 归一化 expert_scores 键为 active 名（legacy 名 -> merged active 名）
     expert_scores = _normalize_expert_scores(expert_scores)
@@ -531,6 +560,7 @@ def record_prediction(
             if prev.get("verified") or prev.get("settled_experts") or prev.get("window_results"):
                 return pred_id
             prev["id"] = pred_id
+            prev.update(context)
             prev["expert_scores"] = expert_scores
             prev["direction"] = direction
             prev["composite_score"] = composite_score
@@ -541,6 +571,7 @@ def record_prediction(
             return pred_id
 
         record = {
+            **context,
             "id": pred_id,
             "stock": stock_code,
             "date": date,
@@ -754,6 +785,8 @@ def _verify_predictions_locked(
         main = windows.get(main_window, {})
         if windows:
             pred.setdefault("window_results", {}).update(windows)
+            # 取价可能晚于窗口截止日。另存实际入账日，保持原有复盘明细结构。
+            pred.setdefault("window_settled_on", {}).update(dict.fromkeys(windows, today))
         fully_settled = set(expert_scores) <= settled
         if fully_settled:
             pred["verified"] = True
@@ -836,18 +869,22 @@ def normalize_history_stock(code: str) -> str:
     return ("sh" if code.startswith(("6", "5")) else "sz") + code
 
 
-def read_prediction_snapshot() -> list[dict]:
-    """复盘只读原始记录，不触发迁移或损坏备份。读取失败须与无历史区分。"""
+def read_calibration_snapshot() -> dict:
+    """复盘只读原始记录及来源，不触发迁移或损坏备份。读取失败须与无历史区分。"""
     try:
         data = json.loads(_CALIBRATION_FILE.read_text(encoding="utf-8"))
         rows = data["predictions"]
         if not isinstance(rows, list) or not all(isinstance(p, dict) for p in rows):
             raise ValueError
     except FileNotFoundError:
-        return []
+        return {"predictions": []}
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("本地校准文件损坏，无法核对预测历史") from exc
-    return rows
+    return data
+
+
+def read_prediction_snapshot() -> list[dict]:
+    return read_calibration_snapshot()["predictions"]
 
 
 def get_prediction_history(stock_code: str, limit: int | None = None) -> list[dict]:

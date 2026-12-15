@@ -12,6 +12,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ## Usage
 
 ```text
+/research earnings <股票名称或代码>  # 比较新旧财报和可比单季变化
 /research financial <任务描述>       # 财务建模：排雷/杜邦/DCF/敏感性
 /research report <任务描述>          # 全维度研究报告：整合多模块证据
 /research report <代码> --brief      # 简版报告（仅核心结论+风险）
@@ -28,6 +29,10 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 使用中文。明确研究对象、期限和要检验的假设。完整报告当次给出核心判断、支持与反对证据、敏感性和失效条件；简报压缩展示，不跳过核验。
 
 按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+
+### 新旧财报对比
+
+`earnings` 或“新财报改变了什么”使用 `python3 scripts/finance.py <代码> --changes -j`，批量用 `-c`。默认取 8 期。先核对 `finance_meta` 的来源、时效和缺口，再看 `changes` 中的单季推算依据、环比、同比和累计同比。金额用亿元，利润率变化用百分点。基数非正或跨零时报告差额与方向。结合扣非和现金流复核变化能否持续。`conclusions_allowed=false` 时保留可比事实和待核项，不推断经营反转。
 
 ## 共享约定
 

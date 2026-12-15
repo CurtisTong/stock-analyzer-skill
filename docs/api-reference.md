@@ -90,6 +90,14 @@ python3 scripts/finance.py 600519 --periods 8 -j --no-cache
 - `finance_meta` 逐股记录来源、抓取时间、缓存命中、报告日期、实际行数、独立报告期数和 `reasons`。重复、乱序、未来或已过期的报告期会限制结论。金额字段沿用亿元口径，未披露与无效数值输出 `null`。
 - 部分缺失时保留其他股票的记录，按 `missing_codes`、`degraded_codes` 核对缺口。全部无数据时退出码为 1，JSON 中包含 `error` 与 `error_code`。
 
+#### `--changes` 对比财报
+
+`python3 scripts/finance.py sh600519 --changes -j` 默认请求 8 期，支持 `-c` 批量和 `--periods`。JSON 自动包含质量明细。`report_date` 是报告期末，`disclosure_date` 是数据源提供的披露日。缺少披露日时留空，不把公告日期当作报告期。
+
+`changes[代码].periods` 标识当前季度、上季度、上年同期和上季度的上年同期。`quarters` 记录单季金额、取值方法和差分基期。`comparisons` 中的 `qoq`、`yoy`、`previous_yoy`、`cumulative_yoy` 分别对应单季环比、单季同比、上季单季同比、累计同比。金额差 `delta` 沿用原单位，`change_pct` 表示百分比变化，`change_pp` 表示百分点差。非正基数或利润跨零时不计算增长率。
+
+`flags` 仅标记盈亏跨零或连续两季同比差额变号。`caveats` 提示季节性、现金流和扣非反例。批量中存在缺失或降级时，整批保留可比事实和原因，暂停变化标记。
+
 ### monitor.py - 诊断指定标的的数据源
 
 ```bash
@@ -257,6 +265,14 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 
 > 与 `/stock <code>` skill 的关系：`stock.py` 是 CLI 直跑入口，`/stock` skill 走的是 Claude Code 工具调用 + 多步推理。如需结构化 JSON 接入工作流用 `stock.py`；如需 LLM 推理 + 五层讲解用 `/stock`。
 
+### backtest.py - 滚动训练与测试
+
+```bash
+python3 scripts/backtest.py --walk-forward --train-weights --strategy balanced --train-days 120 --test-days 30 --n-windows 5 --top 3 -j
+```
+
+`--train-weights` 仅与 `--walk-forward` 一起使用。`weight_selection` 给出训练目标、候选数、基准权重、交易成本和状态。`windows` 中的 `trial_scores`、`trial_errors`、`valid_trials`、`selected_trial`、`selected_weights` 和 `oos_total_return_pct` 可逐窗复核。无有效窗口时退出 1 并返回 `error_code=no_data`，收益与回撤为 `null`。部分失败时保留有效窗口并禁止方向结论。详见[策略验证](strategy-validation.md)。
+
 ### source_scores.py - 数据源评分（2026-11-29 新增）
 
 五维（可靠/性能/可用/质量/合规）给各数据源打分，只读、不改变 failover 顺序。
@@ -354,7 +370,27 @@ python3 scripts/source_scores.py --min-grade C              # 只看 C 及以下
 
 > 定位口径：策略外样本全部未达标时对外表述必须保留 `in_sample` 事实（见 `docs/positioning.md` §六依据），不得把样本内胜率当作收益承诺。
 
+### 历史成分回测
+
+`python3 scripts/backtest.py --universe-history .local-research/universe.json --strategy balanced -j` 读取 UTF-8 JSON。根对象只含 `snapshots` 或 `changes` 数组。每条记录必填 `effective_date` 与 `known_date`，格式均为 `YYYY-MM-DD`。快照另填完整 `codes` 数组，变更另填 `code` 和 `action`（`add` 或 `remove`）。[策略验证说明](strategy-validation.md#按历史成分回测)列出样例与边界。
+
+不要合用 `--codes`、`--all`、`--optimize`、`--scenarios`、`--validate` 或 `--no-validate`。基础模式返回 `survivorship_bias_disclosure.universe_history`。滚动模式可加 `--walk-forward --train-weights`，用 `--train-days`、`--test-days`、`--n-windows` 设窗，不接受 `--benchmark`、`--days` 或 `--rounds`。每窗分别报告训练期与测试期的成员覆盖和行情缺口。
+
 ## 个股研究复盘
+
+### 历史估值分位
+
+`python3 scripts/stock.py sh600519 --valuation-history --as-of 2026-12-11 --history-file .local-research/valuation.csv -j` 读取 UTF-8 CSV 或 JSON 对象数组。每行提供 `date`、可选的 `code` 和至少一项日估值。`pe_ttm`、`pb` 用正倍数，`dividend_yield` 用滚动十二个月百分数，2.5 表示 2.5%。省略文件时需要 Tushare SDK、`TUSHARE_TOKEN` 和 `daily_basic` 权限。
+
+核对 `source`、`observation_date`、`diagnostics` 和 `metrics.<指标>.windows.<3y|5y|10y>`。同一观察日不跨日补值。窗口左开右闭，分位按低于当前值的样本数加一半同值样本数计算。N 年窗口至少需要 120 × N 个样本，首样本距左界至多 31 天，相邻样本间隔至多 93 天，观察日距截止日至多 7 天。缺口超限时 `percentile=null`，查 `reason` 与 `sample_count`。无可用数据退出 1，输入错误退出 2。
+
+### 专家动态校准
+
+`python3 scripts/calibration.py adaptive --market-state 震荡 --horizon medium --window-days 90 -j` 按预测时环境、投资期限与验证自然日数查询。`items` 逐专家提供 `events`、`correct`、`hit_rate_pct`、`weight` 和 `last_settled_on`，`excluded` 汇总排除原因。`--as-of` 回看时只纳入截至该日已实际结算的记录。少于 10 条时命中率为空、权重为 1。达到门槛后按 `1 + (2 × 命中数 − 样本数) / (样本数 + 20)` 计算，限制在 0.75 至 1.25。
+
+`python3 scripts/dev/experts_cli.py sh600519 --debate --adaptive --horizon medium --no-record -j` 只试算组内权重，结果见 `_adaptive_calibration.weights`。缺少实际结算日的旧记录只供当日预览。未取得可信环境或没有匹配样本时保留中性权重。试算不记录预测，不改变票数或否决规则。
+
+### 查看历史预测和决策
 
 `python3 scripts/calibration.py history --stock sh600519 -j` 返回 `stock`、`predictions` 和 `decisions`。按日期或追加顺序从新到旧展示。`--limit` 分别限制两个列表，`--due-only` 保留已到复核日的记录、其关联预测以及有到期未结算专家的预测。只查询本地文件，不自动取价或写入。
 
@@ -368,13 +404,44 @@ python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金�
 
 每次执行都会在 `data/decision_journal.jsonl` 追加新记录。文件使用 `0600` 权限及 `fcntl` 文件锁，适用于 macOS 和 Linux。计划复核日按本地日期计算，`due=true` 仅表示已到期。记录由本机保管，不随预测库同步。研究材料含有个人判断，不要在命令参数中写入账户凭据。
 
+### 查看和复核投资假设
+
+以下查询只读本地日志。省略 `--stock` 会核对全部标的。`--limit` 在筛选后生效。
+
+```bash
+python3 scripts/calibration.py hypotheses --status due -j
+python3 scripts/calibration.py hypotheses --stock sh600519 --as-of 2026-12-15 -j
+```
+
+返回 `as_of`、`count`、`items`。每条记录保留原始 `review_date`，并列出 `reviews`、当前 `status`、`next_review_date` 和 `due`。按日回看只纳入当时已录入的证据，补记不会出现在更早的清单。`due` 只表示复核日期已到。
+
+仅在明确要求写入并核对证据后，使用 `python3 scripts/calibration.py review --stock <代码> --decision-id <决策ID> --verdict <结论> --evidence <证据>`。`--reviewed-on` 默认为本地当天。每条决策每日最多复核一次，复核日不可倒序。`active` 和 `pending` 还须提供晚于复核日的 `--next-review-date`。`invalidated` 为终态，不接受下次日期。工具校验标的和决策关联，不联网核实证据，不改动持仓及预测库。
+
 ## 组合绩效与压力测试
 
-`python3 scripts/portfolio_review.py` 提供四个只读子命令。账户分析默认读取实盘，`--virtual` 读取模拟盘。`profile` 单独读取专家校准记录。
+`python3 scripts/portfolio_review.py` 提供七个只读子命令。账户分析默认使用实盘，`--virtual` 指定模拟盘。`profile` 单独读取专家校准记录。`nav` 只读显式指定的文件。
 
-`daily`、`attribution` 与 `stress` 支持 `--no-cache`，同时跳过报价和日线磁盘缓存。同一次日报仍复用已取得的数据。`health.watchlist_quote_quality` 单独列出自选股缺失和降级，相关价位暂停判断，持仓覆盖率只计算持仓。
+### 现金账户净值回放
+
+`nav --input tests/fixtures/portfolio_nav.json --virtual -j` 使用[合成台账](../tests/fixtures/portfolio_nav.json)。私有文件建议放在 `.local-research/`。`account` 为 `real` 或 `virtual`，必须与命令一致。`price_basis` 固定为 `unadjusted`，避免现金股息重复计入。`opening` 填期初收盘日期、现金及逐证券数量和收盘价。`days` 按交易日递增，每日填 `date`、按实际顺序排列的 `events` 和收盘持仓对应的 `closes`。休市工作日可用 `non_trading_days` 声明。
+
+每笔事件必填唯一 `id`、`type`、`fee`、`tax`，无费用时填 0。`deposit` 和 `withdraw` 填 `amount`，必须排在当日其他事件之前。`buy` 和 `sell` 填 `code`、`quantity`、`price`。`dividend` 填 `code` 和 `amount`，`expense` 只用费用和税额。缺价、重复编号、卖超或现金不足时拒绝整个区间。
+
+`daily` 逐日列示权益、净入金、损益、收益率、净值与回撤。期初净值为 1，`当日净值 = 前日净值 × 当日收盘权益 /（前日权益 + 当日净入金）`。`summary` 返回 `final_equity`、`net_flow`、`pnl`、`final_nav`、`return_pct` 与 `max_drawdown_pct` 等。`data_quality.status=ok` 只表示输入完整。台账未经券商核验，顶层和 `data_quality` 内的 `conclusions_allowed` 均为 `false`，只供核账。
+
+### 组合风险和日报
+
+`risk-budget --days 120 --stock-limit 35 --sector-limit 60 --vol-limit 25 -j` 以当前持仓市值为权重，不计现金。`stocks` 和 `sectors` 分列 `weight_pct`、`risk_share_pct` 和 `vol_contribution_pp`。风险贡献为持仓权重乘以该证券与组合的收益协方差，再除以组合收益方差。负值表示抵消波动。`annual_vol_pct` 按 252 个交易日年化。
+
+窗口可选 40 至 2520 个收益日。报价不全或共同收益不足 40 日时不分解。样本短于请求窗口、行业未分类或使用示例账户时暂停超限判断。默认不设限额，读取 `breaches` 前先核对 `conclusions_allowed` 和 `limits`。`daily --with-risk-budget` 复用报价和日线，按 `--risk-days` 返回 `risk_budget`。
+
+`daily`、`attribution`、`risk-budget` 与 `stress` 支持 `--no-cache`，同时跳过报价和日线磁盘缓存。同一次日报仍复用已取得的数据。`health.watchlist_quote_quality` 单独列出自选股缺失和降级，相关价位暂停判断，持仓覆盖率只计算持仓。
 
 `daily --days 20 --risk-days 120 --benchmark sh000300 -j` 返回 `account`、`health`、`attribution`、`stress` 和 `checks`。`quote_times` 给出报价抓取时间，`history` 逐证券记录来源、复权标记、根数、末日与失败原因。每个代码在本次复盘中仅获取一次日线，按各模块需要截取末尾窗口。以顶层 `data_quality` 和 `conclusions_allowed` 判断能否形成综合结论。示例账户、缺失必要数据或采用替代假设时只披露事实与待核项。
+
+`ledger --virtual -j`（别名 `equity`）按卖出日和追加顺序读取模拟盘流水。`summary` 汇总纳入、排除、已实现盈亏、毛利和毛损。`by_stock` 和 `by_date` 按股票、日期分组，盈利贡献的分母是全部盈利成交的毛利。`trades` 与 `excluded` 可按 `record_no` 对照原始流水。仅纳入卖价来源为 `provided`、输入有效且盈亏可重算的成交。相同编号的矛盾记录会整组排除，无编号同日同量价记录保守去重。
+
+`equity.points` 以期初权益为首点，按成交顺序累计已实现盈亏，提供采样点峰值和回撤。缺少期初基数时不生成曲线。显式传 `--include-current` 时，只有可核对的成交、有效期初权益和完整持仓估值同时具备，才追加当前浮盈亏点。流水未经券商核验，未还原完整费用、出入金和每日估值，`conclusions_allowed` 始终为 `false`。
 
 `attribution --days 20 --benchmark sh000300 -j` 返回 `period_days/start/end`、`benchmark`（`code/return_pct/status`）、`portfolio`（`return_pct/value/covered_value/coverage_pct`）、逐持仓 `weight/return_pct/contribution_pct/status`、`excess_return_pct`、`missing` 与 `conclusions_allowed`。按当前市值权重回看前复权日线首末收盘价，未计历史交易和现金流。20 根日线对应 19 个收益间隔。短窗口、错期和无有效报价的持仓单列，成本仅可估计基数。覆盖率低于 80% 或存在无法估值的持仓时禁止方向结论。基准不可得时超额为 `null` 且禁止方向结论。`contribution_pct` 为对组合收益的百分点贡献，不是相对基准的选择效应。
 

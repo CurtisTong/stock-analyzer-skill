@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from experts import list_active_experts  # noqa: E402
+from experts.calibration import INVESTMENT_HORIZONS
 from experts.scoring import score_expert_precise  # noqa: E402
 from experts.types import ABSTAIN  # noqa: E402
 from common.exceptions.silent_fallback import log_silent_fallback
@@ -428,7 +429,14 @@ def render_table(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def run_debate_for_stock(code: str, group_filter: str | None = None, record: bool = True) -> dict:
+def run_debate_for_stock(
+    code: str,
+    group_filter: str | None = None,
+    record: bool = True,
+    *,
+    adaptive: bool = False,
+    horizon: str | None = None,
+) -> dict:
     """跑完整 debate 闭环（v1.26.0 新增）。
 
     把量化评分接到 `experts.decide.run_debate` 编排器上，闭合此前断掉的
@@ -507,8 +515,13 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
     market_state = None
     anchor = raw_meta.get("market_anchor") or {}
     if isinstance(anchor, dict) and not anchor.get("error") and anchor.get("regime"):
+        degraded = (anchor.get("data_quality") or {}).get("degraded_fields") or []
+        default_defensive = anchor["regime"] in ("defensive", "防御型") and (
+            "index" in degraded or "index_kline" in degraded
+        )
         market_state = {
             "state": anchor["regime"],
+            "observed": "regime" not in degraded and not default_defensive,
             "long_weight": anchor.get("long_weight", 0.55),
             "short_weight": anchor.get("short_weight", 0.45),
             "reason": anchor.get("regime_reason", ""),
@@ -519,7 +532,10 @@ def run_debate_for_stock(code: str, group_filter: str | None = None, record: boo
         expert_results,
         market_state=market_state,
         stock_data=stock_data,
-        record=record,
+        record=record and not adaptive,
+        adaptive=adaptive,
+        horizon=horizon or "medium",
+        prefer_horizon=horizon is not None,
         group=f"{group_filter}_term" if group_filter else None,
     )
     result["code"] = code.upper()
@@ -572,6 +588,10 @@ def main() -> int:
         action="store_true",
         help="跑完整 debate 闭环（回灌校准因子 + 投票聚合 + 落库预测 + 格式化输出）",
     )
+    parser.add_argument("--adaptive", action="store_true", help="仅限 --debate，试算动态组内权重，强制不记录预测")
+    parser.add_argument(
+        "--horizon", choices=INVESTMENT_HORIZONS, help="仅限 --debate，显式指定投资期限并优先采用期限权重"
+    )
     parser.add_argument(
         "--no-record",
         action="store_true",
@@ -584,6 +604,8 @@ def main() -> int:
     )
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()
+    if (args.adaptive or args.horizon) and (not args.debate or args.reasoning):
+        parser.error("--adaptive 和 --horizon 仅用于 --debate，不可与 --reasoning 同用")
 
     group = "long" if args.long else ("short" if args.short else None)
 
@@ -601,7 +623,15 @@ def main() -> int:
         out = []
         for code in args.codes:
             try:
-                out.append(run_debate_for_stock(code, group_filter=group, record=not args.no_record))
+                out.append(
+                    run_debate_for_stock(
+                        code,
+                        group_filter=group,
+                        record=not (args.no_record or args.adaptive),
+                        adaptive=args.adaptive,
+                        horizon=args.horizon,
+                    )
+                )
             except Exception as e:  # noqa: BLE001
                 log_silent_fallback("experts_cli.main", e)
                 out.append({"code": code.upper(), "error": str(e)})
@@ -616,6 +646,13 @@ def main() -> int:
                 continue
             print(f"\n{'=' * 60}\n# {r['code']}")
             print(format_group_output(r) if r.get("group") else format_debate_output(r))
+            if preview := r.get("_adaptive_calibration"):
+                print("动态权重试算，未记录预测。" + preview["note"])
+                for row in preview["items"]:
+                    print(
+                        f"  {row['expert']}  {row['market_state']}  {row['horizon']}  {row['window_days']} 日  "
+                        f"命中 {row['correct']}/{row['events']}  权重 {row['weight']:.4f}"
+                    )
         return 0
 
     out = []

@@ -14,8 +14,7 @@
 - 失败路径用**子进程**端到端驱动（契约是进程级行为，含退出码与流分离）；
 - 成功路径的 disclaimer 用**输出层 monkeypatch 单测**（monkeypatch 取数层后直接跑
   各脚本 main / 输出函数）——避免把联网成功/失败变成假绿或假红；
-- `stock.py --brief` 另有一条真实子进程断言，环境无数据时退化为 skip（断言失败时
-  不会误报成功）。
+- `stock.py --brief` 用固定行情和财报在子进程验证真实快评和免责文本。
 """
 
 from __future__ import annotations
@@ -23,7 +22,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import runpy
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -31,22 +29,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-PY = sys.executable
 
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from common.cli_base import DISCLAIMER_TEXT, attach_disclaimer  # noqa: E402
-
-
-def _run(*args: str, timeout: int = 300) -> subprocess.CompletedProcess:
-    """在仓库根目录跑脚本（显式 argv，捕获 stdout/stderr）。"""
-    return subprocess.run(
-        [PY, str(ROOT / "scripts" / args[0]), *args[1:]],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=str(ROOT),
-    )
+from tests.helpers.offline_cli import fixture_kline, fixture_quotes, run_offline_cli  # noqa: E402
 
 
 def _load_cli(name: str):
@@ -97,24 +84,23 @@ class TestAttachDisclaimer:
 
 
 FAILURE_CASES = [
-    pytest.param("technical.py", ("sh999999", "-j"), 300, id="technical-kline-missing"),
-    pytest.param("sector.py", ("sh999999", "-j"), 120, id="sector-unknown-code"),
-    pytest.param("stock.py", ("sh999999", "-j"), 300, id="stock-bad-code"),
-    pytest.param("chan.py", ("sh999999", "-j"), 300, id="chan-insufficient-kline"),
-    pytest.param("classifier.py", ("sh999999", "-j"), 300, id="classifier-no-quote-kline"),
+    pytest.param("technical.py", ("sh999999", "-j"), id="technical-kline-missing"),
+    pytest.param("sector.py", ("sh999999", "-j"), id="sector-unknown-code"),
+    pytest.param("stock.py", ("sh999999", "-j"), id="stock-bad-code"),
+    pytest.param("chan.py", ("sh999999", "-j"), id="chan-insufficient-kline"),
+    pytest.param("classifier.py", ("sh999999", "-j"), id="classifier-no-quote-kline"),
     pytest.param(
         "snapshots.py",
         ("-j", "diff", "/nonexistent-snapshot-a.json", "/nonexistent-snapshot-b.json"),
-        60,
         id="snapshots-diff-missing-file",
     ),
 ]
 
 
-@pytest.mark.parametrize("script,args,timeout", FAILURE_CASES)
-def test_failure_emits_json_error_and_nonzero(script, args, timeout):
+@pytest.mark.parametrize("script,args", FAILURE_CASES)
+def test_failure_emits_json_error_and_nonzero(script, args):
     """失败/无数据必须「合法 JSON + error + exit≠0」，不得空 stdout 或 exit 0。"""
-    cp = _run(script, *args, timeout=timeout)
+    cp = run_offline_cli(script, *args)
     assert cp.returncode != 0, f"{script} {args} 失败仍 rc=0；stdout={cp.stdout[:300]}"
     payload = json.loads(cp.stdout)  # 失败时 stdout 必须是合法 JSON
     assert payload.get("error"), f"{script} 失败但 stdout 无 error 字段: {payload}"
@@ -124,7 +110,7 @@ def test_failure_emits_json_error_and_nonzero(script, args, timeout):
 
 def test_chan_failure_keeps_error_and_valid_fields():
     """chan.py 失败 JSON 保持原 {"error","valid":false} 形状（只补退出码/免责）。"""
-    cp = _run("chan.py", "sh999999", "-j", timeout=300)
+    cp = run_offline_cli("chan.py", "sh999999", "-j")
     payload = json.loads(cp.stdout)
     assert cp.returncode != 0
     assert payload.get("valid") is False
@@ -282,6 +268,11 @@ class TestChanJsonDisclaimer:
 class TestClassifierJsonDisclaimer:
     def test_json_success_has_disclaimer(self, monkeypatch, capsys):
         """classifier.py 成功 JSON 顶层带 disclaimer（取数层 monkeypatch）。"""
+        # 庄股特征会通过行业 Beta 独立拉取行情和指数日线。
+        import industry_beta
+
+        monkeypatch.setattr(industry_beta, "get_quotes", fixture_quotes)
+        monkeypatch.setattr(industry_beta, "get_kline", fixture_kline)
         quote_mod = types.ModuleType("quote")
         quote_mod.fetch_batch = lambda codes: [
             {"code": "sh600519", "name": "贵州茅台", "circulating_cap": 300, "turnover": 2, "pe": 20}
@@ -380,8 +371,9 @@ class TestBriefDisclaimer:
         assert "仅供参考" in out
 
     def test_brief_subprocess_contains_disclaimer(self):
-        """真实 CLI：`stock.py sh600519 --brief` 文本输出含免责；无数据则 skip。"""
-        cp = _run("stock.py", "sh600519", "--brief", timeout=300)
-        if cp.returncode != 0:
-            pytest.skip(f"联网成功路径暂不可用（stderr 尾部: {cp.stderr[-200:]}）")
+        """真实快评应展示行情、评分和免责，不能回退为无数据提示。"""
+        cp = run_offline_cli("stock.py", "sh600519", "--brief")
+        assert cp.returncode == 0, cp.stderr
+        assert "测试行情（sh600519）现价 100.00" in cp.stdout
+        assert "综合评分" in cp.stdout
         assert "不构成投资建议" in cp.stdout

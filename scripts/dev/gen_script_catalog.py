@@ -135,6 +135,9 @@ def _candidate_files(filepath: Path) -> list[Path]:
     scripts/backtest/cli.py —— 只扫脚本自身会得到"零参数"的错误契约。
     """
     files = [filepath]
+    # 组合历史净值的子命令参数由独立回放模块声明。
+    if filepath.name == "portfolio_review.py":
+        files.append(SCRIPTS_DIR / "portfolio" / "nav.py")
     pkg_dir = SCRIPTS_DIR / filepath.stem
     if pkg_dir.is_dir():
         files.extend(sorted(pkg_dir.glob("*.py")))

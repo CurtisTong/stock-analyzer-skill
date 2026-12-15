@@ -247,10 +247,14 @@ class PortfolioManager:
             return self._path.parent
         return self._path.parent / ".portfolio-accounts" / self._path.name
 
+    @property
+    def trade_log_path(self) -> Path:
+        return self.account_dir / "trade_log.json"
+
     def trade_log(self):
         from portfolio.trade_log import TradeLog
 
-        return TradeLog(self.account_dir / "trade_log.json")
+        return TradeLog(self.trade_log_path)
 
     def _oplog(self):
         from portfolio.oplog import OpLog

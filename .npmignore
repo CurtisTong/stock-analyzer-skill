@@ -1,4 +1,5 @@
 # ===== 用户私密数据（强制排除，绝不外发）=====
+.local-research/
 scripts/data/portfolio.json
 scripts/data/*.bak*
 scripts/data/.*.lock

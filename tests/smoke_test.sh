@@ -109,11 +109,16 @@ else
   ko "finance.py 输出异常: $output"
 fi
 
-output=$("$PY" kline.py sh600989 240 3 2>&1 || true)
-if echo "$output" | grep -q "2026"; then
-  ok "kline.py 输出含 2026 日期"
+if output=$("$PY" kline.py sh600989 240 3 -j) && printf '%s' "$output" | "$PY" -c '
+import json, math, sys
+from datetime import date
+bars = json.load(sys.stdin)
+days = [date.fromisoformat(row["day"]) for row in bars]
+valid = days and days == sorted(set(days)) and all(math.isfinite(row["close"]) and row["close"] > 0 for row in bars)
+sys.exit(0 if valid else 1)'; then
+  ok "kline.py 返回日期递增且收盘价有效的日线"
 else
-  ko "kline.py 输出异常: $output"
+  ko "kline.py 日线无效或请求失败"
 fi
 
 output=$("$PY" announcements.py 600989 2>&1 || true)
@@ -132,19 +137,16 @@ else
   ko "screener.py 输出异常: $output"
 fi
 
-output=$("$PY" technical.py sh600989 --quick 2>&1 || true)
-if echo "$output" | grep -qE "评分|MACD|均线"; then
-  ok "technical.py 输出含技术指标"
-else
-  ko "technical.py 输出异常: $output"
-fi
-
-output=$("$PY" technical.py sh600989 --classify --no-chan --quick 2>&1 || true)
-if echo "$output" | grep -qE "评分|三阴一阳"; then
-  ok "technical.py --classify 含本土战法"
-else
-  ko "technical.py --classify 输出异常: $output"
-fi
+check_technical() {
+  local result
+  if result=$("$PY" "$PKG_ROOT/tests/helpers/technical_smoke.py" sh600989 --quick "$@"); then
+    ok "technical.py $* $result"
+  else
+    ko "technical.py $* 快评契约异常"
+  fi
+}
+check_technical
+check_technical --classify --no-chan
 
 output=$("$PY" classifier.py sh600989 2>&1 || true)
 if echo "$output" | grep -q "type"; then

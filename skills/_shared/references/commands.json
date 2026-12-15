@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-15T02:59:11Z",
+    "generated_at": "2026-12-15T08:15:33Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 52,
     "version": "2",
@@ -89,9 +89,11 @@
         "--slippage",
         "--min-commission",
         "--codes",
+        "--universe-history",
         "--benchmark",
         "--scenarios",
         "--walk-forward",
+        "--train-weights",
         "--train-days",
         "--test-days",
         "--n-windows",
@@ -146,7 +148,6 @@
             "--validate"
           ],
           "required": false,
-          "default": true,
           "action": "store_true",
           "help": "优化后对 best_weights 做 60/120/240 日跨窗口验证（默认开启）"
         },
@@ -172,18 +173,16 @@
             "--days"
           ],
           "required": false,
-          "default": 60,
           "type": "int",
-          "help": "回测天数"
+          "help": "回测天数（默认 60）"
         },
         {
           "flags": [
             "--rounds"
           ],
           "required": false,
-          "default": 5,
           "type": "int",
-          "help": "回测轮数"
+          "help": "回测轮数（默认 5）"
         },
         {
           "flags": [
@@ -239,6 +238,14 @@
         },
         {
           "flags": [
+            "--universe-history"
+          ],
+          "required": false,
+          "type": "Path",
+          "help": "历史成分 JSON，changes 增删或 snapshots 完整快照，每条含 effective_date 和 known_date"
+        },
+        {
+          "flags": [
             "--benchmark"
           ],
           "required": false,
@@ -262,10 +269,17 @@
         },
         {
           "flags": [
+            "--train-weights"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "仅配合 --walk-forward。各训练窗比较至多 7 组权重的扣费后复合收益，冻结后仅测试下一窗（起止日均含）"
+        },
+        {
+          "flags": [
             "--train-days"
           ],
           "required": false,
-          "default": 120,
           "type": "int",
           "help": "Walk-forward 训练段天数（默认 120）"
         },
@@ -274,7 +288,6 @@
             "--test-days"
           ],
           "required": false,
-          "default": 30,
           "type": "int",
           "help": "Walk-forward 测试段天数（默认 30，OOS 窗口）"
         },
@@ -283,7 +296,6 @@
             "--n-windows"
           ],
           "required": false,
-          "default": 5,
           "type": "int",
           "help": "Walk-forward 窗口数量（默认 5）"
         },
@@ -376,17 +388,27 @@
         "--scores",
         "--composite",
         "--verify-days",
+        "--market-state",
+        "--horizon",
+        "--as-of",
+        "--window-days",
+        "-j",
+        "--json",
         "--days",
         "--no-price",
         "--quiet",
-        "-j",
-        "--json",
         "--limit",
         "--due-only",
         "--reason",
         "--invalidation",
         "--review-date",
         "--pred-id",
+        "--status",
+        "--decision-id",
+        "--verdict",
+        "--evidence",
+        "--reviewed-on",
+        "--next-review-date",
         "--sources",
         "--no-cache",
         "--debug"
@@ -433,6 +455,43 @@
         },
         {
           "flags": [
+            "--market-state"
+          ],
+          "required": false,
+          "help": "预测时的市场环境，缺省留空"
+        },
+        {
+          "flags": [
+            "--horizon"
+          ],
+          "required": false,
+          "help": "预测时的投资期限，缺省留空"
+        },
+        {
+          "flags": [
+            "--as-of"
+          ],
+          "required": false,
+          "help": "截至 YYYY-MM-DD 的实际结算，默认今天"
+        },
+        {
+          "flags": [
+            "--window-days"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "专家验证窗口的自然日数，如 14、90 或 180"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true"
+        },
+        {
+          "flags": [
             "--days"
           ],
           "required": false,
@@ -455,15 +514,6 @@
           "required": false,
           "action": "store_true",
           "help": "仅输出一行摘要（适合定时任务自动化）"
-        },
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "输出 JSON"
         },
         {
           "flags": [
@@ -508,6 +558,48 @@
           ],
           "required": false,
           "help": "关联同一标的的本地正式预测 ID"
+        },
+        {
+          "flags": [
+            "--status"
+          ],
+          "required": false,
+          "help": "到期、仍有效、已证伪或待核，到期不改变结论"
+        },
+        {
+          "flags": [
+            "--decision-id"
+          ],
+          "required": true,
+          "help": "原决策 ID"
+        },
+        {
+          "flags": [
+            "--verdict"
+          ],
+          "required": true,
+          "help": "仍有效、已证伪或证据不足待核"
+        },
+        {
+          "flags": [
+            "--evidence"
+          ],
+          "required": true,
+          "help": "新证据，请注明来源、时间及与失效条件的关系"
+        },
+        {
+          "flags": [
+            "--reviewed-on"
+          ],
+          "required": false,
+          "help": "实际复核日期 YYYY-MM-DD，默认今天，同一决策每天限一次"
+        },
+        {
+          "flags": [
+            "--next-review-date"
+          ],
+          "required": false,
+          "help": "下次复核日期 YYYY-MM-DD，仍有效或待核时必填，已证伪时禁填"
         },
         {
           "flags": [
@@ -1306,6 +1398,7 @@
         "-c",
         "--codes",
         "--periods",
+        "--changes",
         "--json-envelope",
         "-j",
         "--json",
@@ -1327,9 +1420,16 @@
             "--periods"
           ],
           "required": false,
-          "default": 4,
           "type": "int",
-          "help": "返回期数（默认 4 季；full/debate 模式建议 8 季）"
+          "help": "请求期数（默认 4 季，--changes 默认 8 季）"
+        },
+        {
+          "flags": [
+            "--changes"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "对比单季环比、单季及累计同比，-j 自动包含质量和来源"
         },
         {
           "flags": [
@@ -2400,22 +2500,28 @@
     {
       "name": "portfolio_review",
       "path": "scripts/portfolio_review.py",
-      "description": "组合日报、持仓绩效归因与情景压力测试",
+      "description": "组合日报、净值回放、风险预算、收益归因与压力测试",
       "cli": true,
       "flags": [
         "--risk-days",
+        "--with-risk-budget",
+        "--include-current",
+        "--virtual",
+        "-j",
+        "--json",
         "--days",
+        "--stock-limit",
+        "--sector-limit",
+        "--vol-limit",
         "--market-shock",
         "--sector",
         "--sector-shock",
         "--label",
         "--top",
         "--min-samples",
-        "-j",
-        "--json",
         "--no-cache",
         "--benchmark",
-        "--virtual",
+        "--input",
         "--sources",
         "--debug"
       ],
@@ -2431,12 +2537,68 @@
         },
         {
           "flags": [
+            "--with-risk-budget"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "用同一持仓和行情快照分解波动风险"
+        },
+        {
+          "flags": [
+            "--include-current"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "全部持仓报价有效时追加当前浮盈亏点"
+        },
+        {
+          "flags": [
+            "--virtual"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用模拟盘账户（默认实盘）"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true"
+        },
+        {
+          "flags": [
             "--days"
           ],
           "required": false,
           "default": 120,
           "type": "int",
-          "help": "计算 beta 与波动的收益日数（默认 120）"
+          "help": "共同收益日回看长度，默认 120"
+        },
+        {
+          "flags": [
+            "--stock-limit"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "单只证券风险贡献占比上限（%%）"
+        },
+        {
+          "flags": [
+            "--sector-limit"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "单个行业风险贡献占比上限（%%）"
+        },
+        {
+          "flags": [
+            "--vol-limit"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "持仓组合年化波动率上限（%%）"
         },
         {
           "flags": [
@@ -2488,14 +2650,6 @@
         },
         {
           "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true"
-        },
-        {
-          "flags": [
             "--no-cache"
           ],
           "required": false,
@@ -2512,11 +2666,10 @@
         },
         {
           "flags": [
-            "--virtual"
+            "--input"
           ],
-          "required": false,
-          "action": "store_true",
-          "help": "使用模拟盘账户（默认实盘）"
+          "required": true,
+          "help": "完整成交、资金流和未复权收盘价 JSON 文件"
         },
         {
           "flags": [
@@ -4136,6 +4289,9 @@
         "--with-backtest",
         "--brief",
         "--finance-periods",
+        "--valuation-history",
+        "--as-of",
+        "--history-file",
         "-j",
         "--json",
         "--sources",
@@ -4188,9 +4344,31 @@
             "--finance-periods"
           ],
           "required": false,
-          "default": 8,
           "type": "int",
           "help": "财务数据期数（默认 8 季，full/debate 模式推荐；最少 1 季）"
+        },
+        {
+          "flags": [
+            "--valuation-history"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "独立查询 PE-TTM、PB、股息率 3/5/10 年分位"
+        },
+        {
+          "flags": [
+            "--as-of"
+          ],
+          "required": false,
+          "help": "历史估值必填截止日 YYYY-MM-DD（含当日）"
+        },
+        {
+          "flags": [
+            "--history-file"
+          ],
+          "required": false,
+          "type": "Path",
+          "help": "离线日估值 CSV 或 JSON 数组，字段 date、pe_ttm、pb、dividend_yield（百分数）"
         },
         {
           "flags": [

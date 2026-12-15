@@ -1,5 +1,6 @@
 """单次组合复盘中的行情校验与日线复用。"""
 
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -81,3 +82,35 @@ class DailyHistory:
     @staticmethod
     def _validate(bars: list) -> str:
         return check_daily_kline(bars, max_stale_days=None)["reason"]
+
+
+MIN_RETURN_DAYS = 40
+
+
+def daily_returns(history: DailyHistory, code: str, days: int) -> tuple[dict[tuple[str, str], float], str | None, str]:
+    """用两个端点索引收益，缺价时不跨越缺失日拼出虚假单日收益。"""
+    bars, error = history.window(code, days + 1)
+    returns = {}
+    for left, right in zip(bars, bars[1:]):
+        previous = positive_amount(field(left, "close"))
+        current = positive_amount(field(right, "close"))
+        if previous and current:
+            change = current / previous - 1
+            if math.isfinite(change):
+                returns[(history.day(left), history.day(right))] = change
+    return returns, history.day(bars[-1]) if bars else None, error
+
+
+def position_sector(position: Any, *, group: bool = False) -> str:
+    """首个非状态标签作为行业，集中度与风险预算可统一按大类汇总。"""
+    from portfolio.manager import PortfolioManager
+
+    tags = field(position, "tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    if isinstance(tags, (list, tuple)):
+        for value in tags:
+            tag = value.strip() if isinstance(value, str) else ""
+            if tag and tag not in PortfolioManager._STATUS_TAGS:
+                return PortfolioManager._INDUSTRY_GROUP.get(tag, tag) if group else tag
+    return "未分类"

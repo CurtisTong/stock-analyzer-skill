@@ -39,10 +39,20 @@ def finance_meta_summary(meta, summary: dict, code: str, *, today: date | None =
     return info
 
 
-def assess_finance(rows: list[dict], meta, code: str, requested: int, *, today: date | None = None) -> dict:
-    """按实际收到的独立报告期核对，避免重复行填满请求期数。"""
+def assess_finance(
+    rows: list[dict],
+    meta,
+    code: str,
+    requested: int,
+    *,
+    today: date | None = None,
+    latest: dict | None = None,
+    metrics: tuple[str, ...] = FINANCE_METRICS,
+) -> dict:
+    """保留原始行序核对重复和乱序，可指定用于披露时效检查的最新报告。"""
     today = today or clock.market_now().date()
-    latest = rows[0] if rows else {}
+    if latest is None:
+        latest = rows[0] if rows else {}
     info = finance_meta_summary(meta, latest, code, today=today)
     reasons = []
     dates: list[date] = []
@@ -56,10 +66,18 @@ def assess_finance(rows: list[dict], meta, code: str, requested: int, *, today: 
         if period > today:
             reasons.append("报告日期晚于检查日")
             continue
+        if announced := row.get("disclosure_date"):
+            try:
+                disclosure = date.fromisoformat(str(announced))
+            except ValueError:
+                reasons.append("披露日期无效")
+            else:
+                if not period <= disclosure <= today:
+                    reasons.append("披露日期早于报告期或晚于检查日")
         if dates and period >= dates[-1]:
             reasons.append("报告期重复或未按时间倒序排列")
         dates.append(period)
-        if any(dq.finite_number(row.get(key)) is not None for key in FINANCE_METRICS):
+        if any(dq.finite_number(row.get(key)) is not None for key in metrics):
             usable += 1
         else:
             reasons.append("报告期缺少可核验的核心指标")
@@ -98,6 +116,12 @@ def finance_report(codes: list[str], results: dict, requested: int) -> dict:
         if rows:
             records[code] = rows
         metadata[code] = assess_finance(rows, meta, code, requested, today=today)
+    return finance_envelope(records, metadata)
+
+
+def finance_envelope(records: dict, metadata: dict) -> dict:
+    """以逐股最终质量汇总整批结论许可。"""
+    codes = list(metadata)
     missing = [c for c in codes if metadata[c]["status"] == "failed"]
     degraded = [c for c in codes if metadata[c]["status"] == "degraded"]
     sources = [metadata[c]["source"] for c in records if metadata[c]["source"]]

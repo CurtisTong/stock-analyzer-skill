@@ -364,12 +364,64 @@ def dq_header(result: dict) -> str:
     return dq.render_header(result.get("data_quality"))
 
 
+def render_valuation_history(result: dict) -> str:
+    stats = result["diagnostics"]
+    lines = [
+        dq_header(result),
+        f"{result['code']} 历史估值分位 · 截至 {result['as_of']} · 观察日 {result['observation_date'] or '无'}",
+        f"来源 {result['source']} · {stats['input_rows']} 行，窗口内 {stats['unique_dates']} 日，"
+        f"重复 {stats['duplicates']} 行，截止日后 {stats['after_as_of']} 行，日期无效 {stats['invalid_dates']} 行，"
+        f"休市 {stats['non_trading']} 行，早于窗口 {stats['before_window']} 行",
+    ]
+    if result.get("error"):
+        lines.append(result["error"])
+    for item in result["metrics"].values():
+        value = "缺失" if item["value"] is None else f"{item['value']}{item['unit']}"
+        excluded = item["excluded"]
+        lines.append(
+            f"{item['label']} {value}（{item['basis']}） · 缺失或无效 {excluded['missing_or_invalid']} 日，"
+            f"冲突 {excluded['conflicting']} 日，超出口径 {excluded['out_of_range']} 日"
+        )
+        for period, window in item["windows"].items():
+            rank = window["percentile"]
+            text = f"{rank:.2f}%" if rank is not None else f"缺口（{window['reason']}）"
+            span = f"，{window['first_date']} 至 {window['last_date']}" if window["sample_count"] else ""
+            lines.append(f"  {period[:-1]} 年分位 {text} · 有效样本 {window['sample_count']}{span}")
+    lines.extend(result["methodology"].values())
+    lines.append(result["disclaimer"])
+    return "\n".join(lines)
+
+
+def _run_valuation_history(args: argparse.Namespace) -> None:
+    from business.valuation_history import analyze_valuation_history
+
+    if (
+        args.brief
+        or args.with_backtest
+        or args.no_finance
+        or args.no_technical
+        or args.no_chan
+        or args.finance_periods is not None
+    ):
+        emit_error(
+            "--valuation-history 为独立模式，请移除五层分析参数", args.json_output, code="invalid_args", exit_code=2
+        )
+    try:
+        result = analyze_valuation_history(args.code, args.as_of, args.history_file)
+    except ValueError as exc:
+        emit_error(str(exc), args.json_output, code="invalid_args", exit_code=2)
+    result = attach_disclaimer(result)
+    if args.json_output:
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+    else:
+        print(render_valuation_history(result))
+    if result.get("error"):
+        print(result["error"], file=sys.stderr)
+        raise SystemExit(1)
+
+
 def main():
-    from common.cache import cleanup_tmp_files
-
-    cleanup_tmp_files()
-
-    parser = create_parser(description="个股五层分析")
+    parser = create_parser(description="个股五层分析或独立历史估值分位")
     parser.add_argument("code", help="股票代码（带 sh/sz/bj 前缀）")
     parser.add_argument("--no-finance", action="store_true", help="跳过财务分析")
     parser.add_argument("--no-technical", action="store_true", help="跳过技术分析")
@@ -387,18 +439,31 @@ def main():
     parser.add_argument(
         "--finance-periods",
         type=int,
-        default=8,
         help="财务数据期数（默认 8 季，full/debate 模式推荐；最少 1 季）",
     )
+    parser.add_argument("--valuation-history", action="store_true", help="独立查询 PE-TTM、PB、股息率 3/5/10 年分位")
+    parser.add_argument("--as-of", help="历史估值必填截止日 YYYY-MM-DD（含当日）")
+    parser.add_argument(
+        "--history-file", type=Path, help="离线日估值 CSV 或 JSON 数组，字段 date、pe_ttm、pb、dividend_yield（百分数）"
+    )
     args = parser.parse_args()
+    if args.valuation_history:
+        return _run_valuation_history(args)
+    if args.as_of is not None or args.history_file is not None:
+        emit_error(
+            "--as-of 和 --history-file 仅用于 --valuation-history", args.json_output, code="invalid_args", exit_code=2
+        )
 
+    from common.cache import cleanup_tmp_files
+
+    cleanup_tmp_files()
     svc = StockAnalysisService()
     result = svc.analyze(
         args.code,
         include_technical=not args.no_technical,
         include_finance=not args.no_finance,
         include_chan=not args.no_chan,
-        finance_periods=args.finance_periods,
+        finance_periods=8 if args.finance_periods is None else args.finance_periods,
     )
 
     # 假研判防护（user-P0-2）：数据全降级时输出三明治错误而非 🟢 综合评分

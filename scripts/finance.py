@@ -5,6 +5,7 @@
 用法:
   finance.py SH600989                       # 单只，默认最近 4 季
   finance.py SH600989 --periods 8           # 取最近 8 期（full/debate 推荐）
+  finance.py SH600989 --changes -j          # 对齐单季与累计同比，默认取 8 期
   finance.py -c SH600989,SZ000807           # 批量
   finance.py -j SH600989                    # JSON 输出
   finance.py --sources                      # 显示可用数据源
@@ -16,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import json
+from business.finance_changes import BASES, LABELS, changes_report
 from business.finance_quality import finance_report
 from common import data_quality as dq, normalize_finance_code, parallel_map
 from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
@@ -73,6 +75,37 @@ def render_table(records: list) -> str:
     return "\n".join(lines)
 
 
+def render_changes(item: dict, info: dict) -> str:
+    def fmt(value):
+        return "缺数" if value is None else str(value)
+
+    lines = [f"取数时间 {info['fetch_time'] or '未记录'} · 结论许可 {'是' if item['conclusions_allowed'] else '否'}"]
+    for quarter in item["quarters"].values():
+        end, prior = quarter["report_date"], quarter["subtract_date"]
+        lines.append(f"{end} {quarter['method']}" + (f"（基数 {prior}）" if prior else ""))
+    for basis, metrics in item["comparisons"].items():
+        label, current, base = BASES[basis]
+        periods = item["periods"]
+        lines.append(f"{label}（{periods[base]} → {periods[current]}）")
+        for key, metric in metrics.items():
+            parts = [f"{LABELS[key]} {fmt(metric['base'])} → {fmt(metric['current'])} {metric['unit']}"]
+            if metric["delta"] is not None:
+                parts.append(f"差额 {metric['delta']:+} {metric['unit']}")
+            if metric["change_pp"] is not None:
+                parts.append(f"{metric['change_pp']:+} 个百分点")
+            if metric["change_pct"] is not None:
+                parts.append(f"{metric['change_pct']:+}%")
+            parts.extend(filter(None, (metric["transition"], metric["reason"])))
+            lines.append(" · ".join(parts))
+    for flag in item["flags"]:
+        label = BASES[flag["basis"]][0] if flag["basis"] in BASES else ""
+        lines.append(
+            f"变化标记 {LABELS[flag['metric']]}{label}{flag['signal']}"
+            f"（{flag['base']} → {flag['current']} {flag['unit']}）"
+        )
+    return "\n".join(lines + item["caveats"])
+
+
 def main():
     from common.cache import cleanup_tmp_files
 
@@ -84,15 +117,19 @@ def main():
     parser.add_argument(
         "--periods",
         type=int,
-        default=4,
-        help="返回期数（默认 4 季；full/debate 模式建议 8 季）",
+        help="请求期数（默认 4 季，--changes 默认 8 季）",
     )
+    parser.add_argument("--changes", action="store_true", help="对比单季环比、单季及累计同比，-j 自动包含质量和来源")
     parser.add_argument(
         "--json-envelope", action="store_true", help="附逐股财报期数、时效、来源和数据质量（与 -j 合用）"
     )
     args = parser.parse_args()
     if args.json_envelope and not args.json_output:
         parser.error("--json-envelope 需与 -j 合用")
+    if args.periods is None:
+        args.periods = 8 if args.changes else 4
+    if args.changes and args.json_output:
+        args.json_envelope = True
     if args.periods < 1:
         parser.error("--periods 至少为 1")
     if args.sources:
@@ -117,7 +154,8 @@ def main():
         return [record.to_dict() for record in records], meta
 
     results = parallel_map(query, codes, timeout=30) if len(codes) > 1 else {codes[0]: query(codes[0])}
-    report = attach_disclaimer(finance_report(codes, results, args.periods))
+    build_report = changes_report if args.changes else finance_report
+    report = attach_disclaimer(build_report(codes, results, args.periods))
     records = report["records"]
     if not records:
         message = f"未获取到财务数据（{', '.join(codes[:3])}）"
@@ -125,6 +163,8 @@ def main():
             print(json.dumps({**report, "error": message, "error_code": "no_data"}, ensure_ascii=False, indent=2))
         elif not args.json_output:
             print(dq.render_header(report["data_quality"]))
+            if args.changes:
+                print(report["disclaimer"])
         emit_error(message, args.json_output and not args.json_envelope)
     if args.json_output:
         print(json.dumps(report if args.json_envelope else records, ensure_ascii=False, indent=2, allow_nan=False))
@@ -136,8 +176,12 @@ def main():
         print(f"\n=== {code} · {source} · {info['distinct_periods']}/{args.periods} 期 ===")
         if info["reasons"]:
             print("，".join(info["reasons"]))
-        if code in records:
+        if args.changes:
+            print(render_changes(report["changes"][code], info))
+        elif code in records:
             print(render_table(records[code]))
+    if args.changes:
+        print(report["disclaimer"])
 
 
 if __name__ == "__main__":

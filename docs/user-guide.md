@@ -69,7 +69,17 @@
 | `/stock-technical sh600519 --classify` | 加入个股分类、缠论结构、K 线形态和市场环境分析 |
 | `/stock-technical sh600519 --chip` | 附加持仓成本分布估算。该分布由行情推算，无法反映每个账户的真实成本 |
 
+### 历史估值与专家表现
+
+`/stock sh600519 valuation --as-of 2026-12-11` 同时查询三个历史窗口。没有 Tushare Pro 权限时可以加 `--history-file .local-research/valuation.csv`，在本地文件中提供 `date,code,pe_ttm,pb,dividend_yield`。股息率填百分数，2.5 表示 2.5%。分位反映历史相对位置，不能直接推断未来回报。
+
+`/stock calibration --market-state 震荡 --horizon medium` 只看预测时有该环境和期限标记的结算。每组不足 10 条时权重为 1。要观察分组均分如何变化，可用 `/stock sh600519 debate --adaptive --horizon medium`。动态试算不记录新预测。
+
 ### 财务分析与研究报告
+
+`/research earnings sh600519` 对比新旧财报。以营收为例，若半年报累计 200 亿元、三季报累计 350 亿元，第三季度单季营收为 150 亿元。只有再知道第二季度的单季营收，才能计算环比。请区分推算和原始披露，结合扣非净利润及经营现金流核对一次性变化。
+
+`/stock sh600519 thesis --status due` 列出已到期的投资假设。复核时先读最初的判断和失效条件，再核对公告或财报的新证据。到期仅提醒复核。明确要求保存后，工具追加新证据，保留原记录。历史回看可加 `--as-of YYYY-MM-DD`，不会提前使用后来补录的证据。
 
 - 想知道利润增长来自哪里，可用 `/research financial 分析贵州茅台的盈利质量，比较净利润和经营现金流`。需要估值时，可以要求列出现金流折现模型（DCF）的增长率、折现率和情景假设。
 - 想把公司、行业、估值和风险放在一起评估，可用 `/research report 研究贵州茅台的竞争优势和主要风险，列出可能推翻判断的证据`。
@@ -102,6 +112,7 @@
 | `/portfolio health` | 查看风险摘要和优先核对项 |
 | `/portfolio health --full` | 核对持仓、自选股、风险提示和缺失数据 |
 | `/portfolio daily` | 同时查看持仓体检、收益贡献、压力情景和待核清单 |
+| `/portfolio ledger` | 查看已录入卖价的成交盈亏、盈利贡献和权益采样。模拟盘加 `--virtual` |
 | `/portfolio attribution` | 查看各项持仓对区间表现的贡献 |
 | `/portfolio stress` | 估算假设市场冲击下的组合损失 |
 | `/portfolio profile` | 查看专家过往预测的已结算样本及表现 |
@@ -117,6 +128,22 @@ python3 scripts/portfolio_review.py daily --virtual -j
 ```
 
 先读首行的数据完整性提示。查看 JSON 时，用 `checks` 定位待补数据，按顶层 `conclusions_allowed` 判断能否继续解读。
+
+### 核对成交盈亏和回撤
+
+用 `/portfolio ledger --virtual` 查看模拟账户流水。默认只读本地记录。`--include-current` 额外获取全部持仓报价，报价完整时才追加浮盈亏。按成交计算的权益曲线无法反映两次卖出之间的每日波动。缺失出入金、交易费用或历史估值时，不能据此认定账户的净收益率。
+
+### 从完整流水回放净值
+
+```bash
+python3 scripts/portfolio_review.py nav --input tests/fixtures/portfolio_nav.json --virtual
+```
+
+[模拟账本](../tests/fixtures/portfolio_nav.json) 从 2000 元期初权益开始。期间净入金 850 元，期末权益 2912 元，扣除资金流后的累计损益为 62 元。按每日资金流调整后计算的时间加权收益率为 1.92%，最大回撤为 6.67%。自己的账本应另存到 `.local-research/`，不要把交易数据写进示例文件。`nav` 不自动读取或改写已有账户。
+
+### 查看风险贡献
+
+`/portfolio risk-budget --days 120` 先按当前证券市值计算权重，再以共同交易日的收益分解历史波动。某只股票与其他持仓反向波动时，风险贡献可能为负，其他股票的贡献之和可能超过 100%。个股和行业分别加总均应接近 100%。`/portfolio daily --with-risk-budget` 可用同一批行情附加这项分析。
 
 ### 在浏览器中录入
 
@@ -179,6 +206,10 @@ python3 scripts/portfolio_web.py --virtual --no-notify
 /backtest --all --days 120 --benchmark sh000300
 /backtest --strategy quality_value --codes sh600519,sz000858 --days 120
 ```
+
+若要比较每次重新选参后的表现，可运行 `/backtest --walk-forward --train-weights --train-days 120 --test-days 30 --n-windows 5`。每个训练窗只用当时可见的数据，选出的权重在随后 30 个交易日内保持不变。核对每个窗口的期末日期和错误记录，避免只看汇总收益。
+
+若持有历史成分数据，可加 `--universe-history .local-research/universe.json`。用 `effective_date` 记录成分生效日，`known_date` 记录当时最早能知道该变动的日期。样例见[全量快照](../tests/fixtures/universe_snapshots.json)和[成分增删](../tests/fixtures/universe_changes.json)。样例只演示文件格式，回测仍需相应时期的行情。
 
 **先看收益与回撤，再看胜率。** 假设两笔等额交易分别盈利 3% 和亏损 8%，胜率是 50%，合计仍亏损。最大回撤衡量净值从前期高点到随后低点的最大跌幅，可以帮助判断持有过程中承受过多大损失。
 

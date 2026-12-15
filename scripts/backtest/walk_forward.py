@@ -1,7 +1,7 @@
 """Walk-forward 回测框架。
 
-将历史数据划分为多个 train + test 窗口，在 train 段优化策略参数，
-在 test 段（out-of-sample）评估，汇总 OOS 性能指标。
+默认在多个 train + test 窗口评估固定策略。显式启用 train_weights 时，
+仅在定长训练窗选择权重，冻结后在紧随其后的独立测试窗评估。
 
 核心思想：
   - 避免全样本回测的过拟合问题
@@ -24,15 +24,18 @@
 """
 
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Optional
 
 from common.exceptions import DataNotReadyError
+from strategies import get_strategy
 
 from . import engine
 from ._run_inputs import KlineRequest, reuse_inputs
 from .engine import MIN_HISTORY, simulate_strategy, SimContext
+from .universe_history import HISTORY_NOTE, UniverseHistory
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +77,14 @@ class WalkForwardConfig:
     # - 引擎取数深度追加"截止日→今天"的日历日数，保证截止日前的窗口历史可取到。
     # 默认 None = 最新一日，第五轮行为完全不变。
     eval_end_date: str | None = None
+    # 仅显式选参模式使用以下成本配置，固定策略沿用原引擎默认值。
+    train_weights: bool = False
+    initial_capital: float = SimContext.initial_capital
+    commission: float = SimContext.commission
+    stamp_tax: float = SimContext.stamp_tax
+    slippage: float = SimContext.slippage
+    min_commission: float = SimContext.min_commission
+    universe_history: UniverseHistory | None = None
 
 
 @dataclass
@@ -96,10 +107,11 @@ class WalkForwardResult:
     # §16.5-5（2026-11-30 第五轮）：日期轴披露——是否要求当日收盘 bar、主末根、
     # 因 DataNotReadyError 被剔除出日期轴候选的票（不占用重试预算、不用旧 bar）。
     date_axis: dict = field(default_factory=dict)
+    weight_selection: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """转为 dict 便于 JSON 序列化。"""
-        return {
+        payload = {
             "config": {
                 "strategy_name": self.config.strategy_name,
                 "train_days": self.config.train_days,
@@ -123,6 +135,24 @@ class WalkForwardResult:
             "errors": self.errors,
             "date_axis": self.date_axis,
         }
+        if self.config.universe_history:
+            payload["config"]["universe_history"] = self.config.universe_history.mode
+            payload["survivorship_bias_disclosure"] = {"note": HISTORY_NOTE}
+        if self.config.train_weights:
+            payload["config"]["train_weights"] = True
+            payload["weight_selection"] = self.weight_selection
+            if not self.n_valid_windows:
+                for key in (
+                    "oos_total_return_pct",
+                    "oos_avg_return_pct",
+                    "oos_win_rate_pct",
+                    "oos_sharpe",
+                    "oos_max_drawdown_pct",
+                    "is_sharpe",
+                    "is_total_return_pct",
+                ):
+                    payload[key] = None
+        return payload
 
 
 def _calc_sharpe(returns: list, daily_returns: list = None, holding_days: int = 5) -> float:
@@ -436,16 +466,107 @@ def _pool_date_axis(
     return axis
 
 
-def _period_date_range(result: dict) -> Optional[dict]:
-    """从引擎结果的 period_dates 提取实际评估日期区间（供窗口核对）。"""
-    dates = [p.get("start") for p in (result.get("period_dates") or []) if p.get("start")]
+def _period_date_range(result: dict, *, include_exit: bool = False) -> Optional[dict]:
+    """原模式核对调仓日，训练选参另核对最终估值日。"""
+    periods = result.get("period_dates") or []
+    dates = [p["start"] for p in periods if p.get("start")]
     if not dates:
         return None
-    return {"start": min(dates), "end": max(dates)}
+    return {"start": min(dates), "end": max(p["end"] for p in periods) if include_exit else max(dates)}
 
 
-@reuse_inputs()
+def _weight_candidates(strategy_name: str) -> dict[str, dict[str, float]]:
+    """只扰动可按历史时点还原的正权重。先放基准，同分时保留先出现的候选。"""
+    strategy = get_strategy(strategy_name)
+    factors = ("quality", "valuation", "momentum", "liquidity", "volatility", "dividend")
+    active = {k: strategy[k] for k in factors if k in strategy and strategy[k] != 0}
+    if not active or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in active.values()):
+        return {}
+    total = math.fsum(active.values())
+    base = {k: v / total for k, v in active.items()}
+    candidates = {"baseline": base}
+    if len(base) > 1:
+        for factor in base:
+            candidates[factor] = {k: (v + (0.05 if k == factor else 0)) / 1.05 for k, v in base.items()}
+    return candidates
+
+
+def _checked_simulation(ctx: SimContext) -> dict:
+    """仅接受有可核对起止日期的有限收益。末日是估值日，含在本窗内。"""
+    try:
+        report = simulate_strategy(ctx)
+    except Exception as exc:
+        logger.warning(
+            "滚动回测窗口 %s 至 %s 运行失败，异常类型 %s", ctx.eval_start_date, ctx.eval_end_date, type(exc).__name__
+        )
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not isinstance(report, dict):
+        return {"error": "引擎未返回评估结果"}
+    if report.get("error"):
+        return report
+    returns = report.get("returns") or []
+    if not returns or not all(type(r) in (float, int) and math.isfinite(r) for r in returns):
+        return {"error": "收益序列为空或含无效值"}
+    periods = report.get("period_dates") or []
+    if len(periods) != len(returns):
+        return {"error": "交易日期与收益未对齐"}
+    previous_end = ctx.eval_start_date
+    for period in periods:
+        if not isinstance(period, dict) or not all(isinstance(period.get(k), str) for k in ("start", "end")):
+            return {"error": "交易日期缺失"}
+        if not previous_end <= period["start"] < period["end"] <= ctx.eval_end_date:
+            return {"error": "交易日期重叠或超出本窗"}
+        previous_end = period["end"]
+    score = (math.prod(1 + r / 100 for r in returns) - 1) * 100
+    if not math.isfinite(score):
+        return {"error": "复合收益无效"}
+    return {**report, "net_return_pct": score}
+
+
+def _select_weights(train: SimContext, candidates: dict, window: dict) -> dict:
+    """只接收训练上下文，保留胜出试验的原始结果，无需重跑。"""
+    best = None
+    scores = window["trial_scores"]
+    for name, weights in candidates.items():
+        report = _checked_simulation(replace(train, weights=weights.copy()))
+        if report.get("error"):
+            if name == "baseline" and train.universe_history:
+                window["train_universe_history"] = report.get("survivorship_bias_disclosure", {}).get(
+                    "universe_history"
+                )
+            window["trial_errors"][name] = report["error"]
+            continue
+        score = report["net_return_pct"]
+        scores[name] = score
+        if best is None or score > best["net_return_pct"]:
+            best = report
+            winner = name
+    window.update(valid_trials=len(scores), baseline_score=scores.get("baseline"))
+    if best is None or len(scores) < 2 or "baseline" not in scores:
+        return {"error": "训练基准不可用或有效候选不足两组"}
+    window.update(
+        selected_weights=candidates[winner].copy(), selected_score=best["net_return_pct"], selected_trial=winner
+    )
+    return best
+
+
+def _record_history(result: WalkForwardResult, window: dict, report: dict, stage: str) -> None:
+    if not result.config.universe_history:
+        return
+    detail = report.get("survivorship_bias_disclosure", {}).get("universe_history")
+    if detail:
+        window[f"{stage}_universe_history"] = detail
+    for warning in report.get("data_warnings", []):
+        result.errors.append(f"window {window['window']} {stage}: {warning}")
+
+
 def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
+    """固定策略沿用原调度。训练选参时在本次运行内固定取数快照。"""
+    with reuse_inputs(freeze_missing=config.train_weights or config.universe_history is not None):
+        return _run_walk_forward(config)
+
+
+def _run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     """执行 walk-forward 回测。
 
     流程：
@@ -477,6 +598,38 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     # 保证截断到截止日后日期轴/引擎仍覆盖全部窗口历史。
     eval_end_date = _normalize_eval_end_date(config.eval_end_date)
     extra_bars = _eval_end_extra_bars(eval_end_date)
+    history = config.universe_history
+    costs = {
+        k: getattr(config, k) for k in ("initial_capital", "commission", "stamp_tax", "slippage", "min_commission")
+    }
+    candidates = {}
+    if config.train_weights:
+        if min(config.n_windows, config.top_n, config.holding_days, config.train_days, config.test_days) <= 0:
+            raise ValueError("窗口数量、持股数、持有期和窗口天数必须为正")
+        fees = (config.commission, config.stamp_tax, config.slippage, config.min_commission)
+        if (
+            not math.isfinite(config.initial_capital)
+            or config.initial_capital <= 0
+            or any(not math.isfinite(fee) or fee < 0 for fee in fees)
+        ):
+            raise ValueError("训练选参要求有限正本金和有限非负费用")
+        if step < config.test_days:
+            raise ValueError("选参模式的测试窗不能重叠，step_days 必须不小于 test_days")
+        candidates = _weight_candidates(config.strategy_name)
+        result.weight_selection = {
+            "objective": "maximize_train_net_compound_return_pct",
+            "baseline_weights": candidates.get("baseline"),
+            "candidate_count": len(candidates),
+            "step_days": step,
+            "costs": costs,
+            "note": (
+                "基准为六项可回溯因子的归一化策略权重，逐项加 0.05 再归一，同分优先基准。"
+                "起止日均含，预热另计。冻结权重，禁用市场叠加、筹码和实时 ST 名单，按板块限幅。"
+                "财报按法定截止日与已知公告日中较晚者的次日起可见，无法还原未标注的修订。"
+                + (HISTORY_NOTE if history else "未还原历史股票池。")
+                + "结果仅用于样本外评估，未判定稳健性或更新策略。"
+            ),
+        }
 
     # P0-1 修复：get_kline 只返回最近 datalen 根（bars 永远右对齐"今天"），
     # 引擎把 datalen 设为 MIN_HISTORY + total_days + 10，并把 eval 边界当 bars
@@ -503,23 +656,47 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
     # §17.5-4（2026-11-30 审查第六轮）：eval_end_date 显式给出时，日期轴截断到
     # 该日（见 _build_pool_date_axis），窗口整体后移使最后一个 OOS 窗口末端正好
     # 落在截止日——历史截止场景下轴与评估都不要求当日收盘 bar。
-    axis, axis_disclosure = _build_pool_date_axis(
-        config.codes, datalen, eval_end_date=eval_end_date, errors=result.errors
-    )
+    if history:
+        axis = [b.day for b in engine.history_index_bars(datalen, eval_end_date)]
+        axis_disclosure = {
+            "length": len(axis),
+            "main_end": axis[-1] if axis else None,
+            "main_end_basis": "sh000300",
+            "mode": "date" if len(axis) > MIN_HISTORY else "unavailable",
+            "eval_end_date": eval_end_date,
+        }
+    else:
+        axis, axis_disclosure = _build_pool_date_axis(
+            config.codes, datalen, eval_end_date=eval_end_date, errors=result.errors
+        )
     result.date_axis = axis_disclosure
     date_mode = len(axis) > MIN_HISTORY
     # 历史截止：窗口整体后移，让最后一个 OOS 窗口的 test_end 索引 = 轴末根，
     # 即 oos_end_date == eval_end_date（轴主末根 ≤ 截止日；数据在该日缺失时
     # 自然落到最近的前一交易日）。None（默认）→ offset=0，第五轮行为不变。
     window_offset = 0
-    if date_mode and eval_end_date:
+    if config.train_weights:
+        # 新模式按交易日根数计，右对齐最后一个测试窗。负偏移仅使早期缺历史的窗失效。
+        try:
+            date_mode = (
+                date_mode
+                and axis == sorted(set(axis))
+                and all(date.fromisoformat(day).isoformat() == day for day in axis)
+            )
+        except (ValueError, TypeError):
+            date_mode = False
+        if not date_mode:
+            result.date_axis["mode"] = "unavailable"
+        window_offset = len(axis) - max_total_days
+    elif date_mode and (eval_end_date or history):
         window_offset = max(0, len(axis) - 1 - max_total_days)
 
     for w in range(config.n_windows):
         train_start = window_offset + w * step
-        train_end = train_start + config.train_days
-        test_start = train_end
-        test_end = test_start + config.test_days
+        test_start = train_start + config.train_days
+        # 引擎使用终点收盘价结算，选参时训练末日不得占用测试首根行情。
+        train_end = test_start - 1 if config.train_weights else test_start
+        test_end = test_start + config.test_days - (1 if config.train_weights else 0)
 
         window_info: dict[str, Any] = {
             "window": w,
@@ -529,6 +706,35 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             "test_end": test_end,
         }
 
+        if config.train_weights:
+            window_info.update(
+                valid_trials=0,
+                baseline_score=None,
+                selected_weights=None,
+                selected_score=None,
+                trial_scores={},
+                trial_errors={},
+            )
+            reason = None
+            if not date_mode:
+                reason = "交易日期轴不可用，无法独立切分"
+            elif train_start < MIN_HISTORY:
+                reason = "可用历史不足以覆盖完整训练窗及预热期"
+            elif min(config.train_days, config.test_days) <= config.holding_days:
+                reason = "训练窗和测试窗均须覆盖至少一次完整持有及结算"
+            if reason:
+                for key in ("train_start", "train_end", "test_start", "test_end"):
+                    idx = window_info[key]
+                    window_info[f"{key}_date"] = axis[idx] if date_mode and 0 <= idx < len(axis) else None
+                result.errors.append(f"window {w}: {reason}")
+                result.windows.append({**window_info, "status": "insufficient_data", "reason": reason})
+                continue
+
+        if history and not date_mode:
+            reason = "沪深 300 历史交易日轴不可用，无法按日期重建股票池"
+            result.errors.append(f"window {w}: {reason}")
+            result.windows.append({**window_info, "status": "insufficient_data", "reason": reason})
+            continue
         if date_mode:
             # 可用日期轴必须覆盖本窗口末端；否则该窗口无法在日期口径下评估。
             # §14.5-3（2026-11-30 第三轮）：跳过窗口必须带机器可读 reason，
@@ -540,7 +746,9 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                 continue
             # IS 评估 [MIN_HISTORY, train_end)；OOS 评估 [train_end, test_end)。
             # 边界日期对所有股票一致——每只票按自身日期映射 index，不再错位。
-            is_start_off = MIN_HISTORY
+            is_start_off = train_start if config.train_weights else MIN_HISTORY
+            if history and not config.train_weights:
+                is_start_off = max(MIN_HISTORY, window_offset)
             if train_end <= is_start_off:
                 reason = f"IS 窗口为空（train_end={train_end} <= MIN_HISTORY={MIN_HISTORY}）"
                 result.errors.append(f"window {w}: {reason}，该窗口跳过")
@@ -550,12 +758,12 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                 {
                     "is_start_date": axis[is_start_off],
                     "is_end_date": axis[train_end],
-                    "oos_start_date": axis[train_end],
+                    "oos_start_date": axis[test_start],
                     "oos_end_date": axis[test_end],
                     # 别名（与既有字段名对齐，便于报告/下游直接读日期段）
                     "train_start_date": axis[train_start],
                     "train_end_date": axis[train_end],
-                    "test_start_date": axis[train_end],
+                    "test_start_date": axis[test_start],
                     "test_end_date": axis[test_end],
                 }
             )
@@ -572,6 +780,8 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             "atr_stop_multiplier": config.atr_stop_multiplier,
             "trailing_stop_pct": config.trailing_stop_pct,
         }
+        if history or config.train_weights:
+            is_kwargs.update(frozen_weights=config.train_weights, universe_history=history, **costs)
         if date_mode:
             is_ctx = SimContext(
                 **is_kwargs,
@@ -583,7 +793,13 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             is_ctx = SimContext(**is_kwargs, eval_start=0, eval_end=train_end)
 
         # IS（训练段）回测——因子历史含窗口前数据
-        is_result = simulate_strategy(is_ctx)
+        if config.train_weights:
+            is_result = _select_weights(is_ctx, candidates, window_info)
+            if window_info["trial_errors"] and "error" not in is_result:
+                result.errors.append(f"window {w}: 部分训练试验失败，详见 trial_errors")
+        else:
+            is_result = simulate_strategy(is_ctx)
+        _record_history(result, window_info, is_result, "train")
         if "error" in is_result:
             reason = f"IS: {is_result['error']}"
             result.errors.append(f"window {w} IS: {is_result['error']}")
@@ -601,7 +817,12 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             )
         else:
             oos_ctx = SimContext(**is_kwargs, eval_start=train_end, eval_end=test_end)
-        oos_result = simulate_strategy(oos_ctx)
+        if config.train_weights:
+            oos_ctx.weights = window_info["selected_weights"].copy()
+            oos_result = _checked_simulation(oos_ctx)
+        else:
+            oos_result = simulate_strategy(oos_ctx)
+        _record_history(result, window_info, oos_result, "test")
         if "error" in oos_result:
             reason = f"OOS: {oos_result['error']}"
             result.errors.append(f"window {w} OOS: {oos_result['error']}")
@@ -609,6 +830,14 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
             continue
 
         oos_returns = oos_result.get("returns", [])
+        if config.train_weights:
+            window_info["oos_total_return_pct"] = oos_result["net_return_pct"]
+            for stage, report in (("train", is_result), ("test", oos_result)):
+                gaps = report.get("missing_finance_codes", [])
+                window_info[f"{stage}_missing_finance_codes"] = gaps
+                if gaps or (report.get("is_degraded") and not report.get("data_warnings")):
+                    label = "训练" if stage == "train" else "测试"
+                    result.errors.append(f"window {w}: {label}期存在无可见财报或财务来源降级，结果仅供核对")
 
         result.oos_returns.extend(oos_returns)
         # IS 指标改为**汇总后**计算（原先逐窗口算夏普再取算术平均）。
@@ -630,11 +859,11 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                 "status": "ok",
                 "is_returns": is_returns,
                 # P1-3：实际评估日期区间（与声明的 IS/OOS 日期段核对，防越界/重叠）
-                "is_date_range": _period_date_range(is_result),
+                "is_date_range": _period_date_range(is_result, include_exit=config.train_weights),
                 "is_sharpe": round(_calc_sharpe(is_returns, holding_days=config.holding_days), 2),
                 "is_total_return_pct": round(win_is_total, 2),
                 "oos_returns": oos_returns,
-                "oos_date_range": _period_date_range(oos_result),
+                "oos_date_range": _period_date_range(oos_result, include_exit=config.train_weights),
                 "oos_avg_return_pct": round(sum(oos_returns) / len(oos_returns) if oos_returns else 0, 2),
                 "oos_win_rate_pct": round(
                     (sum(1 for r in oos_returns if r > 0) / len(oos_returns) * 100 if oos_returns else 0),
@@ -643,6 +872,13 @@ def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                 # P1-14：逐窗透传因子降维说明，供 walk-forward 报告披露
                 "factor_degradation": oos_result.get("factor_degradation", []),
             }
+        )
+
+    if config.train_weights:
+        selection = result.weight_selection
+        selection["valid_trials"] = sum(w["valid_trials"] for w in result.windows)
+        selection["status"] = (
+            "unavailable" if not result.n_valid_windows else ("partial" if result.errors else "complete")
         )
 
     # 汇总 OOS 指标

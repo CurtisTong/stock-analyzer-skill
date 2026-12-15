@@ -1,0 +1,9 @@
+{
+  "snapshots": [
+    {"codes": ["sh600001"], "effective_date": "2024-03-01", "known_date": "2024-02-28"},
+    {"codes": [], "effective_date": "2024-03-04", "known_date": "2024-03-03"},
+    {"codes": ["sz000002"], "effective_date": "2024-03-04", "known_date": "2024-03-06"},
+    {"codes": ["sh600001", "sz000002"], "effective_date": "2024-03-11", "known_date": "2024-03-09"},
+    {"codes": ["sh600001"], "effective_date": "2024-03-13", "known_date": "2024-03-16"}
+  ]
+}

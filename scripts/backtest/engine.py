@@ -31,9 +31,11 @@ from strategies.regime.detector import compute_signals_from_bars
 from config.loader import safe_get
 from classifier import infer_industry
 from common.exceptions import DataNotReadyError
+from common.kline_quality import check_daily_kline
 from common.exceptions.silent_fallback import log_silent_fallback
 
 from ._run_inputs import KlineRequest, fetch_many, index_bars as load_index_bars
+from .universe_history import HISTORY_NOTE, UniverseHistory
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +205,7 @@ def _visible_fin(fin: dict, trade_day: str) -> dict:
     return fin if _fin_visible(fin, trade_day) else {}
 
 
-def _visible_fin_records(fin_records: list, trade_day: str) -> dict:
+def _visible_fin_records(fin_records: list, trade_day: str, *, strict: bool = False) -> dict:
     """从多期财报中选择 trade_day 时已披露的**最新一期**（P1-7 修复）。
 
     此前只取 fin_records[0]（最新报告期）：Q3 报告披露但未到 90 天窗口时
@@ -222,9 +224,28 @@ def _visible_fin_records(fin_records: list, trade_day: str) -> dict:
 
     for rec in fin_records:
         fin = rec.to_dict() if hasattr(rec, "to_dict") else rec
-        if not _fin_visible(fin, trade_day):
-            continue
-        rd = _rd(fin)
+        if strict:
+            # 缺失/错误报告期一律不可见。无法确认盘前披露，最早次日采用。
+            if not isinstance(fin, dict) or not (rd := _rd(fin)):
+                continue
+            deadline = _disclosure_deadline(rd.date().isoformat()) or rd + timedelta(days=_FINANCE_DISCLOSURE_LAG_DAYS)
+            try:
+                announced = [
+                    datetime.fromisoformat(str(fin[key])).date()
+                    for key in ("disclosure_date", "notice_date", "announce_date", "ann_date")
+                    if fin.get(key)
+                ]
+            except ValueError:
+                continue
+            if (
+                any(day < rd.date() for day in announced)
+                or max(deadline.date(), *announced, rd.date()).isoformat() >= trade_day
+            ):
+                continue
+        else:
+            if not _fin_visible(fin, trade_day):
+                continue
+            rd = _rd(fin)
         if best is None:
             best = fin  # 无 report_date 的可见记录也兜底入选（不伪装缺失）
             continue
@@ -270,6 +291,9 @@ class SimContext:
     # v3.1：市场级情绪 overlay 第 5 层开关（默认关闭——阈值待快照样本校准）。
     # 开启后按每期日期的快照计算封板率/晋级率/连板高度 → 情绪冰点或亢奋时压制动量。
     use_sentiment_overlay: bool = False
+    # 时间样本外选参专用，训练与测试均冻结评分权重，禁用实时快照。
+    frozen_weights: bool = False
+    universe_history: UniverseHistory | None = None
 
 
 def _total_cost_rate(
@@ -487,9 +511,37 @@ def _align_pool_dates(kline_data: dict, min_history: int) -> tuple[dict, dict]:
     return aligned, disclosure
 
 
+def _evaluation_window(dates: list[str], ctx: SimContext) -> tuple[list[str], int]:
+    date_mode = bool(ctx.eval_start_date or ctx.eval_end_date)
+    if not date_mode and ctx.eval_end is not None:
+        dates = dates[: ctx.eval_end + 1]
+    start = MIN_HISTORY if date_mode else max(MIN_HISTORY, ctx.eval_start)
+    if ctx.eval_start_date:
+        start = max(start, bisect_left(dates, ctx.eval_start_date))
+    elif not date_mode and ctx.eval_end is None:
+        start = max(start, len(dates) - 1 - ctx.total_days)
+    return dates, start
+
+
+def history_index_bars(datalen: int, end: str | None) -> list:
+    """独立交易日轴，避免未来增删、停牌或个股取数失败改变已发生的调仓日。"""
+    try:
+        bars = load_index_bars(get_kline, "sh000300", datalen)
+        days = [bar for bar in bars if not end or bar.day <= end]
+        if any(datetime.fromisoformat(b.day).date().isoformat() != b.day for b in days):
+            return []
+        if any(a.day >= b.day for a, b in zip(days, days[1:])):
+            return []
+        return days
+    except Exception as exc:
+        logger.warning("历史股票池交易日轴不可用，%s", exc)
+        return []
+
+
 def simulate_strategy(ctx: SimContext):
     """按共同交易日截面选股，等额建仓，提前退出后持币至调仓日。"""
     strategy_name = ctx.strategy_name
+    history = ctx.universe_history
     codes = list(dict.fromkeys(normalize_quote_code(c) for c in ctx.codes))
     top_n = ctx.top_n
     holding_days = ctx.holding_days
@@ -525,7 +577,22 @@ def simulate_strategy(ctx: SimContext):
         split_not_ready_kinds,
     )
 
-    after_close_date = after_close_require_date(240)
+    membership: dict[str, frozenset[str]] = {}
+    history_bars = history_index_bars(datalen, ctx.eval_end_date) if history else []
+    if history:
+        if not history_bars:
+            return {
+                "error": "沪深 300 历史交易日轴不可用，无法按日期重建股票池",
+                "is_degraded": True,
+                "effective_universe_codes": [],
+                "effective_universe_size": 0,
+                "survivorship_bias_disclosure": {"note": HISTORY_NOTE},
+            }
+        dates, start = _evaluation_window([bar.day for bar in history_bars], ctx)
+        # 只取本窗可能建仓的成员。窗口前已退池或末日才公告的成员不影响本窗覆盖率。
+        membership = history.window(dates[start:-holding_days])
+        codes = sorted(set().union(*membership.values()))
+    after_close_date = None if history else after_close_require_date(240)
     if after_close_date and ctx.eval_end_date and ctx.eval_end_date < after_close_date:
         after_close_date = None
     not_ready_codes: dict[str, str] = {}
@@ -590,12 +657,28 @@ def simulate_strategy(ctx: SimContext):
         )
         if warning:
             data_warnings.append(warning)
+    axis_days = {bar.day for bar in history_bars}
+    missing_days = Counter(code for members in membership.values() for code in members)
     for code, bars in raw_kline.items():
+        if history:
+            # 保留轴起点之前的预热行情。持有期内只能按共同交易日盯市。
+            bars = [b for b in bars or [] if b.day < history_bars[0].day or b.day in axis_days]
         # 无有效收盘价的日期沿用上一估值，不作为可成交行情。
+        if ctx.frozen_weights and ctx.eval_end_date:
+            # 先按日期隔离行情，再读取价格。即使单票序列乱序也不能越过窗口末日。
+            bars = [bar for bar in bars or [] if bar.day <= ctx.eval_end_date]
+            if bars:
+                quality = check_daily_kline(bars, max_stale_days=None)
+                if quality["degraded"]:
+                    return {"error": f"{code} 的历史日线不可比，{quality['reason']}"}
         valid = [bar for bar in bars or [] if bar.close and bar.close > 0]
-        if ctx.eval_end_date:
+        if ctx.eval_end_date and not ctx.frozen_weights:
             valid = valid[: bisect_right(valid, ctx.eval_end_date, key=lambda bar: bar.day)]
-        if len(valid) > min_history and valid[-1].day >= stale_cutoff:
+        if history:
+            for bar in valid:
+                if bar.day in membership and code in membership[bar.day]:
+                    missing_days[code] -= 1
+        if len(valid) > min_history and (history or valid[-1].day >= stale_cutoff):
             kline_data[code] = valid
 
     survivorship_bias_disclosure = {
@@ -630,17 +713,13 @@ def simulate_strategy(ctx: SimContext):
 
     # 先统一末根，再按交易日切评估窗口。终点仅供最后一笔估值，禁止延期退出越界。
     had_data = bool(kline_data)
-    kline_data, date_alignment = _align_pool_dates(kline_data, min_history + 1)
+    if history:
+        date_alignment = {"main_end": dates[-1] if dates else None, "main_end_basis": "sh000300"}
+        survivorship_bias_disclosure.update(stale_days=None, note=HISTORY_NOTE)
+    else:
+        kline_data, date_alignment = _align_pool_dates(kline_data, min_history + 1)
+        dates, start = _evaluation_window(sorted({bar.day for bars in kline_data.values() for bar in bars}), ctx)
     survivorship_bias_disclosure["date_alignment"] = date_alignment
-    dates = sorted({bar.day for bars in kline_data.values() for bar in bars})
-    date_mode = bool(ctx.eval_start_date or ctx.eval_end_date)
-    if not date_mode and ctx.eval_end is not None:
-        dates = dates[: ctx.eval_end + 1]
-    start = min_history if date_mode else max(min_history, ctx.eval_start)
-    if ctx.eval_start_date:
-        start = max(start, bisect_left(dates, ctx.eval_start_date))
-    elif not date_mode and ctx.eval_end is None:
-        start = max(start, len(dates) - 1 - total_days)
 
     # 只有足够预热且至少能覆盖一轮评估的标的才计入证据，恢复请求顺序以稳定同分排序。
     universe = []
@@ -658,7 +737,44 @@ def simulate_strategy(ctx: SimContext):
         "survivorship_bias_disclosure": survivorship_bias_disclosure,
         "data_warnings": data_warnings,
     }
+    audit: dict = {}
+    if history:
+        audit = {
+            "mode": history.mode,
+            "coverage_start": history.coverage_start,
+            "calendar": "sh000300",
+            "unmatched_removals": history.unmatched_removals(dates[-1]) if dates else [],
+            "missing_kline_codes": [code for code in codes if not raw_kline.get(code)],
+            "missing_member_days": {c: missing_days[c] for c in codes if missing_days[c] > 0},
+            "insufficient_history_codes": [code for code in codes if raw_kline.get(code) and code not in universe],
+            "uncovered_dates": [],
+            "rebalances": [],
+            "holding_gaps": [],
+            "unrealized_codes": [],
+        }
+        survivorship_bias_disclosure["universe_history"] = audit
+        if audit["unmatched_removals"]:
+            data_warnings.append("存在缺少入池记录的退池变动，未反推此前成分")
+        if (
+            not ctx.eval_start_date
+            and not ctx.eval_end_date
+            and ctx.eval_end is None
+            and len(dates) - start - 1 < total_days
+        ):
+            data_warnings.append("沪深 300 交易日轴不足，无法覆盖全部回测天数和预热期")
+        if not codes:
+            message = (
+                "可建仓区间无已知且生效的历史成员，未使用当前名单补齐"
+                if membership
+                else "交易日不足以覆盖预热期和持有期"
+            )
+            data_warnings.append(message)
+            return {"error": message, "is_degraded": True, **universe_info}
+        if audit["missing_kline_codes"] or audit["insufficient_history_codes"]:
+            data_warnings.append(f"历史成员缺少行情或预热不足，涉及 {len(codes) - len(universe)} 只")
     if not universe:
+        if history:
+            universe_info["is_degraded"] = True
         if not had_data:
             reason = f"（{'；'.join(data_warnings)}）" if data_warnings else ""
             return {"error": f"无法获取足够的 K 线数据{reason}", **universe_info}
@@ -672,7 +788,7 @@ def simulate_strategy(ctx: SimContext):
     # 而引擎此前只有 10/20/30 三档 —— ST 主板股的 ±5% 涨停不会被识别为涨停，
     # 引擎会在"涨停板"上买入。ST 名单需实时行情取名（静态股票池只存代码），
     # 拉取失败时降级为板块标准幅，不阻断回测。
-    st_codes = _detect_st_codes(list(kline_data.keys()))
+    st_codes = set() if ctx.frozen_weights or history else _detect_st_codes(list(kline_data.keys()))
 
     # 并行获取财务数据
     fin_cache = {}
@@ -716,7 +832,9 @@ def simulate_strategy(ctx: SimContext):
         fin_cache[code] = fin_records
 
     # 指数取数深度和原始行情一致，保留早期窗口的预热历史。判定时再按决策日截断。
-    index_bars = _fetch_index_bars_for_backtest({code: raw_kline[code] for code in universe})
+    index_bars = history_bars
+    if not history and not ctx.frozen_weights:
+        index_bars = _fetch_index_bars_for_backtest({code: raw_kline[code] for code in universe})
 
     all_selections = []
     degraded_factors: set[str] = set()
@@ -729,6 +847,7 @@ def simulate_strategy(ctx: SimContext):
     required = min(top_n, len(universe))
     # 两阶段策略零调仓时，必须能区分"数据不足"与"硬过滤全部拒绝"。
     two_stage = bool(get_strategy(strategy_name).get("two_stage"))
+    missing_finance_codes: set[str] = set()
     filter_evaluated = 0
     filter_rejected = 0
     filter_reasons: Counter = Counter()
@@ -736,10 +855,28 @@ def simulate_strategy(ctx: SimContext):
         date = dates[start]
         due = start + holding_days
         candidates = []
+        if history:
+            members = membership[date]
+            if date < audit["coverage_start"]:
+                audit["uncovered_dates"].append(date)
+            rebalance: dict = {
+                "date": date,
+                "member_count": len(members),
+                "missing_codes": sorted(members.difference(universe)),
+                "suspended_codes": [],
+            }
+            audit["rebalances"].append(rebalance)
         for code in universe:
+            if history and code not in members:
+                continue
             bars = kline_data[code]
             i = bisect_left(bars, date, key=lambda bar: bar.day)
             if i < min_history or i == len(bars) or bars[i].day != date or bars[i].close <= 0:
+                if history:
+                    rebalance["missing_codes"].append(code)
+                continue
+            if history and bars[i].volume <= 0:
+                rebalance["suspended_codes"].append(code)
                 continue
             if _is_limit_or_suspended(bars, i, code, code in st_codes):
                 continue
@@ -748,7 +885,12 @@ def simulate_strategy(ctx: SimContext):
 
             # 仅使用交易日已披露的财务数据，消除前瞻偏差（多期回退：最新期未
             # 披露时用上一期已披露的财报，避免质量因子长时间缺失）
-            fin = _visible_fin_records(fin_raw, bars[i].day)
+            if ctx.frozen_weights:
+                fin = _visible_fin_records(fin_raw, date, strict=True)
+                if not fin:
+                    missing_finance_codes.add(code)
+            else:
+                fin = _visible_fin_records(fin_raw, date)
             hist_quote = _build_hist_quote(bars, i, fin, code)
             # 私有披露键不能流进因子函数（P1-14）
             degraded_factors.update(hist_quote.pop("_factor_degradation", []))
@@ -792,7 +934,7 @@ def simulate_strategy(ctx: SimContext):
             # v1.22.1 修复：传 trade_day 做披露时点过滤，消除 chip 因子前瞻偏差
             # （原实现用当前股东户数数据评分历史所有时点）。
             try:
-                chip = _chip_score(code, trade_day=bars[i].day)
+                chip = None if ctx.frozen_weights else _chip_score(code, trade_day=date)
                 if chip is not None:
                     parts["chip"] = chip
             except Exception as e:
@@ -811,31 +953,38 @@ def simulate_strategy(ctx: SimContext):
             # T-1 封板的股票在 T 日仍可交易时，其连板/封板质量才对买入有决策
             # 意义；连续封板的股票持续被跳过 → 买不到，符合实盘语义。
             sentiment = None
-            if i >= 1:
+            if i >= 1 and not ctx.frozen_weights:
                 sentiment = _sentiment_score_at(code, bars[i - 1].day)
             if sentiment is not None:
                 parts["sentiment"] = sentiment
 
             candidates.append({"code": code, "date": date, "parts": parts})
 
-        if len(candidates) < required:
+        if history:
+            required = min(top_n, len(candidates))
+            rebalance["candidate_count"] = len(candidates)
+            rebalance["position_count"] = required
+        if not required or len(candidates) < required:
             # 本轮无法建仓，现金留至下一次调仓，不将空仓计为一笔交易。
             portfolio_daily_returns.extend([0.0] * holding_days)
             start = due
             continue
 
-        regime, extreme_drop = _classify_regime_from_index(index_bars, date)
-        effective_weights = compute_overlay_weights(
-            scoring_weights,
-            regime,
-            extreme_drop=extreme_drop,
-            sentiment_multipliers=(
-                _sentiment_overlay_multipliers(dates[start - 1]) if ctx.use_sentiment_overlay else None
-            ),
-            use_persisted_ic=False,
-        )
-        # overlay 的策略混合可能重新带入 event。
-        effective_weights, _ = _exclude_event_factor(effective_weights)
+        if ctx.frozen_weights:
+            regime, effective_weights = "frozen", scoring_weights
+        else:
+            regime, extreme_drop = _classify_regime_from_index(index_bars, date)
+            effective_weights = compute_overlay_weights(
+                scoring_weights,
+                regime,
+                extreme_drop=extreme_drop,
+                sentiment_multipliers=(
+                    _sentiment_overlay_multipliers(dates[start - 1]) if ctx.use_sentiment_overlay else None
+                ),
+                use_persisted_ic=False,
+            )
+            # overlay 的策略混合可能重新带入 event。
+            effective_weights, _ = _exclude_event_factor(effective_weights)
         _rank_candidates(candidates, effective_weights)
         budget = capital / required
         if budget <= 2 * ctx.min_commission:
@@ -849,6 +998,18 @@ def simulate_strategy(ctx: SimContext):
             if rank < required:
                 positions.append(values)
                 selection_details.append(row)
+                if history:
+                    if row["exit_reason"] == "unrealized":
+                        audit["unrealized_codes"].append(code)
+                    end = start + row["holding_days"]
+                    held = kline_data[code]
+                    count = bisect_right(held, dates[end], key=lambda b: b.day) - bisect_right(
+                        held, date, key=lambda b: b.day
+                    )
+                    if count < end - start:
+                        audit["holding_gaps"].append(
+                            {"code": code, "start": date, "end": dates[end], "missing_days": end - start - count}
+                        )
         all_selections.extend(candidates)
         # 延期卖出时推迟整个组合的下次调仓，提前卖出的份额持有现金。
         # 等额买入后股数固定，按各份额净值聚合，避免隐含每日再平衡。
@@ -862,6 +1023,17 @@ def simulate_strategy(ctx: SimContext):
         start += duration
         period_dates.append({"start": date, "end": dates[start], "holding_days": duration})
 
+    if history:
+        if audit["uncovered_dates"]:
+            data_warnings.append(f"历史成分未覆盖 {len(audit['uncovered_dates'])} 个调仓日，保持空仓")
+        if (
+            audit["missing_member_days"]
+            or any(r["missing_codes"] for r in audit["rebalances"])
+            or audit["holding_gaps"]
+        ):
+            data_warnings.append("历史成员在入池或持仓期间缺少可用行情，缺价不能建仓，持仓沿用上一估值")
+        if audit["unrealized_codes"]:
+            data_warnings.append("期末持仓未成交，按最后可用收盘价估值，无法确认退市清算收益")
     filter_stats = None
     if two_stage:
         filter_stats = {
@@ -892,7 +1064,8 @@ def simulate_strategy(ctx: SimContext):
         "ranking_disclosure": (
             "按交易日复用选股截面归一化（不足 3 只用原始分）。历史可交易池、财务可见性、"
             "硬过滤与实时筛选存在差异，剔除事件因子，不使用当前 IC 校准，排名可能不同。"
-            "市场宽度由当时指数近 20 日上涨占比代理。ST 身份按当前简称近似，历史变更未还原。"
+            "市场宽度由当时指数近 20 日上涨占比代理。"
+            + ("未还原历史 ST 身份，按板块限幅。" if history else "ST 身份按当前简称近似，历史变更未还原。")
         ),
         "daily_returns": portfolio_daily_returns,
         "period_daily_returns": portfolio_period_daily_returns,
@@ -902,7 +1075,8 @@ def simulate_strategy(ctx: SimContext):
         "holding_days": holding_days,
         "top_n": top_n,
         "data_sources": (sorted(finance_sources) if finance_sources else ["K线(多源聚合)"]),
-        "is_degraded": finance_degraded,
+        "is_degraded": finance_degraded or bool(history and data_warnings),
+        **({"missing_finance_codes": sorted(missing_finance_codes)} if ctx.frozen_weights else {}),
         # P1-14：缺市值/换手时的因子降维说明（空列表表示全场可推导）
         "factor_degradation": sorted(degraded_factors),
         # P1-17：回测打分已剔除 event 权重并重新归一化

@@ -16,6 +16,7 @@ from common.cli_base import attach_disclaimer
 from strategies import get_strategy, list_strategies, get_validation
 from ._run_inputs import incomplete_batches, reuse_inputs
 from .metrics import run_backtest, deflated_sharpe_ratio
+from .universe_history import HISTORY_NOTE, UniverseHistory
 
 # v1.24.0 过拟合诊断阈值：同因子最优档与基准档的夏普差（尖峰），
 # 以及全局最优与试验中位数的夏普差（离群）
@@ -117,6 +118,10 @@ def _attach_validation(report) -> None:
     strategy_name = report.get("strategy")
     if not strategy_name:
         return
+    if (report.get("survivorship_bias_disclosure") or {}).get("universe_history"):
+        report["_validation_status"] = "unknown"
+        report["_validation_note"] = "本次历史股票池未单独验证，不沿用其他股票池的验证结果。"
+        return
     val = get_validation(strategy_name)
     report["_validation_status"] = val["validation_status"]
     report["_validation_note"] = val["validation_note"]
@@ -150,7 +155,9 @@ def _print_factor_disclosure(report: dict) -> None:
     if degraded:
         print(f"⚠️  因子降维: {', '.join(degraded)} 无法从回测数据可靠推导，相关因子按缺失口径参与打分")
     disc = report.get("survivorship_bias_disclosure") or {}
-    if disc.get("excluded_count"):
+    if disc.get("universe_history"):
+        print(disc["note"])
+    elif disc.get("excluded_count"):
         print(
             f"⚠️  幸存者偏差: 股票池请求 {disc.get('requested_count')} 只，实际纳入 "
             f"{disc.get('effective_count')} 只（末根距今 >{disc.get('stale_days')} 天或历史不足被排除）"
@@ -511,7 +518,8 @@ def _with_data_quality(payload):
     if warnings and not payload.get("data_warnings"):
         payload = {**payload, "data_warnings": warnings}
     failed = not _payload_has_result(payload)
-    partial = not failed and bool(payload.get("errors"))
+    history = (payload.get("survivorship_bias_disclosure") or {}).get("universe_history")
+    partial = not failed and bool(payload.get("errors") or (history and warnings))
     return dq.envelope(
         payload,
         required=("kline",),
@@ -537,7 +545,7 @@ def main():
     parser.add_argument(
         "--validate",
         action="store_true",
-        default=True,
+        default=None,
         help="优化后对 best_weights 做 60/120/240 日跨窗口验证（默认开启）",
     )
     parser.add_argument(
@@ -547,8 +555,8 @@ def main():
         help="关闭跨窗口验证（不推荐）",
     )
     parser.add_argument("--top", type=int, default=5, help="每轮买入数量")
-    parser.add_argument("--days", type=int, default=60, help="回测天数")
-    parser.add_argument("--rounds", type=int, default=5, help="回测轮数")
+    parser.add_argument("--days", type=int, help="回测天数（默认 60）")
+    parser.add_argument("--rounds", type=int, help="回测轮数（默认 5）")
     parser.add_argument(
         "--capital",
         type=float,
@@ -582,6 +590,12 @@ def main():
     )
     parser.add_argument("--codes", help="自定义股票代码（逗号分隔）")
     parser.add_argument(
+        "--universe-history",
+        type=Path,
+        metavar="FILE",
+        help="历史成分 JSON，changes 增删或 snapshots 完整快照，每条含 effective_date 和 known_date",
+    )
+    parser.add_argument(
         "--benchmark",
         default=None,
         help="基准指数代码（如 sh000300 沪深300），多个用逗号分隔（如 sh000300,sh000016）",
@@ -593,21 +607,23 @@ def main():
         help="Walk-forward 回测（train+test 滚动窗口 OOS 验证）",
     )
     parser.add_argument(
+        "--train-weights",
+        action="store_true",
+        help="仅配合 --walk-forward。各训练窗比较至多 7 组权重的扣费后复合收益，冻结后仅测试下一窗（起止日均含）",
+    )
+    parser.add_argument(
         "--train-days",
         type=int,
-        default=120,
         help="Walk-forward 训练段天数（默认 120）",
     )
     parser.add_argument(
         "--test-days",
         type=int,
-        default=30,
         help="Walk-forward 测试段天数（默认 30，OOS 窗口）",
     )
     parser.add_argument(
         "--n-windows",
         type=int,
-        default=5,
         help="Walk-forward 窗口数量（默认 5）",
     )
     parser.add_argument(
@@ -624,17 +640,50 @@ def main():
     )
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()
+    if args.universe_history:
+        if args.codes is not None or args.all or args.optimize or args.scenarios or args.validate is not None:
+            parser.error("--universe-history 不可与 --codes、--all、--optimize、--scenarios 或 --[no-]validate 同用")
+        if args.walk_forward and any(v is not None for v in (args.benchmark, args.days, args.rounds)):
+            parser.error("--universe-history 配合 --walk-forward 时不支持 --benchmark、--days 或 --rounds")
+        if not args.walk_forward and any(v is not None for v in (args.train_days, args.test_days, args.n_windows)):
+            parser.error("--train-days、--test-days 和 --n-windows 仅用于 --walk-forward")
+    # 先区分显式传入的互斥参数，再按原默认值填充。
+    defaults = {"validate": True, "days": 60, "rounds": 5, "train_days": 120, "test_days": 30, "n_windows": 5}
+    for name, default in defaults.items():
+        if getattr(args, name) is None:
+            setattr(args, name, default)
 
     # §17.5-4：--eval-end-date 只对 walk-forward 生效，其它分支静默忽略会误导
     # 用户以为回测按截止日跑了（实际没有），入口直接拒绝。
     if args.eval_end_date and not args.walk_forward:
         parser.error("--eval-end-date 仅用于 --walk-forward")
+    if args.train_weights and (not args.walk_forward or args.optimize or args.all):
+        parser.error("--train-weights 仅用于 --walk-forward，不可与 --optimize 或 --all 同用")
+    if args.train_weights or args.universe_history:
+        if min(args.n_windows, args.train_days, args.test_days, args.top) <= 0:
+            parser.error("窗口数量、窗口天数和持股数必须为正")
+        if (
+            not math.isfinite(args.capital)
+            or args.capital <= 0
+            or any(
+                not math.isfinite(x) or x < 0
+                for x in (args.commission, args.stamp_tax, args.slippage, args.min_commission)
+            )
+        ):
+            parser.error("回测要求有限正本金和有限非负费用")
 
     # P0-5：JSON 模式下进度输出必须离开 stdout，否则整段输出无法被 json.loads
     global _JSON_MODE
     _JSON_MODE = bool(args.json)
 
-    if args.codes:
+    history = None
+    if args.universe_history:
+        try:
+            history = UniverseHistory.load(args.universe_history)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--universe-history 读取失败，{exc}")
+        codes = history.possible_codes(args.eval_end_date)
+    elif args.codes:
         codes = [normalize_quote_code(c) for c in args.codes.split(",")]
     else:
         codes = load_test_universe()
@@ -645,7 +694,7 @@ def main():
         benchmarks = [normalize_quote_code(b) for b in args.benchmark.split(",") if b.strip()]
     benchmark_arg = benchmarks[0] if len(benchmarks) == 1 else (benchmarks or None)
 
-    if not codes:
+    if not codes and history is None:
         print("❌ 无可用股票池", file=sys.stderr)
         sys.exit(1)
 
@@ -664,7 +713,7 @@ def main():
 
     _progress(f"📊 回测股票池: {len(codes)} 只")
 
-    if len(codes) < args.top:
+    if history is None and len(codes) < args.top:
         # P2 修复：原实现只打印提示却未修改 args.top，后续各分支仍按原值回测，
         # 指标（top_n / annual_turnover / total_trades）虚报。这里真正改值。
         original_top = args.top
@@ -692,6 +741,9 @@ def main():
             top_n=args.top,
             # §17.5-4：历史截止场景的配置入口（默认 None = 最新一日，行为不变）
             eval_end_date=args.eval_end_date,
+            train_weights=args.train_weights,
+            universe_history=history,
+            **(cost_kwargs if args.train_weights or history else {}),
         )
         wf_result = run_walk_forward(config)
         d = wf_result.to_dict()
@@ -706,18 +758,35 @@ def main():
             if not has_result:
                 sys.exit(1)
         else:
-            print(f"\n{'指标':<20} {'OOS':>10} {'IS(参考)':>10}")
-            print("-" * 42)
-            print(f"{'总收益%':<20} {d['oos_total_return_pct']:>10.2f} {d['is_total_return_pct']:>10.2f}")
-            print(f"{'夏普比率':<20} {d['oos_sharpe']:>10.2f} {d['is_sharpe']:>10.2f}")
-            print(f"{'胜率%':<20} {d['oos_win_rate_pct']:>10.1f} {'-':>10}")
-            print(f"{'最大回撤%':<20} {d['oos_max_drawdown_pct']:>10.2f} {'-':>10}")
+            if has_result:
+                print(f"\n{'指标':<20} {'OOS':>10} {'IS(参考)':>10}")
+                print("-" * 42)
+                print(f"{'总收益%':<20} {d['oos_total_return_pct']:>10.2f} {d['is_total_return_pct']:>10.2f}")
+                print(f"{'夏普比率':<20} {d['oos_sharpe']:>10.2f} {d['is_sharpe']:>10.2f}")
+                print(f"{'胜率%':<20} {d['oos_win_rate_pct']:>10.1f} {'-':>10}")
+                print(f"{'最大回撤%':<20} {d['oos_max_drawdown_pct']:>10.2f} {'-':>10}")
+            if history:
+                print(HISTORY_NOTE)
             print(f"\n有效窗口: {d['n_valid_windows']}/{args.n_windows}")
             if d.get("errors"):
                 print(f"错误窗口: {len(d['errors'])} 个")
                 for e in d["errors"]:
                     print(f"  - {e}")
-            print("\n💡 OOS = Out-of-Sample（策略未见过的数据），比全样本回测更可信")
+            if args.train_weights:
+                selection = d["weight_selection"]
+                print(f"训练目标为最大化扣费后复合收益，基准权重 {selection['baseline_weights']}")
+                print(selection["note"])
+                for window in d["windows"]:
+                    print(
+                        f"窗口 {window['window']} 训练 {window['train_start_date']} 至 {window['train_end_date']}，"
+                        f"测试 {window['test_start_date']} 至 {window['test_end_date']}，"
+                        f"有效试验 {window['valid_trials']}/{selection['candidate_count']}，"
+                        f"胜出权重 {window['selected_weights']}，{window.get('reason', window['status'])}"
+                    )
+                    for trial, reason in window["trial_errors"].items():
+                        print(f"  {trial} 训练失败，{reason}")
+            else:
+                print("\n💡 OOS = Out-of-Sample（策略未见过的数据），比全样本回测更可信")
             _print_factor_disclosure(
                 {
                     "factor_degradation": sorted(
@@ -729,7 +798,8 @@ def main():
                 {
                     "generated_at": datetime.now().isoformat(timespec="seconds"),
                     "data_sources": ["K线(多源聚合)"],
-                    "is_degraded": any(w.get("status") != "ok" for w in wf_result.windows),
+                    "is_degraded": bool(history and d.get("errors"))
+                    or any(w.get("status") != "ok" for w in wf_result.windows),
                 }
             )
             # P1-21：全窗口失败（无有效 OOS 结果）必须非 0 退出，不得 rc0 假绿。
@@ -897,6 +967,7 @@ def main():
             args.days,
             args.rounds,
             benchmark=benchmark_arg,
+            universe_history=history,
             **cost_kwargs,
         )
         _attach_validation(report)

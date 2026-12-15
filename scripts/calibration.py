@@ -19,6 +19,7 @@
 """
 
 import argparse
+from datetime import date
 from common.cli_base import create_parser, handle_errors
 import json
 import sys
@@ -28,7 +29,10 @@ from common.exceptions.silent_fallback import log_silent_fallback
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from experts.adaptive import adaptive_calibration
 from experts.calibration import (
+    INVESTMENT_HORIZONS,
+    market_label,
     record_prediction,
     verify_predictions,
     get_calibration_report,
@@ -40,6 +44,7 @@ from experts.calibration import (
     get_kline_return,
     get_lessons,
 )
+from experts.decision_journal import REVIEW_VERDICTS as _VERDICTS
 
 
 def cmd_decision(args):
@@ -51,6 +56,61 @@ def cmd_decision(args):
         print(json.dumps(row, ensure_ascii=False, indent=2))
         return
     print(f"已保存 {row['stock']} 的研究记录 {row['id']}，复核日 {row['review_date']}")
+
+
+def _show_review(event):
+    next_day = event["next_review_date"]
+    schedule = f"下次复核日 {next_day}" if next_day else "复核结束"
+    print(f"  {event['reviewed_on']}  复核结论 {_VERDICTS[event['verdict']]} · {schedule}")
+    print(f"  新证据  {event['evidence']}")
+
+
+def _show_decision(row):
+    state = _VERDICTS[row["status"]]
+    if row["next_review_date"] is not None:
+        state += " · 已到复核日" if row["due"] else " · 尚未到期"
+    print(f"\n{row['created_at'][:10]}  {row['stock']} · {state} · 原定复核日 {row['review_date']}")
+    print(f"  决策 ID  {row['id']}")
+    print(f"  判断依据  {row['reason']}\n  失效条件  {row['invalidation']}")
+    if row["pred_id"]:
+        print(f"  关联预测  {row['pred_id']}")
+    for event in row["reviews"]:
+        _show_review(event)
+
+
+def cmd_review(args):
+    from experts.decision_journal import record_review
+
+    event = record_review(
+        args.stock,
+        args.decision_id,
+        args.verdict,
+        args.evidence,
+        reviewed_on=args.reviewed_on,
+        next_review_date=args.next_review_date,
+    )
+    if args.json_output:
+        print(json.dumps(event, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    print(f"已保存 {event['stock']} 的复核记录 {event['id']}，决策 ID {event['decision_id']}")
+    _show_review(event)
+
+
+def cmd_hypotheses(args):
+    from experts.decision_journal import list_hypotheses
+
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit 必须为正整数")
+    day = date.today().isoformat() if args.as_of is None else args.as_of
+    rows = list_hypotheses(args.stock, status=args.status, as_of=day)[: args.limit]
+    if args.json_output:
+        payload = {"as_of": day, "count": len(rows), "items": rows}
+        print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    print(f"截至 {day} · {len(rows)} 条投资假设")
+    for row in rows:
+        _show_decision(row)
+    print("\n仅展示本地记录。到期仅提示复核，不代表假设已证伪。历史记录不构成投资建议。")
 
 
 def _outcome(value):
@@ -82,10 +142,10 @@ def _show_prediction(item):
 
 def cmd_history(args):
     """只读展示原始判断、失效条件和按到期日保存的验证结果。"""
-    from experts.decision_journal import list_decisions
+    from experts.decision_journal import list_hypotheses
 
     stock = normalize_history_stock(args.stock)
-    decisions = list_decisions(stock, due_only=args.due_only)[::-1]
+    decisions = list_hypotheses(stock, status="due" if args.due_only else None)
     predictions = get_prediction_history(stock)
     if args.due_only:
         linked = {row["pred_id"] for row in decisions if row["pred_id"]}
@@ -104,14 +164,31 @@ def cmd_history(args):
         print("暂无到期复核项" if args.due_only else "暂无本地记录")
         return
     for row in decisions:
-        state = "已到复核日" if row["due"] else "尚未到期"
-        print(f"\n{row['created_at'][:10]}  复核日 {row['review_date']} · {state}")
-        print(f"  判断依据  {row['reason']}\n  失效条件  {row['invalidation']}")
-        if row["pred_id"]:
-            print(f"  关联预测  {row['pred_id']}")
+        _show_decision(row)
     for item in predictions:
         _show_prediction(item)
     print("\n仅展示本地历史记录，未重新取价。历史表现不构成投资建议。")
+
+
+def cmd_adaptive(args):
+    report = adaptive_calibration(
+        as_of=args.as_of, market_state=args.market_state, horizon=args.horizon, window_days=args.window_days
+    )
+    if args.json_output:
+        print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    low, high = report["weight_bounds"]
+    print(f"截至 {report['as_of']} · 专家动态校准预览 · 最少 {report['min_samples']} 条 · 权重 {low} 至 {high}")
+    for row in report["items"]:
+        rate = "样本不足" if row["hit_rate_pct"] is None else f"命中率 {row['hit_rate_pct']:.1f}%"
+        print(
+            f"{row['expert']}  {row['market_state'] or '环境未记录'}  {row['horizon'] or '期限未记录'}  "
+            f"{row['window_days']} 日  命中 {row['correct']}/{row['events']}  {rate}  权重 {row['weight']:.4f}  "
+            f"最近结算 {row['last_settled_on'] or '未知'}"
+        )
+    if report["excluded"]:
+        print("排除项  " + "  ".join(f"{key}={count}" for key, count in report["excluded"].items()))
+    print(report["note"])
 
 
 def cmd_record(args):
@@ -122,7 +199,11 @@ def cmd_record(args):
         print(f"错误: --scores 不是有效的 JSON: {args.scores}", file=sys.stderr)
         sys.exit(1)
 
+    if args.market_state is not None and not market_label(args.market_state):
+        raise ValueError("--market-state 应为牛市、熊市、震荡、冰点、亢奋或防御型")
     pred_id = record_prediction(
+        market_state=args.market_state,
+        horizon=args.horizon,
         stock_code=args.stock,
         expert_scores=scores,
         direction=args.direction,
@@ -292,6 +373,16 @@ def main():
     p_record.add_argument("--composite", type=float, default=0.0, help="调整后综合分")
     p_record.add_argument("--verify-days", type=int, default=30, help="验证窗口天数 (默认30)")
 
+    p_record.add_argument("--market-state", help="预测时的市场环境，缺省留空")
+    p_record.add_argument("--horizon", choices=INVESTMENT_HORIZONS, help="预测时的投资期限，缺省留空")
+
+    adaptive = sub.add_parser("adaptive", help="只读预览分市场环境、投资期限和验证窗口的专家权重")
+    adaptive.add_argument("--as-of", help="截至 YYYY-MM-DD 的实际结算，默认今天")
+    adaptive.add_argument("--market-state", help="预测时的市场环境，如牛市或 bull")
+    adaptive.add_argument("--horizon", choices=INVESTMENT_HORIZONS, help="预测时的投资期限")
+    adaptive.add_argument("--window-days", type=int, help="专家验证窗口的自然日数，如 14、90 或 180")
+    adaptive.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
     # verify
     p_verify = sub.add_parser("verify", help="验证到期预测")
     p_verify.add_argument(
@@ -362,6 +453,22 @@ def main():
     decision.add_argument("--pred-id", help="关联同一标的的本地正式预测 ID")
     decision.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
 
+    hypotheses = sub.add_parser("hypotheses", help="只读列出本地投资假设及复核历史，默认全部股票")
+    hypotheses.add_argument("--stock", help="按股票代码筛选，建议带交易所前缀")
+    hypotheses.add_argument("--status", choices=["due", *_VERDICTS], help="到期、仍有效、已证伪或待核，到期不改变结论")
+    hypotheses.add_argument("--as-of", help="按实际录入日查看截至 YYYY-MM-DD 的记录，默认今天")
+    hypotheses.add_argument("--limit", type=int, help="筛选后最多展示最近 N 条假设")
+    hypotheses.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
+    review = sub.add_parser("review", help="按股票及决策 ID 追加一次复核，不改变持仓与预测")
+    review.add_argument("--stock", required=True, help="股票代码，建议带交易所前缀")
+    review.add_argument("--decision-id", required=True, help="原决策 ID")
+    review.add_argument("--verdict", choices=list(_VERDICTS), required=True, help="仍有效、已证伪或证据不足待核")
+    review.add_argument("--evidence", required=True, help="新证据，请注明来源、时间及与失效条件的关系")
+    review.add_argument("--reviewed-on", help="实际复核日期 YYYY-MM-DD，默认今天，同一决策每天限一次")
+    review.add_argument("--next-review-date", help="下次复核日期 YYYY-MM-DD，仍有效或待核时必填，已证伪时禁填")
+    review.add_argument("-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -372,10 +479,13 @@ def main():
         "verify": cmd_verify,
         "report": cmd_report,
         "factor": cmd_factor,
+        "adaptive": cmd_adaptive,
         "pending": cmd_pending,
         "lessons": cmd_lessons,
         "history": cmd_history,
         "decision": cmd_decision,
+        "hypotheses": cmd_hypotheses,
+        "review": cmd_review,
     }
     try:
         cmds[args.command](args)

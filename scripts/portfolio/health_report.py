@@ -15,7 +15,7 @@ from common import data_quality as dq
 from common.exceptions.silent_fallback import log_silent_fallback
 from common.utils import normalize_quote_code
 from portfolio.quotes import QuoteSnapshot, watchlist_quote_note
-from portfolio.review_data import DailyHistory, quote_prices
+from portfolio.review_data import DailyHistory, position_sector, quote_prices
 
 logger = logging.getLogger(__name__)
 
@@ -1074,17 +1074,7 @@ def check_concentration(
     # 行业集中度（先于 topN 输出：单票 > 行业 > topN，见 F9 排序口径）
     industry_values = {}
     for p in positions:
-        # 从 tags 中提取行业标签：先过滤状态类标签，
-        # 再尝试合并到行业大类（如"锂电/锂矿/锂业" → "锂/新能源"）。
-        tags = p.get("tags", [])
-        industry_tags = [t for t in tags if t not in manager._STATUS_TAGS]
-        if industry_tags:
-            raw = industry_tags[0]
-            industry = manager._INDUSTRY_GROUP.get(raw, raw)
-        elif tags:
-            industry = tags[0]  # 全部是状态标签时的兜底
-        else:
-            industry = "未分类"
+        industry = position_sector(p, group=True)
         value = _value(p)
         industry_values[industry] = industry_values.get(industry, 0) + value
 

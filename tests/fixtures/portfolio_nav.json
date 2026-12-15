@@ -1,0 +1,33 @@
+{
+  "account": "virtual",
+  "price_basis": "unadjusted",
+  "opening": {
+    "date": "2025-12-01",
+    "cash": 1000,
+    "positions": {"sh600000": {"quantity": 100, "close": 10}}
+  },
+  "days": [
+    {
+      "date": "2025-12-02",
+      "events": [
+        {"id": "D1", "type": "deposit", "amount": 1000, "fee": 0, "tax": 0},
+        {"id": "B1", "type": "buy", "code": "sz000001", "quantity": 100, "price": 5, "fee": 1, "tax": 0}
+      ],
+      "closes": {"sh600000": 11, "sz000001": 5.51}
+    },
+    {
+      "date": "2025-12-03",
+      "events": [
+        {"id": "W1", "type": "withdraw", "amount": 150, "fee": 0, "tax": 0},
+        {"id": "S1", "type": "sell", "code": "sh600000", "quantity": 50, "price": 10, "fee": 1, "tax": 1},
+        {"id": "V1", "type": "dividend", "code": "sh600000", "amount": 10, "fee": 0, "tax": 1}
+      ],
+      "closes": {"sh600000": 9, "sz000001": 4.94}
+    },
+    {
+      "date": "2025-12-04",
+      "events": [],
+      "closes": {"sh600000": 10, "sz000001": 5.56}
+    }
+  ]
+}

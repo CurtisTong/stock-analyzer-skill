@@ -164,11 +164,22 @@ python3 -m pip install 'PyYAML>=6.0'
 
 | 需求 | 使用方法 | 注意事项 |
 | --- | --- | --- |
+| 复核投资假设 | `/stock sh600519 thesis --status due` | 列出已到期的判断、失效条件和已记录的证据，只读查询 |
+| 对比新旧财报 | `/research earnings sh600519` | 分开查看单季环比、单季同比和累计同比，核对非经常性损益与现金流 |
+| 核对卖出盈亏 | `/portfolio ledger --virtual` | 按卖出日和证券汇总录入的成交，列出未纳入的流水和原因 |
+| 检验选参效果 | `/backtest --walk-forward --train-weights` | 每轮只用训练期选择权重，在随后不重叠的测试期评估一次 |
+| 查询历史估值 | `/stock sh600519 valuation --as-of 2026-12-11` | 按 3、5、10 年对比 PE-TTM、PB 和滚动股息率。需提供日估值文件或具备 Tushare Pro 权限 |
+| 回放完整净值 | `/portfolio nav --input tests/fixtures/portfolio_nav.json --virtual` | 仓库内的合成示例，逐日核对买卖、分红、费用和出入金 |
+| 核对风险预算 | `/portfolio risk-budget --days 120` | 以当前持仓市值为权重分解波动风险，限额可自行设置 |
+| 复核专家表现 | `/stock calibration --market-state 震荡 --horizon medium` | 查看按预测环境和期限分组的已结算样本，样本不足时权重保持 1 |
+| 还原历史成分 | `/backtest --universe-history .local-research/universe.json` | 用户提供带生效日和可知日的成分记录，逐次调仓核对历史范围 |
 | 查看市场情绪 | 在对话框使用 `/screener --show-sentiment` | 将情绪指标作为筛选结果的参考信息 |
 | 保存和查看情绪快照 | 在终端执行 `python3 scripts/sentiment_panel.py refresh`，再执行 `python3 scripts/sentiment_panel.py show` | `refresh` 会联网并保存当日快照。分析连续变化需要积累多个交易日的数据 |
 | 核对公司事件 | 在终端执行 `python3 scripts/events.py sh600519` | 查看财报披露、分红和限售解禁。事件源不可用时，需另行核实公告 |
 | 附加历史回测 | 在对话框使用 `/stock sh600519 --with-backtest` | 查看近 60 日的回测指标，注意样本长度和回撤 |
 | 跨设备同步校准记录 | 在终端执行 `python3 scripts/calibration_sync.py --auto` | 需先配置 GitHub CLI 认证。该操作会与 GitHub Gist 同步数据，使用前请确认同步范围 |
+
+个人台账和研究输入可保存在本机 `.local-research/` 目录，Git 和 npm 均排除该目录。示例文件只随源码提供。数据格式及限制见 [API 参考](docs/api-reference.md)。
 
 ## 常见问题
 
@@ -223,7 +234,7 @@ python3 scripts/finance.py -c 600519,000001 --periods 4 -j --json-envelope
 | `scripts/portfolio/`、`scripts/monitor/` | 持仓管理、网页服务与通知 |
 | `experts/` | 各研究角色的分析规则、投票与校准 |
 
-数据获取模块包含 39 个 fetcher 类，覆盖行情、K 线、财报等 11 个数据域。按继承关系划分，核心故障转移链 37 个类直接继承 `BaseFetcher`，其余 2 个类间接继承。架构表中的“核心链 37”统计的是实现类数量，同一家数据提供方可以对应多个类。详见[产品架构](docs/product-architecture.md)。
+数据获取模块包含 40 个 fetcher 类，覆盖行情、K 线、财报、历史估值等 12 个数据域。按继承关系划分，核心故障转移链 38 个类直接继承 `BaseFetcher`，其余 2 个类间接继承。架构表中的“核心链 38”统计的是实现类数量，同一家数据提供方可以对应多个类。详见[产品架构](docs/product-architecture.md)。
 
 历史测试记录（2026-12-15）为全量 5034 passed / 17 skipped。自动化测试检验程序行为，策略表现需另行验证。
 

@@ -61,6 +61,9 @@ CRUD 操作在 `scripts/portfolio/crud.py`，`PortfolioManager` 仅作 facade。
 | `health`（默认） | 持仓健康检查：**单屏摘要**（结论 + 需要处理 + 下一步，≤40 行） |
 | `health --full` | 全量明细：持仓表 + 自选股 + 保护机制 + 数据护栏 |
 | `daily` | 组合日报，合并体检、收益归因、压力测试与待核清单，支持 `--virtual` |
+| `nav` | 用用户指定的完整历史台账计算每日净值和回撤，必须提供 `--input`，模拟账户加 `--virtual` |
+| `risk-budget` | 按个股和行业分解年化波动，核对用户给出的风险贡献上限 |
+| `ledger`、`equity` | 只读复核录入的卖出成交、已实现盈亏与权益采样。可加 `--virtual`、`--include-current` |
 | `attribution`、`stress`、`profile` | 单独查看收益贡献、情景损失或专家画像 |
 | `rebalance` | 调仓建议（**按 `workflow.md` §3 联动 `market` → `technical` → `screener` → `stock`**，不是单点输出） |
 | `compare` | 未实现——标的对比由 `/stock` 多股对比或 `/sector` 覆盖 |
@@ -123,6 +126,11 @@ print(pm.risk_summary(quotes={'sh600519': 1900}))           # 1 日 VaR/CVaR + �
 用户想一次复盘组合时使用 `daily`。按同一批报价和日线核对结果，保留首行数据状态。先列 `checks` 和触发的风险，再说明已覆盖的历史回看和假设情景。日报以顶层 `conclusions_allowed` 为准。自选缺价查 `health.watchlist_quote_quality`，不可用该报价判断目标价触发。用户要求刷新时，`daily`、`attribution`、`stress` 可加 `--no-cache` 同时跳过报价和日线缓存。默认实盘，加 `--virtual` 查看模拟盘。
 
 ```bash
+python3 scripts/portfolio_review.py nav --input tests/fixtures/portfolio_nav.json --virtual -j
+python3 scripts/portfolio_review.py risk-budget --days 120 --stock-limit 35 --sector-limit 60 --vol-limit 25 -j
+python3 scripts/portfolio_review.py daily --with-risk-budget -j
+python3 scripts/portfolio_review.py ledger --virtual -j             # 只读模拟账户的成交记录
+python3 scripts/portfolio_review.py ledger --include-current        # 追加当前持仓估值点
 python3 scripts/portfolio_review.py daily                              # 体检、归因、压力测试与待核清单
 python3 scripts/portfolio_review.py daily --virtual --days 20 --risk-days 120 -j
 python3 scripts/portfolio_review.py attribution --days 20          # 各持仓区间收益、贡献与沪深300对照
@@ -132,6 +140,9 @@ python3 scripts/portfolio_review.py stress --market-shock -8 --sector 医药 --s
 python3 scripts/portfolio_review.py profile --min-samples 10       # 专家分期限命中画像
 ```
 
+- 用户要核对历史净值、交易费用或出入金影响时用 `nav`，先核对文件所属账户。只读取 `--input` 指定的完整台账，不覆盖持仓。提供日初资金流、净损益、时间加权收益和最大回撤，缺收盘价或漏估值日要求先补齐记录。仅有卖出流水时用 `ledger`，不能据此还原逐日净值。
+- 用户问波动风险来自哪些持仓时用 `risk-budget`，综合日报可加 `--with-risk-budget`。`--stock-limit` 和 `--sector-limit` 限制风险贡献占比，`--vol-limit` 限制组合年化波动率，单位均为百分数。示例阈值只用于演示，不替用户设定。负贡献表示分散作用。少于 40 个共同收益日不计算，数据降级时不判超限。
+- 用户问“实际卖出赚亏多少”时使用 `ledger`，先说明账户、纳入和排除笔数，再列按日期和股票的盈亏。仅纳入用户提供卖价且能对账的记录。盈利贡献以全部盈利成交毛利为分母。缺期初权益时仅列成交，报价不全时不追加估值。权益点按卖出流水采样，不可当作逐日净值或扣费后收益。
 - 归因按当前权重回看前复权日线，未还原历史交易和现金流。只比较起止日一致的完整窗口。缺有效报价时成本只用于估计组合基数。被排除的持仓列入 `missing`，覆盖率不足时禁止方向结论。没有真实行业基准时不计算配置/选择效应，不拿常数假设充当结果。
 - 压力测试披露 beta、波动、相关性和行业映射假设。缺少基准日收益时跳过指数冲击。基准可用但共同样本不足时，披露 beta=1 的替代假设。波动样本不足则不计算相关性冲击，缺行情持仓不计入损失。损失为线性近似，不是损失预测。
 - 历史 VaR 单股相加未计相关性，`口径` 行会说明；缺历史波动的标的按 20% 估算并点名。

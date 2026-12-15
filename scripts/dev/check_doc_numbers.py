@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """文档声明数字单源校验（review 2026-11-30 §13.5-5 / role-maint A-5）。
 
-背景：对外声称的"39/37 个 fetcher""3800+ / 3869 项测试""247 个测试文件""docs/
+背景：对外声称的"40/38 个 fetcher""3800+ / 3869 项测试""247 个测试文件""docs/
 共 87 份 Markdown / 51 活跃 + 36 归档"等数字分散在 docs/positioning.md、README.md、
 docs/product-architecture.md、docs/INDEX.md 中，历史上手工维护多次漂移（审查报告
 §3.1/audit-eng §4 对账表）。本脚本把"实测值"与"文档声明值"放在一次对账里，作为
@@ -10,9 +10,9 @@ pre-commit / CI 门禁，防止大范围漂移无人发现。
 实测值来源（全部现场计算，不读缓存）：
   - fetcher 类总数 / 核心链：AST 扫描 ``scripts/fetchers/`` 下的 ``ClassDef``。
     口径与 docs/product-architecture.md §2.1 一致——``BaseFetcher`` 直接子类
-    （不含抽象基类 ``BaseBulkQuoteFetcher``）为 **核心链 37**；再加
+    （不含抽象基类 ``BaseBulkQuoteFetcher``）为 **核心链 38**；再加
     ``BaseBulkQuoteFetcher`` 的 2 个间接子类（akshare_quote / efinance_quote）为
-    对外总数 **39**；
+    对外总数 **40**；
   - pytest 收集测试数：``python -m pytest --collect-only -q`` 解析 "N tests collected"；
   - tests/ 测试文件数：``tests/**/test_*.py`` 文件数；
   - docs/ Markdown 份数：``docs/**/*.md``（活跃 = 非 archive/，归档 = archive/ 下）；

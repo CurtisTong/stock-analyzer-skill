@@ -13,6 +13,10 @@
 /stock <股票名称或代码> debate       # 8 人专家圆桌辩论（5 长线 + 3 短线）
 /stock <股票名称或代码> debate 长线  # 仅长线 5 人专家
 /stock <股票名称或代码> debate 短线  # 仅短线 3 人专家
+/stock <股票代码> valuation --as-of YYYY-MM-DD  # PE-TTM、PB 和滚动股息率的历史分位
+/stock calibration --market-state 震荡 --horizon medium  # 专家校准预览
+/stock <股票代码> debate --adaptive --horizon medium  # 只读动态权重试算
+/stock <股票代码> thesis --status due  # 查看到期待复核的投资假设
 /stock <股票代码> history          # 只读研究记录、失效条件和各期限验证结果
 /stock <股票代码> history --due-only # 已到复核日或仍待结算的到期项
 /stock <股票代码> technical        # 技术分析（原 /technical）
@@ -64,6 +68,9 @@
 /portfolio              # 健康检查（默认）
 /portfolio health       # 健康检查
 /portfolio daily        # 组合日报，模拟盘加 --virtual
+/portfolio nav --input tests/fixtures/portfolio_nav.json --virtual  # 离线合成示例
+/portfolio risk-budget --days 120  # 历史波动贡献
+/portfolio ledger --virtual       # 只读卖出盈亏和权益采样，equity 同义
 /portfolio attribution --days 20   # 按当前权重回看区间贡献
 /portfolio stress --days 120       # 指数、行业与相关性冲击测算
 /portfolio profile --min-samples 10 # 分期限专家画像
@@ -73,9 +80,10 @@
 
 ## 6. 深度研究 - `/research`
 
-整合原 `/financial-analyst` 和 `/investment-researcher`，支持两种子命令：
+整合原 `/financial-analyst` 和 `/investment-researcher`，支持以下子命令。
 
 ```text
+/research earnings <股票代码>     # 单季、累计与上年同期财报变化
 /research financial <任务描述>    # 财务建模（排雷/杜邦/DCF），原 /financial-analyst
 /research report <任务描述>       # 全维度研究报告，原 /investment-researcher
 ```
@@ -89,6 +97,8 @@
 /backtest --strategy quality_value  # 质量价值策略
 /backtest --all                  # 比较所有策略
 /backtest --days 120             # 回测 120 天
+/backtest --universe-history .local-research/universe.json # 按时点还原历史成员
+/backtest --walk-forward --train-weights # 训练期选权重，随后冻结测试
 /backtest --walk-forward --oos-end-date 2026-11-27  # 截至指定日期的滚动样本外验证
 /backtest --codes 600519,000858  # 指定股票池
 ```

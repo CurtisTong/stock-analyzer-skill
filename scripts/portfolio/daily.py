@@ -5,6 +5,7 @@ from portfolio.attribution import BENCHMARK_CODE, portfolio_attribution
 from portfolio.health_report import _fetch_technical_features
 from portfolio.quotes import QuoteSnapshot, watchlist_quote_note
 from portfolio.review_data import DailyHistory
+from portfolio.risk_budget import risk_budget, validate_days
 from portfolio.stress import MIN_RETURN_DAYS, stress_test
 
 
@@ -16,21 +17,29 @@ def daily_review(
     risk_days: int = 120,
     benchmark: str = BENCHMARK_CODE,
     use_cache: bool = True,
+    with_risk_budget: bool = False,
 ) -> dict:
     if days < 2 or risk_days < MIN_RETURN_DAYS:
         raise ValueError(f"归因至少 2 根日线，压力测试至少 {MIN_RETURN_DAYS} 个收益日")
+    if with_risk_budget:
+        validate_days(risk_days)
     positions = manager.get_positions()
     account = "示例持仓" if manager.is_example else ("模拟盘" if manager.is_virtual else "实盘")
     if not isinstance(quotes, QuoteSnapshot):
         codes = [p["code"] for p in positions + manager.get_watchlist() if p.get("code")]
         quotes = QuoteSnapshot(quotes, codes)
-    history = DailyHistory(max(60, days, risk_days + 1), use_cache=use_cache)
+    history = DailyHistory(max(60, days, risk_days + 1 + int(with_risk_budget)), use_cache=use_cache)
     technical = _fetch_technical_features(positions, quotes, history=history)
     health = manager.health_report(quotes=quotes, technical_features=technical, auto_technical=False)
     attribution = portfolio_attribution(positions, quotes, benchmark, days, history=history)
     stress = stress_test(positions, quotes, benchmark=benchmark, days=risk_days, history=history)
 
     checks = []
+    budget = None
+    if with_risk_budget:
+        budget = risk_budget(positions, quotes, days=risk_days, account=account, history=history)
+        if not budget["conclusions_allowed"]:
+            checks.append("风险预算待核实，" + "，".join(budget["issues"]))
     if not positions:
         checks.append("当前账户没有持仓，无法进行组合复盘")
     if manager.is_example:
@@ -85,6 +94,8 @@ def daily_review(
         degraded=degraded,
         row_stats={"quote": (len(missing_codes), count)},
     )
+    if budget is not None:
+        result["risk_budget"] = budget
     result["data_quality"].update(quotes.coverage(positions))
     result["conclusions_allowed"] = result["data_quality"]["conclusions_allowed"]
     return result
@@ -137,5 +148,13 @@ def format_daily_review(result: dict) -> str:
         if value is not None and scenario["key"] == "index_down" and any(b["beta"] is None for b in stress["betas"]):
             text += "（含 beta=1 替代假设）"
         lines.append(f"- {scenario['label']}　{text}")
+    budget = result.get("risk_budget")
+    if budget and budget["annual_vol_pct"] is not None:
+        lines.append(f"持仓年化波动率 {budget['annual_vol_pct']:.2f}%，共同样本 {budget['sample_days']} 日。")
+        if result["conclusions_allowed"]:
+            top = budget["stocks"][0]
+            lines.append(
+                f"风险贡献最高为 {top['code']}，风险占比 {top['risk_share_pct']:.2f}%，市值占比 {top['weight_pct']:.2f}%。"
+            )
     lines.append("历史回看与假设情景不构成投资建议或损失预测。")
     return "\n".join(lines)

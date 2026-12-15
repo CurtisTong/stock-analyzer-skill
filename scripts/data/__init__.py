@@ -1099,8 +1099,23 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         total_assets = round(total_liability / (debt_ratio / 100.0), 2)
         net_assets = round(total_assets - total_liability, 2)
 
+    # 同一行可能有多个披露日期，按较晚日期保守处理。无效日期不回落到更早的法定截止日。
+    disclosures = []
+    for key in FIELD_MAP["disclosure_date"]:
+        raw = d.get(key)
+        if raw in (None, "", "-"):
+            continue
+        try:
+            disclosures.append(datetime.fromisoformat(str(raw)).date().isoformat())
+        except ValueError:
+            if invalid_fields is not None:
+                invalid_fields.add("disclosure_date")
+            disclosures = ["invalid"]
+            break
+
     return FinanceRecord(
         report_date=str(_find(FIELD_MAP["report_date"]))[:10],
+        disclosure_date=max(disclosures, default=""),
         period_type=_normalize_period_type(str(_find(FIELD_MAP["period_type"]))),
         eps=_maybe_float("eps"),
         roe=_maybe_float("roe"),

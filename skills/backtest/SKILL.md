@@ -27,6 +27,8 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 /backtest --top 10                           # 每轮选 10 只
 /backtest --codes 600519,000858,300750       # 指定股票池
 /backtest --optimize                         # 优化权重（目标最大化夏普比率）
+/backtest --universe-history .local-research/universe.json --walk-forward --train-weights
+/backtest --walk-forward --train-weights --train-days 120 --test-days 30 --n-windows 5
 /backtest --walk-forward                     # Walk-forward 滚动窗口 OOS 验证
 /backtest --walk-forward --oos-end-date 2026-11-27  # 历史截止（= --eval-end-date 同义别名）：日期轴与评估窗口只取到该日，不要求当日有收盘 bar
 /backtest --all --scenarios                  # 各策略近 1/3/6 月的多窗口对比
@@ -44,6 +46,10 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 
 ## Instructions
+
+用户有成分增删记录或历史快照时，使用 `--universe-history <JSON文件>`，按调仓日已知且已生效的成员筛选。不要同时传 `--codes`、`--all`、`--optimize`、`--scenarios`、`--validate` 或 `--no-validate`。历史池滚动验证用 `--train-days`、`--test-days`、`--n-windows` 设窗，不接受 `--benchmark`、`--days` 或 `--rounds`。核对沪深 300 日期轴、未覆盖区间、成员行情缺失、持有期缺口与期末未平仓。用户未提供历史名单时，说明静态股票池存在幸存者偏差，不自行补造历史成分。
+
+用户要求滚动选参、训练后冻结验证时，使用 `--walk-forward --train-weights`。仅要求固定策略滚动验证时不加选参开关。先报告 `weight_selection.status`、成本、候选数量与有效窗口，再按窗核对 `train_end_date < test_start_date`、`selected_weights`、`trial_errors` 和 `oos_total_return_pct`。训练期最大化扣费后复合收益，权重仅对随后测试窗冻结。缺窗口或无可见财报时披露限制，不自动授予策略验证状态。
 
 明确要求回测、验证历史表现或对比策略时，按用户给定的股票池、策略、区间、基准和成本运行 `scripts/backtest.py`。例如“回测均衡策略近 60 天，对比沪深 300”对应 `python3 scripts/backtest.py --strategy balanced --days 60 --benchmark sh000300`。缺省值在报告中说明。只问原理、参数或解读已有结果时直接解释，不启动新回测。
 

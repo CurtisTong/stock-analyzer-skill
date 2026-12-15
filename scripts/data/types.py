@@ -216,6 +216,7 @@ class FinanceRecord:
     inventory_days: Optional[float] = None  # 存货周转天数(天)
     # 存货绝对额（akshare 资产负债表 fetcher 提供，亿元）
     inventory: Optional[float] = None  # 存货(亿)
+    disclosure_date: str = ""  # 实际披露日，源未提供时留空
 
     def to_dict(self) -> dict:
         return asdict(self)

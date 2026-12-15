@@ -63,18 +63,24 @@ class TradeLog:
         self._pending: list[dict] = []
         self._data = self._load()
 
+    @staticmethod
+    def read_raw(path: Path) -> dict:
+        """保留原始追加顺序和缺失字段，供复盘逐笔核对。读取失败交由调用方处理。"""
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("records", []), list):
+            raise ValueError("交易日志格式错误")
+        return data
+
     def _load(self, *, strict: bool = False) -> dict:
         """查询兼容损坏的旧日志，追加时禁止将读取失败当作空日志。"""
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            data = self.read_raw(self._path)
         except FileNotFoundError:
             return {"version": 1, "records": []}
         except (json.JSONDecodeError, OSError):
             if strict:
                 raise
             return {"version": 1, "records": []}
-        if not isinstance(data, dict) or not isinstance(data.get("records", []), list):
-            raise ValueError("交易日志格式错误")
 
         # 向后兼容：如果没有 version 字段，视为 v1
         if "version" not in data:
@@ -155,7 +161,8 @@ class TradeLog:
         validate_price(cost, "cost")
         validate_quantity(quantity, allow_zero=True)
 
-        # 计算盈亏
+        # 按实际落盘的价格计算，确保逐笔复盘能从流水重算出相同金额。
+        cost, sell_price = round(cost, 3), round(sell_price, 3)
         if sell_price > 0 and cost > 0 and quantity > 0:
             profit = round((sell_price - cost) * quantity, 2)
             profit_pct = round((sell_price / cost - 1) * 100, 2)
@@ -169,10 +176,10 @@ class TradeLog:
             "code": code,
             "name": name or "",
             "buy_date": buy_date or "",
-            "cost": round(cost, 3),
+            "cost": cost,
             "quantity": quantity,
             "sell_date": sell_date,
-            "sell_price": round(sell_price, 3),
+            "sell_price": sell_price,
             "profit": profit,
             "profit_pct": profit_pct,
             "reason": reason,

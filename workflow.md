@@ -28,6 +28,14 @@
 4. 只对可能改变研究假设的异常展开 `/stock`、`/stock-technical` 或 `/research`。区分公司经营变化、行业共同波动和短期价格信号。给出最强反例、失效条件和下次核对项。
 5. 需要检验筛选假设时联动 `/screener` 与 `/backtest`，分别说明跨股票池和时间样本外证据。按标的复盘用 `/stock <代码> history`，分期限核对专家命中率用 `/portfolio profile`。持仓写入、正式预测记录及保存验证历史需要单独明确意图。
 
+复核投资假设时，用 `/stock <代码> thesis --status due` 查看原判断和失效条件，再用 `/research earnings <代码>` 对照可比单季变化。查看已实现盈亏用 `/portfolio ledger`。分别说明证据和交易结果，只有用户明确指定的复核结论才可以追加到本地日志。检验需要定期调参的策略时，用 `/backtest --walk-forward --train-weights`，列明每次权重冻结的时间和未通过的窗口。
+
+### 按研究问题补充证据
+
+- 判断估值位置时，用 `/stock <代码> valuation --as-of <日期>`，同时列出观察日、可用年限和样本数。用 `/stock calibration` 核对相同市场环境和期限的专家记录，圆桌加 `--adaptive` 只做试算。
+- 核对账户收益时，用 `/portfolio nav --input <台账>` 分开报告净入金、损益和时间加权收益。判断当前风险集中在哪些持仓时，用 `/portfolio daily --with-risk-budget`，并列市值占比与风险贡献。需要核对自定上限时单独用 `/portfolio risk-budget`。
+- 复现历史选股时，将 `--universe-history <文件>` 传给 `/backtest`。对照训练窗与测试窗的成分覆盖，披露缺价、未平仓和无法核实的退市结算。
+
 ## 常见组合示例
 
 下列顺序表示证据的依赖关系。已有候选、财报或市场快照时从相应环节开始，核对时效后复用。用户明确要求比较或追溯时，展开决定差异的证据与反例。
