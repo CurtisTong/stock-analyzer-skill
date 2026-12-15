@@ -2,7 +2,7 @@
 name: stock-analyzer-methodology
 description: 投资分析完整方法论——五层框架、专家讨论模式、数据源、仓位管理、决策流程
 source: 抽离自 ~/.claude/memory/investment-methodology.md
-version: 1.33.1
+version: 1.35.0
 ---
 
 # 投资分析方法论
@@ -354,7 +354,7 @@ python3 scripts/screener.py --strategy defensive --exclude-loss --json
 | 样本量不足 | `evaluate_oos` 要求 n_stocks ≥ 30；自校准链 `MIN_POOL_SIZE = 30` | 小池回测无区分度，≤3 只的历史记录已废弃 |
 | 选择性披露 | CLAIM 与证据分离；当前 6 策略全部 `in_sample` | 只报赢的池/窗口是违规；负结果同样要披露 |
 
-> **现状披露**：ma_volume_momentum 的 71.4% 胜率 / +6.39% 平均收益为 5 只股票**样本内拟合**；其外样本双池为 -6.38%（large）/ -16.06%（default），胜率均 21.4%。任何"策略已验证"的说法都与仓库数据冲突。定位口径见 [docs/positioning.md](docs/positioning.md)。
+> **现状披露**：ma_volume_momentum 的 71.4% 胜率 / +6.39% 平均收益为 5 只股票**样本内拟合**；其外样本双池（2026-12-02 16:39 收盘后经 `oos_refresh.py --official`（含财务预热）完整校验重跑，末根统一为 2026-12-02 收盘 bar）为 -14.37%（large，胜率 28.6%）/ -22.59%（default，胜率 35.7%）。任何"策略已验证"的说法都与仓库数据冲突。定位口径见 [docs/positioning.md](docs/positioning.md)。
 
 ## 七、数据获取与开发工具
 
@@ -402,7 +402,7 @@ python3 scripts/screener.py --strategy defensive --exclude-loss --json
 | 胜率 | 盈利交易占比；与盈亏比互补（高胜率≠赚钱） | 回测指标 |
 | MACD | 快慢均线差值的趋势指标；金叉=看多、死叉=看空 | 技术面；见 §二.3 |
 | KDJ | 随机摆动指标；超买(>80)/超卖(<20) 提示转折 | 技术面 |
-| RSI | 相对强弱指标；>70 超买、<30 超卖 | 技术面 |
+| RSI | 相对强弱指标（Wilder 平滑口径）；>70 超买、<30 超卖。P1 起超卖仅状态、不单独构成买入；超买不作中期卖出；底背离作辅助加分（确认延迟 5 根），顶背离只提示不卖出。与通达信/同花顺 SMA 口径在数学上恒等，差异仅来自初始化/预热与 2 位小数舍入（<120 根时报告标注"预热不足"，此时与第三方平台可能不一致） | 技术面 |
 | 缠论 | 分型/笔/中枢构成的结构分析方法（本土技术体系） | `/stock technical` |
 | 涨停/炸板 | 收盘封住涨停（情绪强）/ 盘中涨停收盘未封住（情绪弱） | 情绪因子数据源 |
 | 连板高度 | 连续涨停天数——接力情绪的核心强度信号 | 情绪因子子项 |

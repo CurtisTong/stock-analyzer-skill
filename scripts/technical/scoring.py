@@ -4,7 +4,9 @@
 """
 
 from common import clamp, to_float
+from common.exceptions.silent_fallback import log_silent_fallback
 from config.loader import safe_get
+from config.rsi import get_rsi_config
 
 from .signals import _generate_signals
 
@@ -238,7 +240,14 @@ def _score_kdj(kdj: dict, type_w: dict, adj: dict, vol_signal: int = 0) -> float
     dunhua_penalty = 0.5 if kdj.get("钝化") else 1.0
 
     # 按关键词匹配评分（支持组合信号如"金叉+超卖"、"死叉+超买"等）
-    if "金叉" in kdj_sig and "超卖" in kdj_sig:
+    # P1（2026-11-27 审查 §4.8）：分支链缺"金叉+超买"档——高位金叉（K>80）
+    # 原先落进下面的通用"金叉"分支拿 kdj_weight*0.8，与普通金叉完全相同
+    # （实测 _score_kdj("金叉+超买")=8.00），而 kdj.py:99-102 明确"带超买的分支
+    # 只给 *0.3"——评分偏多、信号层却按超买只报卖出，自相矛盾。
+    # 必须在通用金叉分支之前截获，按超买档位 *0.3 并叠加钝化惩罚。
+    if "金叉" in kdj_sig and "超买" in kdj_sig:
+        kdj_base = kdj_weight * 0.3 * dunhua_penalty
+    elif "金叉" in kdj_sig and "超卖" in kdj_sig:
         kdj_base = kdj_weight * trend_penalty * dunhua_penalty  # 下跌趋势中超卖金叉降权
     elif "金叉" in kdj_sig and "超买" in kdj_sig:
         # P1 修复：高位金叉（如"金叉+超买"）此前落入泛金叉分支按 0.8 正面计分，
@@ -279,31 +288,82 @@ def _score_boll(boll: dict, type_w: dict) -> float:
     return clamp(boll_base * type_w["boll"], 0, 15)
 
 
-def _score_rsi(rsi_data: dict, type_w: dict, vol_signal: int = 0) -> float:
+def _score_rsi(
+    rsi_data: dict,
+    type_w: dict,
+    vol_signal: int = 0,
+    *,
+    market_state: str | None = None,
+    ma_alignment: str = "",
+    macd_bottom_divergence: bool = False,
+) -> float:
     """RSI 评分（上限 15，clamp 截断）。
 
     Args:
         vol_signal: 量价信号（-1=放量下跌, 0=中性, 1=放量上涨），用于下跌趋势降权
+        market_state: 市场环境（强势/弱势/震荡/冰点/亢奋），P2 门槛用
+        ma_alignment: 均线排列（多头排列/空头排列/…），P2 门槛用
+        macd_bottom_divergence: MACD 是否已给底背离加分（避免与 RSI 背离重复计分）
+
+    P0（2026-11-29）：分段阈值改读 config/rsi.yaml，默认值与历史一致。
+    P2（2026-11-29）：`rsi.scoring.enabled=true` 时启用 E1 门槛
+    （低波/强势市超卖归零、下跌趋势降权、背离/趋势回调加分）。
+    当前默认 `enabled=false`（opt-in）：2026-11-30 修复"关"臂后重跑显示门槛开启反而
+    劣化收益/回撤、评分相关 0.964–0.976（低于 0.98 验收线），故已回滚默认。
+    下方顺序修复（先归中性再零化、极端区不加 bonus）虽已实现，但仅在显式
+    `enabled=true` 时生效；默认路径保持旧行为，重新通过验收后再开启。
     """
+    cfg = get_rsi_config()
+    zones = cfg["zones"]
     rsi = rsi_data.get("rsi", 50)
 
     # 下跌趋势降权：放量下跌时，超卖信号不可靠
     trend_penalty = 0.6 if vol_signal == -1 else 1.0
 
     rsi_base: float = 7
-    if rsi < 20:
+    if rsi < zones["extreme_oversold"]:
         rsi_base = 12 * trend_penalty  # 极度超卖（<20），反弹概率最高
-    elif 20 <= rsi < 30:
+    elif rsi < zones["oversold"]:
         rsi_base = 10 * trend_penalty  # 深度超卖，反弹概率较高
-    elif 30 <= rsi <= 40:
+    elif rsi <= zones["weak"]:
         rsi_base = 8 * trend_penalty  # 超卖区，反弹机会较好
-    elif 40 < rsi <= 60:
+    elif rsi <= zones["neutral_high"]:
         rsi_base = 7
-    elif 60 < rsi <= 70:
+    elif rsi <= zones["strong"]:
         rsi_base = 5
-    elif rsi > 70:
+    else:
         rsi_base = 3
-    return clamp(rsi_base * type_w["rsi"], 0, 15)
+
+    gates = cfg.get("scoring") or {}
+    if not gates.get("enabled"):
+        return clamp(rsi_base * type_w["rsi"], 0, 15)
+
+    # ── P2 门槛（E1 证据）──
+    in_oversold = rsi < zones["oversold"]
+    # 门槛 6 先做：极端阈值（<20 / >80）双段不稳 → 先归中性，再由下面有证据的门槛覆盖。
+    # 旧实现把"归中性"放在零化门槛之后，会把低波/强势归零又抬回 7 分（低波超卖是最强负超额案例）。
+    in_extreme = rsi < zones["extreme_oversold"] or rsi > zones["overbought"]
+    if in_extreme:
+        rsi_base = 7
+    if gates.get("low_vol_zero", True) and rsi_data.get("volatility_bucket") == "low" and in_oversold:
+        rsi_base = 0  # 低波股超卖是阴跌陷阱（E1：−12.6pp）
+    if gates.get("strong_env_zero", True) and market_state in ("强势", "亢奋") and in_oversold:
+        rsi_base = 0  # 强势市抄底负超额（E1：−22.5pp）
+    if ma_alignment and "空头" in str(ma_alignment):
+        rsi_base *= float(gates.get("downtrend_penalty", 0.6))
+    if rsi > zones["strong"] and market_state not in ("强势", "亢奋"):
+        rsi_base = 0  # 超买不再给正向贡献
+
+    bonus = 0.0
+    # 极端区不额外加减（§7.3 门槛 6）：背离/回调加分只在非极端区生效。
+    if not in_extreme:
+        # 与 MACD 背离合计封顶：MACD 已给底背离加分时，RSI 侧不再重复加（§7.3）
+        if rsi_data.get("divergence") == "底背离(看涨)" and not macd_bottom_divergence:
+            bonus += float(gates.get("divergence_bonus", 2.0))
+        if rsi_data.get("trend_pullback"):
+            bonus += float(gates.get("trend_pullback_bonus", 2.0))
+    bonus = min(bonus, float(gates.get("divergence_cap", 8.0)))
+    return clamp((rsi_base + bonus) * type_w["rsi"], 0, 15)
 
 
 def _score_volume(vol: dict, type_w: dict) -> float:
@@ -634,7 +694,14 @@ def composite_score(features, stock_type="普通股", market_state=None, market_
         "macd": _score_macd(macd, type_w, adj),
         "kdj": _score_kdj(kdj, type_w, adj, vol_signal),
         "boll": _score_boll(boll, type_w),
-        "rsi": _score_rsi(rsi_data, type_w, vol_signal),
+        "rsi": _score_rsi(
+            rsi_data,
+            type_w,
+            vol_signal,
+            market_state=market_state,
+            ma_alignment=ma.get("alignment", ""),
+            macd_bottom_divergence=macd.get("divergence") == "底背离(看涨)",
+        ),
         "volume": _score_volume(vol, type_w),
         "pattern": _score_patterns(patterns, type_w, adj),
         "chan": _score_chan(features.get("chan_theory") or {}, type_w, adj),
@@ -755,13 +822,31 @@ def detect_market_environment(index_quote=None, recent_quotes=None, index_kline=
             "confidence": "高"|"中"|"低",
             "signals": [...],
             "weight_adjustments": {...},
+            # 仅在 experts 不可导入的降级路径出现：
+            "degraded": ["market_detector_import"],
         }
     """
-    from experts.market_detector import detect_market_state as _detect
-
     state = "震荡"
     confidence = "低"
     signals = []
+
+    # P0-1（docs/code-review-2026-11-30.md §5）：市场状态唯一权威实现在项目根
+    # `experts/`。以 `python3 scripts/x.py` 启动时 sys.path[0] 只含 scripts/，
+    # 入口未注入项目根会让这里 ImportError；旧实现由业务层静默吞掉 → 市场环境
+    # 恒回退"震荡"、评分偏移且 data_quality=ok。现在导入失败必须显性降级：
+    # 返回 `degraded` 标记 + 可见信号，由调用方写入 data_warnings/data_quality。
+    try:
+        from experts.market_detector import detect_market_state as _detect
+    except ImportError as exc:
+        log_silent_fallback("technical.scoring.detect_market_environment", exc)
+        signals.append("市场环境判定降级（experts 不可用）")
+        return {
+            "state": "震荡",
+            "confidence": "低",
+            "signals": signals,
+            "weight_adjustments": _market_weight_adjustments("震荡"),
+            "degraded": ["market_detector_import"],
+        }
 
     # M4: 空 dict 或缺失 price 的行情视为无效（不视为"窄幅"，掩盖数据缺失）
     has_quote = bool(index_quote and isinstance(index_quote, dict) and to_float(index_quote.get("price")) > 0)

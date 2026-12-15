@@ -21,7 +21,9 @@ def _isolated_panel(monkeypatch):
 
     def fake_fetch(endpoint, date):
         calls.append((endpoint, date))
-        return [{"c": "600519", "n": "茅台", "hybk": "白酒", "lbc": 1}]
+        # review P1（2026-11-27 §4.2）：_fetch_pool 现返回 (pool, ok)，
+        # ok=True 表示"拉取成功，空列表就是真无数据"。
+        return [{"c": "600519", "n": "茅台", "hybk": "白酒", "lbc": 1}], True
 
     monkeypatch.setattr(panel, "_fetch_pool", fake_fetch)
     return calls

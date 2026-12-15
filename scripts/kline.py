@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import json
 import argparse
 from common import normalize_quote_code, err, DataError
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_kline
 
 
@@ -145,6 +145,8 @@ def main():
     records = fetch(symbol, args.scale, args.datalen, use_cache=not args.no_cache)
     from common import data_quality as dq
 
+    if not records and not args.json_envelope and args.json_output:
+        emit_error(f"未获取到 {symbol} 的 K 线数据", args.json_output, code="no_data")
     if args.json_output and not args.json_envelope:
         print(json.dumps(records, ensure_ascii=False, indent=2))
         return
@@ -158,6 +160,13 @@ def main():
         degraded=("kline",) if bad else (),
         row_stats={"kline": (bad, len(records))},
     )
+    if not records:
+        message = f"未获取到 {symbol} 的 K 线数据"
+        if args.json_output:
+            print(json.dumps({**payload, "error": message, "error_code": "no_data"}, ensure_ascii=False, indent=2))
+        else:
+            print(dq.render_header(payload["data_quality"]))
+        emit_error(message, False, code="no_data")
     if args.json_output:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

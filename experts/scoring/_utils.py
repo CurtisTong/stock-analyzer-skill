@@ -15,6 +15,7 @@ from ..types import ExpertProfile, DIMENSION_ALIASES as _DIM_ALIASES, normalize_
 
 _clamp_fn = None
 _get_scoring_config_fn = None
+_rsi_zones = None
 _lock = threading.Lock()
 
 
@@ -56,6 +57,31 @@ def _get_scoring_config():
                 return default
 
     return _get_scoring_config_fn
+
+
+def _get_rsi_zones() -> dict:
+    """延迟导入 RSI 档位配置（唯一事实源 config/rsi.yaml；失败回退默认值）。"""
+    global _rsi_zones
+    if _rsi_zones is not None:
+        return _rsi_zones
+    with _lock:
+        if _rsi_zones is not None:
+            return _rsi_zones
+        try:
+            from config import get_rsi_config
+
+            _rsi_zones = get_rsi_config()["zones"]
+        except ImportError:
+            _rsi_zones = {
+                "extreme_oversold": 20,
+                "oversold": 30,
+                "weak": 40,
+                "neutral_high": 60,
+                "strong": 70,
+                "overbought": 80,
+            }
+
+    return _rsi_zones
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -276,11 +302,12 @@ def _score_technical(kline_features: dict) -> float:
         score -= 20
 
     rsi = _safe_float(kline_features.get("rsi"), 50.0)
-    if 30 <= rsi <= 70:
+    zones = _get_rsi_zones()
+    if zones["oversold"] <= rsi <= zones["strong"]:
         score += 5
-    elif rsi > 80:
+    elif rsi > zones["overbought"]:
         score -= 15
-    elif rsi < 20:
+    elif rsi < zones["extreme_oversold"]:
         score -= 5
 
     macd = _safe_float(kline_features.get("macd_signal"))

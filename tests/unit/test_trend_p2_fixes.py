@@ -87,8 +87,7 @@ class TestP2WaveUsesHighsLows:
     def test_constant_highs_lows_change_result(self):
         """复现：传 [999]*60/[0]*60 与传原 high/low 输出相同 → 现应不同。"""
         up = _wave_series(
-            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116),
-             (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
+            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116), (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
         )
         real_highs = [c + 1 for c in up]
         real_lows = [c - 1 for c in up]
@@ -101,15 +100,13 @@ class TestP2WaveUsesHighsLows:
     def test_factions_keyword_contract_preserved(self):
         """四象限文案仍能被 factions.py 的关键词匹配（多头/空头结构）。"""
         up = _wave_series(
-            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116),
-             (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
+            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116), (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
         )
         label_up = wave_state(up, [c + 1 for c in up], [c - 1 for c in up])
         assert aggregate_factions({"wave": label_up}, [], [], [], [], 0.0)["wave_structure"] == "多头结构"
 
         dn = _wave_series(
-            [(0, 146), (6, 132), (8, 139), (19, 125), (21, 132),
-             (32, 118), (35, 125), (46, 106), (47, 112), (55, 100)]
+            [(0, 146), (6, 132), (8, 139), (19, 125), (21, 132), (32, 118), (35, 125), (46, 106), (47, 112), (55, 100)]
         )
         label_dn = wave_state(dn, [c + 1 for c in dn], [c - 1 for c in dn])
         assert label_dn == "下跌浪(高点降低+低点降低)"

@@ -16,7 +16,7 @@ import sys
 import json
 import argparse
 from datetime import datetime, timedelta
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_empty_result, emit_error, handle_errors, probe_code_exists
 from common import http_get, err, DataError, cache_key_for_stock, cache_get, cache_set
 from common.utils import plain_code
 
@@ -226,6 +226,60 @@ def _emit_json(data: list, envelope: bool) -> None:
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _fail_if_no_data(data: list, args, label: str, *, topic: str, empty_reason: str) -> None:
+    """空结果分流（A2/方案 B）：合法空 → 降级信封 + exit 0；否则原错误出口。
+
+    - 解析失败（_LAST_DEGRADED 有值）→ compute_failed（取数失败，保持原行为）
+    - 请求成功但返回空 → 一次行情探测判标的有效性：
+      * 标的有效 → 空结构 + data_quality 降级标记 + exit 0（合法业务结论）
+      * 标的无效 → no_data + exit 1（原行为）
+      * 探测失败/超时（None）→ 保守回退 no_data + exit 1（不伪装成合法空）
+    """
+    if data:
+        return
+    reason = _LAST_DEGRADED.get("reason")
+    if reason:
+        emit_error(f"{label}取数失败：{reason}（数据源返回无法解析）", args.json_output, code="compute_failed")
+    exists = probe_code_exists(args.code)
+    if exists is True:
+        emit_empty_result(
+            label,
+            args.json_output,
+            reason=empty_reason,
+            topic=topic,
+            code=args.code,
+            # --json-envelope 已有信封 → 空结果也走信封（rows=[] + 降级标记）；
+            # 默认裸数组 → 仅输出 []（向后兼容）+ stderr 提示，见 _emit_json。
+            data={"rows": []} if args.json_envelope else None,
+            json_payload=None if args.json_envelope else [],
+            heading=f"\n=== {label} {args.code} ===",
+        )
+    if exists is False:
+        emit_error(
+            f"未获取到 {args.code} 的{label}数据（代码无效）",
+            args.json_output,
+            code="no_data",
+        )
+    # exists is None：探测失败/超时，按「未知」保守回退原错误（不能把取数失败伪装成空）
+    emit_error(
+        f"未获取到 {args.code} 的{label}数据（标的有效性探测失败，无法确认是否确实无数据）",
+        args.json_output,
+        code="no_data",
+    )
+
+
+def _fetch_or_fail(fetcher, args, label: str) -> list:
+    """取数异常 → 统一失败出口（JSON error + exit 1），避免 traceback/空 stdout。"""
+    try:
+        return fetcher(args.code)
+    except Exception as exc:  # noqa: BLE001 - 网络/解析异常统一转契约
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("announcements._fetch_or_fail", exc)
+        emit_error(f"{label}取数失败：{exc}", args.json_output, code="compute_failed")
+        return []  # 不可达，emit_error 已退出
+
+
 def _header() -> str:
     from common import data_quality as dq
 
@@ -253,7 +307,8 @@ def main():
         err("用法: announcements.py <代码> [announcements|reports] [-j|--json]")
 
     if args.mode == "reports":
-        data = fetch_reports(args.code)
+        data = _fetch_or_fail(fetch_reports, args, "研报")
+        _fail_if_no_data(data, args, "研报", topic="announcement", empty_reason="no_reports")
         if args.json_output:
             _emit_json(data, args.json_envelope)
         else:
@@ -261,7 +316,8 @@ def main():
             print(f"\n=== 研报 {args.code} ===")
             print(render_reports(data))
     else:
-        data = fetch_announcements(args.code)
+        data = _fetch_or_fail(fetch_announcements, args, "公告")
+        _fail_if_no_data(data, args, "公告", topic="announcement", empty_reason="no_events")
         if args.json_output:
             _emit_json(data, args.json_envelope)
         else:

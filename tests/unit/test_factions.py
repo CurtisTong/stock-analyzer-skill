@@ -59,6 +59,7 @@ def test_aggregate_fallen_count():
 def test_aggregate_no_mutation():
     feat = _base_features()
     import copy
+
     before = copy.deepcopy(feat)
     aggregate_factions(feat, [1.0] * 60, [1.0] * 60, [1.0] * 60, [1.0] * 60, 1.0)
     assert feat == before

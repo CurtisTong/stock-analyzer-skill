@@ -45,6 +45,7 @@ _FETCHER_TYPES = {
 }
 EVENT_REASONS = {
     "missing": "未配置",
+    "invalid_code": "标的无有效行情",
     "unavailable": "未获取",
     "circuit_open": "熔断",
     "rate_limited": "限流",
@@ -94,10 +95,42 @@ class _EventRequest(BaseFetcher):
             self.fetcher.on_failure()
 
 
-def get_events(code: str, days: int = 30) -> dict:
-    """获取六类事件列表和逐类状态，只有全部成功时才能确认无事件。"""
+def _code_has_quote(code: str) -> bool | None:
+    """轻量标的校验：行情接口能否返回基础数据。
+
+    P1-15（2026-11-30 审查）：事件 fetcher 对无效代码（如 sh999999）不会抛错，
+    只会返回空 items——单看"全部为空"无法区分「标的无效」与「标的有效但近期
+    确实无事件」。这里用一次行情探测做判别。
+
+    Returns:
+        True: 标的存在；False: 标的不存在/无行情；None: 探测不可用（网络异常），
+        调用方不得据此判失败。
+    """
+    try:
+        from data import get_quotes
+
+        quotes = get_quotes([code], use_cache=True)
+    except Exception as e:
+        log_silent_fallback("event._code_has_quote", e)
+        return None
+    if not quotes:
+        return False
+    for q in quotes:
+        checker = getattr(q, "has_basic_data", None)
+        if callable(checker) and checker():
+            return True
+        if getattr(q, "price", None):
+            return True
+    return False
+
+
+def get_events(code: str, days: int = 30, *, probe_invalid_code: bool = False) -> dict:
+    """获取六类事件和逐类状态，只有全部成功时才能确认无事件。
+
+    CLI 在无事件时额外探测标的行情，批量调用默认跳过探测。
+    """
     statuses = {kind: {"status": "failed", "reason": "missing"} for kind in EVENT_TYPES}
-    result = {"code": code, "query_days": days, "event_status": statuses}
+    result: dict = {"code": code, "query_days": days, "event_status": statuses}
     result.update({kind: [] for kind in EVENT_TYPES})
     try:
         fetchers = _registry.get_all()
@@ -105,6 +138,7 @@ def get_events(code: str, days: int = 30) -> dict:
         log_silent_fallback("event.registry", exc)
         fetchers = []
 
+    failed_domains: list[str] = []
     for fetcher in fetchers:
         request = _EventRequest(fetcher)
         kind = _FETCHER_TYPES.get(request.name, request.name)
@@ -115,16 +149,19 @@ def get_events(code: str, days: int = 30) -> dict:
             request.reason = "fetch_failed"
             data = None
         if not isinstance(data, dict):
+            failed_domains.append(request.name or fetcher.__class__.__name__)
             if kind in EVENT_TYPES:
                 statuses[kind] = {"status": "failed", "reason": request.reason or "unavailable"}
             continue
         if kind not in EVENT_TYPES:
             fallback_kind = data.get("type")
             if not isinstance(fallback_kind, str) or fallback_kind not in EVENT_TYPES:
+                failed_domains.append(request.name or fetcher.__class__.__name__)
                 continue
             kind = fallback_kind
         items = data.get("items")
         if data.get("type") != kind or not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            failed_domains.append(request.name or kind)
             statuses[kind] = {"status": "failed", "reason": "parse_error"}
             continue
         result[kind] = items
@@ -133,6 +170,15 @@ def get_events(code: str, days: int = 30) -> dict:
             statuses[kind] = {"status": "partial", "reason": reason}
         else:
             statuses[kind] = {"status": "ok" if items else "empty"}
+
+    if not fetchers:
+        failed_domains.append("event.no_fetchers")
+    if all(info["status"] == "failed" for info in statuses.values()):
+        status = "failed"
+    elif failed_domains or any("reason" in info for info in statuses.values()):
+        status = "degraded"
+    else:
+        status = "ok"
 
     # 生成摘要
     summary_parts = []
@@ -147,8 +193,22 @@ def get_events(code: str, days: int = 30) -> dict:
         summary_parts.append(f"💰 分红: {nearest.get('ex_date', '?')}")
     if result["shareholder"]:
         nearest = result["shareholder"][0]
-        direction = "增持" if nearest.get("direction") == "increase" else "减持"
-        summary_parts.append(f"👤 大股东{direction}: {nearest.get('end_date', '?')}")
+        # P1（2026-11-27 review §4.2/P1-11）：fetcher 端已按四分支返回
+        # increase/decrease/unchanged/unknown（见 fetchers/event/eastmoney_event.py
+        # 的 `direction` 赋值，其中 unchanged 注释明确写"真实 0：不变，不能误判减持"），
+        # 而这里原实现是 `"增持" if direction == "increase" else "减持"` 的二分——
+        # 把"持股不变"与"方向未知"都渲染成"大股东减持"，制造了不存在方向性结论。
+        # 现在四分支渲染；unknown/缺失只报"方向未知"，不下任何增减持结论。
+        direction = str(nearest.get("direction") or "").strip().lower()
+        if direction == "increase":
+            action = "增持"
+        elif direction == "decrease":
+            action = "减持"
+        elif direction == "unchanged":
+            action = "持股不变"
+        else:
+            action = "方向未知"
+        summary_parts.append(f"👤 大股东{action}: {nearest.get('end_date', '?')}")
     if result["violation"]:
         nearest = result["violation"][0]
         summary_parts.append(f"⚠️ 违规: {nearest.get('punish_date', '?')}")
@@ -157,14 +217,28 @@ def get_events(code: str, days: int = 30) -> dict:
         ftype = nearest.get("forecast_type_raw", "") or nearest.get("forecast_type", "")
         summary_parts.append(f"📋 业绩预告({ftype}): {nearest.get('notice_date', '?')}")
 
+    if not summary_parts and status != "failed" and probe_invalid_code and _code_has_quote(code) is False:
+        status = "failed"
+        failed_domains.append("event.invalid_code")
+        for kind in EVENT_TYPES:
+            statuses[kind] = {"status": "failed", "reason": "invalid_code"}
+
     issues = [
         f"{label}（{EVENT_REASONS.get(statuses[kind]['reason'], '未获取')}）"
         for kind, label in EVENT_TYPES.items()
         if "reason" in statuses[kind]
     ]
-    if issues:
-        failed = all(statuses[kind]["status"] == "failed" for kind in EVENT_TYPES)
-        warning = "事件查询失败" if failed else "事件数据不完整"
-        summary_parts.append(f"{warning}，无法排除事件风险。待核实：{'、'.join(issues)}")
+    if status != "ok":
+        warning = "事件查询失败" if status == "failed" else "事件数据不完整"
+        detail = "、".join(issues or failed_domains)
+        summary_parts.append(f"{warning}，无法排除事件风险。取数失败或待核实：{detail}")
     result["summary"] = " | ".join(summary_parts) or f"近 {days} 日无重大事件"
+    result["data_quality"] = {
+        "status": status,
+        "failed_domains": failed_domains,
+        "total_fetchers": len(fetchers),
+        "failed_count": len(failed_domains),
+        "conclusions_allowed": status == "ok",
+    }
+
     return result

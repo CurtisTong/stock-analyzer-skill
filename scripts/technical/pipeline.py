@@ -14,12 +14,19 @@ from technical.rsi import rsi_features
 from technical.volume import volume_analysis
 
 
-def compute_indicators(kline_bars: list, indicators: list[str] | None = None) -> dict:
+def compute_indicators(
+    kline_bars: list,
+    indicators: list[str] | None = None,
+    code: str = "",
+    rsi_extras: bool = True,
+) -> dict:
     """统一的技术指标计算管道。
 
     Args:
         kline_bars: KlineBar 对象列表
         indicators: 要计算的指标列表，None 表示全部
+        code: 股票代码（可选，供 RSI 板限/复权质量标记使用）
+        rsi_extras: 是否计算 P1 RSI 扩展字段（背离检测较贵；回测逐日循环可关）
 
     Returns:
         指标 dict
@@ -35,6 +42,8 @@ def compute_indicators(kline_bars: list, indicators: list[str] | None = None) ->
             "trend": 0,
             "ret20": 0,
             "rsi": 50,
+            "rsi_signal": 0,
+            "rsi_ok": False,  # D8：数据不足时 50 是回退值，下游需能区分"中性"与"缺失"
             "macd_signal": 0,
             "vol_price_signal": 0,
             "closes": closes,
@@ -68,9 +77,12 @@ def compute_indicators(kline_bars: list, indicators: list[str] | None = None) ->
         result["volume_ratio"] = recent_vol / base_vol if base_vol else 1
 
     if all_indicators or (indicators is not None and "rsi" in indicators):
-        rsi_data = rsi_features(closes) or {}
+        rsi_data = rsi_features(closes, bars=valid_bars, code=code, extras=rsi_extras) or {}
         result["rsi"] = round(rsi_data.get("rsi", 50), 1)
         result["rsi_signal"] = rsi_data.get("signal", 0)
+        result["rsi_ok"] = bool(rsi_data)  # D8：50 是回退值，不伪装"中性"
+        # P1：完整 RSI 特征（背离/趋势回调/波动分层/质量标记），供信号与评分消费
+        result["rsi_data"] = rsi_data
 
     if all_indicators or (indicators is not None and "macd" in indicators):
         macd = macd_full(closes) or {}
@@ -87,13 +99,24 @@ def compute_indicators(kline_bars: list, indicators: list[str] | None = None) ->
     # (#6) Amihud 非流动性指标：mean(|daily_return| / amount) 近 20 日
     # 高值 = 流动性差（单位成交额引起的价格变动大）
     if all_indicators or (indicators is not None and "amihud" in indicators):
-        amounts = [to_float(getattr(b, "amount", 0)) for b in valid_bars]
-        result["amihud_illiq"] = _calc_amihud(closes, amounts)
+        # P2-1（2026-11-30 review §14.5-1）：amount 缺失的 bar 传 None（不是 0），
+        # _calc_amihud 会跳过缺失样本；全部缺失/样本不足时返回 None，**不再返回 0**
+        # （0 会被下游当成"流动性最好"，反而给动量因子免罚）。
+        amounts = [
+            None if getattr(b, "amount_missing", False) else to_float(getattr(b, "amount", 0)) for b in valid_bars
+        ]
+        amihud = _calc_amihud(closes, amounts)
+        if amihud is None:
+            # 显式缺失：不写 amihud_illiq 键（缺席 = 未计算），另置 amihud_missing
+            # 供消费方识别；不得写 0 伪造"流动性最好"。
+            result["amihud_missing"] = True
+        else:
+            result["amihud_illiq"] = amihud
 
     return result
 
 
-def _calc_amihud(closes: list, amounts: list, window: int = 20) -> float:
+def _calc_amihud(closes: list, amounts: list, window: int = 20) -> float | None:
     """(#6) 计算 Amihud 非流动性指标。
 
     illiq = mean(|r_i| / amount_i) for i in last `window` days
@@ -101,14 +124,15 @@ def _calc_amihud(closes: list, amounts: list, window: int = 20) -> float:
 
     Args:
         closes: 收盘价序列
-        amounts: 成交额序列（元）
+        amounts: 成交额序列（元）；缺失样本用 None 表示（P2-1）
         window: 计算窗口（默认 20 日）
 
     Returns:
-        Amihud 非流动性指标，数据不足返回 0
+        Amihud 非流动性指标；样本不足或**全部缺失**时返回 None（P2-1：
+        修复前返回 0，会被消费方当成"流动性最好"的假信号）。
     """
     if len(closes) < 2 or len(amounts) < 2:
-        return 0.0
+        return None
 
     # 取最近 window 日的收益率和成交额
     n = min(window, len(closes) - 1)
@@ -128,6 +152,6 @@ def _calc_amihud(closes: list, amounts: list, window: int = 20) -> float:
         illiq_values.append(ret / cur_amount)
 
     if not illiq_values:
-        return 0.0
+        return None
 
     return sum(illiq_values) / len(illiq_values)

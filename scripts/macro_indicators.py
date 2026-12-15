@@ -806,6 +806,13 @@ def fetch_vix() -> dict | None:
                     "quote_time_local": quote_ts,
                 }
                 cboe_val = None
+            if quote_ts is None:
+                # 无原始报价时间字段 → 该报价不可用（禁止用报文生成时间顶替）
+                log_silent_fallback(
+                    "macro_indicators.fetch_vix.cboe_no_quote_time",
+                    ValueError("cboe quote has no last_trade_time"),
+                )
+                cboe_val = None
             try:
                 quote_utc = parse_quote_time(quote_ts, source_tz=_ET)
             except StaleDataError as e:

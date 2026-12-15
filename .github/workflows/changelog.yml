@@ -8,6 +8,14 @@ on:
       - 'docs/**'
       - 'README.md'
       - 'CONTRIBUTING.md'
+      # 仓库内部维护路径（2026-12-03 收紧）：这些改动不会产生用户可感知的变更。
+      # 原先只排除上面 4 类，导致一次 .gitignore 改动也触发 bot 产出 CHANGELOG commit。
+      - 'tests/**'
+      - '.github/**'
+      - '.gitignore'
+      - 'CLAUDE.md'
+      - 'AGENTS.md'
+      - 'scripts/dev/**'
 
 permissions:
   contents: write

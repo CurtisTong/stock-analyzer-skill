@@ -11,6 +11,8 @@
 
 **面向 A 股个人投资者的 AI 投资研究与组合风控工作台。** 10 分钟是日常复盘的设计目标。
 
+**每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **39 个 fetcher 类（核心链 37）故障转移**
+
 > 已有持仓，先用 `/portfolio health` 排查账户风险。没有持仓，从 `/market quick` 看市场和行业变化。需要核实某家公司时用 `/stock`，验证筛选逻辑时用 `/backtest`。
 
 > 研究结果应说明数据覆盖、判断依据和失效条件。历史回测只供研究，不荐股、不承诺收益。详见[项目定位](docs/positioning.md)。
@@ -18,7 +20,7 @@
 > "16 份人设"是历史合并底料（8 legacy + 8 active），`/stock debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）。详见 `experts/registry.py`。
 > 核心 8 命令（quote/kline/finance/technical/stock/portfolio/screener/backtest）只需 stdlib + PyYAML；扩展功能（`/research` DCF、`/screener init full-market`、美股 yfinance、`/market full` 美股参考）按需 `pip install yfinance akshare efinance pytdx`。
 
-[![Version](https://img.shields.io/badge/version-1.33.1-2563eb?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.35.0-2563eb?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](#-许可)
 [![Deps](https://img.shields.io/badge/python_deps-stdlib_%2B_pyyaml-10b981?style=flat-square)](pyproject.toml)
@@ -147,7 +149,7 @@
 
 ### 🔁 多源故障转移
 
-**37 个 fetcher 类（11 数据域）**<br>
+**39 个 fetcher 类（11 数据域，核心故障转移链 37 个）**<br>
 腾讯 · 东财 · 新浪<br>
 雪球 · 同花顺 · 通达信<br>
 AkShare · efinance · yfinance<br>
@@ -163,6 +165,8 @@ AkShare · efinance · yfinance<br>
 ## 🚀 30 秒上手
 
 > ⚠️ **风险提示**：所有分析仅供参考，不构成投资建议。投资有风险，决策需谨慎。
+
+> ⚠️ **运行前置（易踩）**：脚本需要 **Python 3.11+**。macOS 自带的 `python3` 常是 3.9，直接跑会报 `TypeError: unsupported operand type(s) for |`；请用 `python3.12`（Homebrew）或项目 `.venv` 的解释器，或先建虚拟环境 `python3.12 -m venv .venv && .venv/bin/pip install pyyaml`。
 
 **先决条件**：Claude Code 用户先装 [Claude Code](https://claude.com/download)（约 2 分钟），终端输入 `claude --version` 看到版本号就 OK；DeepSeek Harness 用户直接在 DSH 中打开本仓库即可（技能入口已随仓库提供，无需 `install.sh`）。
 
@@ -211,7 +215,7 @@ $ python3 scripts/strategy_performance.py report              # 10. 月度报告
 
 > 完整脚本：[`scripts/demo.sh`](scripts/demo.sh) · 9 个 GIF 演示：[docs/assets/](docs/assets/)
 
-> 📌 以下按**引入版本**列出能力；当前版本为 **v1.33.1**，标题里的版本号不是当前版本。
+> 📌 以下按**引入版本**列出能力；当前版本为 **v1.35.0**，标题里的版本号不是当前版本。
 
 ## 🆕 情绪与快照（v1.26.0 引入）
 
@@ -627,7 +631,7 @@ scripts/
 ├── common/        # 基础设施（HTTP、缓存、熔断器、异常体系）
 ├── config/        # 外部化配置（YAML：评分 / 数据源 / 行业阈值）
 ├── data/          # 数据类型 + 磁盘缓存 + 股票池
-├── fetchers/      # 37 个 fetcher 类（腾讯/东财/新浪/雪球/同花顺/AkShare/efinance/pytdx/...）
+├── fetchers/      # 39 个 fetcher 类（腾讯/东财/新浪/雪球/同花顺/AkShare/efinance/pytdx/...）
 ├── strategies/    # 6 种选股策略 + 因子库
 ├── technical/     # 技术指标（MACD/KDJ/BOLL/RSI/均线/缠论/本土战法）
 ├── monitor/       # 消息推送（NotificationManager + 多通道适配器）
@@ -648,7 +652,7 @@ scripts/
 | 📊 **finance 域 ** | v1.16.0 重构：财报表 `Optional[float]=None` 化、`get_finance` 返 `(records, FinanceMeta)` tuple、主板/科创板/北交所差异化披露 |
 | ⚙️ **配置外部化**         | 行业阈值 / 评分权重 / 数据端点全部 YAML   |
 | 🔍 **可观测性提升**      | v1.16.0 silent_fallback：11 处 HIGH/MEDIUM 静默吞错加显式 WARNING 日志（共 18 处调用；另有 ~105 处 advisory 低危） |
-| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 2800+ passed，v1.33.1；详见 CHANGELOG）|
+| 🧪 **测试覆盖**           | 单元测试 + 元数据测试 + 端到端冒烟测试（全量 5034 passed / 17 skipped，2026-12-15，含两项文档规则修复后复测）|
 
 📖 详见 [开发者指南](docs/developer-guide.md) 和 [产品架构](docs/product-architecture.md)。
 
@@ -725,7 +729,7 @@ scripts/
  ④ 持续失败请带「命令 + 报错原文」到 GitHub issue 上报。
 ```
 
-内置 37 个 fetcher 会自动按 腾讯 → 东财 → 新浪 → 雪球 → 同花顺 → AkShare → efinance 顺序故障转移，单源失败一般不影响整体。
+内置 fetcher 会按优先级自动故障转移（行情域实测顺序：腾讯 → 东财 → 新浪 → 雪球 → 同花顺 → efinance → AkShare → tushare → pytdx → yfinance），单源失败一般不影响整体。
 
 </details>
 
@@ -812,36 +816,33 @@ Issue / PR / 建议 → [GitHub Repo](https://github.com/CurtisTong/stock-analyz
 ### 发版流程
 
 ```bash
-# 1. bump 版本
-python3 scripts/dev/sync_version.py --version 1.33.1
-
-# 2. 同步测试常量（关键！防止 release CI 阻塞）
-python3 scripts/dev/sync_skill_test_versions.py
-
-# 3. 验证
-python3 scripts/dev/sync_skill_test_versions.py --check
-
-# 4. 提交 + 打 tag + push
-git add -A
-git commit -m "release: v1.33.1 — 定位收敛与可复核性加固"
-git tag -a v1.33.1 -m "Release v1.33.1"
-git push origin main --tags
+# 1. 整理 CHANGELOG：把 [Unreleased] 段改成 `## [X.Y.Z] - YYYY-MM-DD` 并提交
+# 2. 一键发版（bump → 版本/日期同步 → 12 条门禁 → commit → tag → push）
+python3 scripts/dev/release.py 1.36.0 --dry-run   # 先演练
+python3 scripts/dev/release.py 1.36.0             # 正式发版
 ```
 
-> ⚠️ `sync_skill_test_versions.py` 也会被 pre-commit hook 和 release CI 自动调用，
-> 但本地手动跑一次能更早发现问题。
+push tag 后 GitHub Actions 自动执行：门禁 → Py3.11/3.12/3.13 全量测试 → npm 发布（OIDC Trusted Publishing，无需长期 token）→ 创建 GitHub Release（附 `.tgz` 离线安装包）。
+
+补发/重跑**不要重新打 tag**：Actions → `Release` → `Run workflow`，输入已存在的 tag 即可（npm 已有同版本时自动跳过 publish、只补 Release）。
+
+> 完整手册（OIDC 一次性配置 / NPM_TOKEN 兜底 / 故障恢复矩阵 / 回滚策略）：[docs/release-process.md](docs/release-process.md)。
+>
+> ⚠️ 首次配置 npm OIDC 时：必须勾选 `Allowed actions → npm publish`（2026-09 后新建配置默认只允许 staged publish），并在 **2 天内**完成首次发布（超时配置过期）；`dry_run` 验证不了 OIDC 配置，只能验证包内容。
 
 ---
 
 ## 📜 许可
 
-MIT License © curtis
+本项目以 [MIT License](LICENSE) 开源，© 2026 curtis。
+
+> 运行时访问的第三方数据源（腾讯证券 / 东方财富 / 新浪财经 / 同花顺 / 雪球 / AKShare / Tushare 等）各自受其自身协议约束，与本项目的 MIT 授权相互独立；商用或再分发前请逐源核对，详见 [docs/data-source-license.md](docs/data-source-license.md)。
 
 <div align="center">
 
 ---
 
-**v1.33.1** · 2026-11-09 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)
+**v1.35.0** · 2026-12-03 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)
 
 ⭐ 觉得有用？Star 一下 [GitHub Repo](https://github.com/CurtisTong/stock-analyzer-skill) 是最好的支持！
 

@@ -53,18 +53,54 @@ class TestT8ANeutralGoldenCross:
         """下游依赖的返回结构与键集合不变。"""
         buy, sell, structured = _generate("金叉")
         assert isinstance(buy, list) and isinstance(sell, list) and isinstance(structured, dict)
-        for key in ("kdj_golden_cross", "kdj_death_cross", "kdj_oversold", "kdj_overbought",
-                    "macd_golden_cross", "macd_death_cross", "is_downtrend"):
+        for key in (
+            "kdj_golden_cross",
+            "kdj_death_cross",
+            "kdj_oversold",
+            "kdj_overbought",
+            "macd_golden_cross",
+            "macd_death_cross",
+            "is_downtrend",
+        ):
             assert key in structured
 
 
 # n=34 的确定性上涨序列：修复前 bar_trend 被伪造为"红柱放大"（signal=0）。
 _N34_RISING_CLOSES = [
-    100.0, 103.1971, 103.3262, 104.7471, 105.9161, 109.8163, 113.5319,
-    118.5965, 119.112, 121.6248, 121.806, 123.1376, 126.249, 126.4165,
-    127.6733, 131.822, 135.4137, 136.9063, 140.94, 146.644, 146.6917,
-    152.602, 157.9289, 160.6157, 161.8643, 169.6112, 172.4657, 173.2655,
-    174.1034, 181.481, 186.9592, 194.5042, 201.601, 207.0062,
+    100.0,
+    103.1971,
+    103.3262,
+    104.7471,
+    105.9161,
+    109.8163,
+    113.5319,
+    118.5965,
+    119.112,
+    121.6248,
+    121.806,
+    123.1376,
+    126.249,
+    126.4165,
+    127.6733,
+    131.822,
+    135.4137,
+    136.9063,
+    140.94,
+    146.644,
+    146.6917,
+    152.602,
+    157.9289,
+    160.6157,
+    161.8643,
+    169.6112,
+    172.4657,
+    173.2655,
+    174.1034,
+    181.481,
+    186.9592,
+    194.5042,
+    201.601,
+    207.0062,
 ]
 
 
@@ -105,7 +141,13 @@ class TestT8BMacdBarTrend:
 
         out = macd_full(_N34_RISING_CLOSES)
         assert set(out) == {
-            "dif", "dea", "macd_bar", "signal", "signal_desc", "bar_trend", "divergence",
+            "dif",
+            "dea",
+            "macd_bar",
+            "signal",
+            "signal_desc",
+            "bar_trend",
+            "divergence",
         }
 
     def test_n35_bar_trend_normal(self):

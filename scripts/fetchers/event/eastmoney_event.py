@@ -8,6 +8,7 @@ from dev.clock import now
 
 from common import BaseFetcher, http_get, to_float, strip_prefix
 from common.exceptions import ParseError, RateLimitError
+from common.exceptions.silent_fallback import log_silent_fallback
 
 # 单次抓取最大页数（防失控，pageSize=50，理论上限 1000 条记录）
 MAX_PAGES = 20
@@ -83,6 +84,7 @@ def _fetch_all_pages(url, timeout, retry, *, get, max_pages, forecast=False):
         except Exception as exc:
             if not result.records:
                 raise
+            log_silent_fallback("eastmoney_event.partial_page", exc, extra_context={"page": page})
             result.error = event_error_reason(exc)
             return result
         result.records.extend(records)

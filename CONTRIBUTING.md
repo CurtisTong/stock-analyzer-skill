@@ -365,7 +365,7 @@ def _dict_to_quote(d: dict) -> Quote:
 ---
 name: stock-technical
 description: 用于具体标的的 K 线和技术信号分析；综合估值与基本面用 stock。
-version: 1.33.1
+version: 1.35.0
 allowed-tools: Bash(python3 scripts/technical.py *) Bash(python3 scripts/kline.py *) Read(./skills/_shared/references/*.md)
 ---
 ```

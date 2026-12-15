@@ -4,7 +4,7 @@
 
 ## 1. 单股分析 - `/stock`
 
-默认给快评。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
+默认给快评，也可直接要求完整分析、专家讨论或纯技术分析。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
 
 ```text
 /stock <股票名称或代码>              # 快速分析（默认）
@@ -63,6 +63,10 @@
 ```text
 /portfolio              # 健康检查（默认）
 /portfolio health       # 健康检查
+/portfolio daily        # 组合日报，模拟盘加 --virtual
+/portfolio attribution --days 20   # 按当前权重回看区间贡献
+/portfolio stress --days 120       # 指数、行业与相关性冲击测算
+/portfolio profile --min-samples 10 # 分期限专家画像
 /portfolio rebalance    # 调仓建议
 /portfolio health --full  # 持仓明细；标的比较用 stock 或 sector
 ```
@@ -85,6 +89,7 @@
 /backtest --strategy quality_value  # 质量价值策略
 /backtest --all                  # 比较所有策略
 /backtest --days 120             # 回测 120 天
+/backtest --walk-forward --oos-end-date 2026-11-27  # 截至指定日期的滚动样本外验证
 /backtest --codes 600519,000858  # 指定股票池
 ```
 

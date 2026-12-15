@@ -50,6 +50,26 @@ def _isolate_market_sources(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_risk_group_state():
+    """每个测试前后清空风控面冷却/计数全局状态。
+
+    2026-11-29 引入 ``common.risk_group`` 后，403 或连续 NetworkError 会写入
+    模块级全局状态。该状态跨测试文件存活：若不清理，任何命中冷却路径的用例
+    都会让后续用例的东财系 fetcher 被静默跳过（表现为"取数返回 None"），
+    属于典型的跨用例串味。此处统一收口，避免各测试文件各写一份。
+    """
+    try:
+        from common import risk_group
+    except ImportError:
+        risk_group = None  # type: ignore[assignment]
+    if risk_group is not None:
+        risk_group.reset()
+    yield
+    if risk_group is not None:
+        risk_group.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_expert_registry():
     """每个测试前重置 EXPERT_REGISTRY，确保专家注册表隔离。
 
@@ -303,6 +323,36 @@ def _isolate_guardrails_state(tmp_path, monkeypatch):
 
         monkeypatch.setattr(_trade_log, "data_dir", lambda: tmp_path)
         monkeypatch.setattr(_oplog, "data_dir", lambda: tmp_path)
+    except ImportError:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_fetcher_lineage():
+    """清空 DataFetcherManager 的降级链/胜出源，避免跨测试污染数据质量判级。
+
+    背景（2026-11-27 审查）：manager 的 `_fallback_chains` / `_success_providers`
+    是**进程级全局状态**。任何一次真实取数（例如某些引擎测试走真实
+    `data.get_quote` 而本机无网）都会留下 9 条源失败记录；后续测试即使只调
+    `envelope_rows([...])`（code=None）也会读到"最近一次 fetch"的链，
+    被误判为 quote 域 degraded —— 表现为"单独跑绿、全量跑红"的顺序耦合。
+
+    这里在**每个测试之后**清空血缘表（不影响测试内部行为，也不触碰缓存文件）。
+    """
+    yield
+    try:
+        import data as _data
+
+        for attr in ("_quote_manager", "_kline_manager", "_finance_manager"):
+            manager = getattr(_data, attr, None)
+            if manager is None:
+                continue
+            chains = getattr(manager, "_fallback_chains", None)
+            if isinstance(chains, dict):
+                chains.clear()
+            providers = getattr(manager, "_success_providers", None)
+            if isinstance(providers, dict):
+                providers.clear()
     except ImportError:
         pass
 

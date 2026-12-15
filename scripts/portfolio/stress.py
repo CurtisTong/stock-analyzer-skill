@@ -30,6 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from common import normalize_quote_code
+from common.exceptions.silent_fallback import log_silent_fallback
 from data import get_kline
 from portfolio.review_data import DailyHistory, field as _field, quote_prices
 
@@ -66,10 +67,7 @@ def _normalize_code(code: Any) -> str:
     text = str(code or "").strip()
     if not text:
         return ""
-    try:
-        return normalize_quote_code(text)
-    except Exception:  # noqa: BLE001 — 非标准代码保持原样，交由行情层判断
-        return text.lower()
+    return normalize_quote_code(text)
 
 
 def _fetch_returns(history: DailyHistory, code: str, days: int):
@@ -132,7 +130,7 @@ def _resolve_sector(code: str, name: str, position: Any, sector_of: Callable[...
         try:
             value = _call_sector_of(sector_of, code, position)
         except Exception as exc:  # noqa: BLE001 — 回调异常回退标签，并披露
-            logger.debug("sector_of 回调异常 %s: %s", code, exc)
+            log_silent_fallback("portfolio.stress.sector_of", exc, extra_context={"code": code})
             notes.append(f"{name}（{code}）：sector_of 回调异常（{type(exc).__name__}），已回退持仓标签。")
             value = None
         if value:

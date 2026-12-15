@@ -30,6 +30,7 @@ def _run_main(monkeypatch, capsys, argv):
 class TestJsonContract:
     def test_success_stdout_is_pure_json(self, monkeypatch, capsys):
         """[review P1-19] 成功路径 stdout 只能有一个 JSON 对象。"""
+
         def ok(*args, **kwargs):
             init_pool._mark_status("ok")
             return {"sectors": 14, "total": 280}
@@ -41,6 +42,7 @@ class TestJsonContract:
 
     def test_failure_status_error_and_exit_1(self, monkeypatch, capsys):
         """[review P1-19] 失败（返回 False）时 status=error 且退出码非 0。"""
+
         def fail(*args, **kwargs):
             init_pool._mark_status("error")
             init_pool._log("❌ 初始化失败: 模拟断网", file=sys.stderr)

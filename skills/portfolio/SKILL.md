@@ -1,7 +1,7 @@
 ---
 name: portfolio
-description: 持仓和自选股管理。用于查询持仓盈亏、组合健康、集中度、风险预警和再平衡，或按确认的交易信息记账。调仓分析与实际持仓变更分开。AI 辅助生成，仅供参考，不构成投资建议。
-version: 1.33.1
+description: 持仓和自选股管理。用于查询持仓盈亏、组合健康、集中度、风险预警、再平衡、组合日报、收益归因、压力测试和专家画像，或按确认的交易信息记账。调仓分析与实际持仓变更分开。AI 辅助生成，仅供参考，不构成投资建议。
+version: 1.35.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/portfolio_web.py *) Bash(python3 scripts/portfolio_review.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./skills/_shared/references/*.md)
 ---
 
@@ -77,7 +77,7 @@ nohup python3 scripts/portfolio_web.py --virtual >/tmp/portfolio_web.log 2>&1 &
 
 ## Instructions
 
-使用中文。查询时先说组合状态和最需要处理的风险，明细按用户需要展开。讨论调仓方案不等于要求记账；自然语言写入先按 `portfolio-natural` 核实参数并确认。不要假设用户的真实持仓，除非 `scripts/data/portfolio.json` 或用户消息提供了持仓。
+使用中文。查询时先说组合状态和最需要处理的风险，明细按用户需要展开。讨论调仓方案不等于要求记账；自然语言写入先按 `portfolio-natural` 展示账户与参数。买卖、止损、清仓及减仓至零或超量的操作必须二次确认。不要假设用户的真实持仓，除非 `scripts/data/portfolio.json` 或用户消息提供了持仓。
 
 按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
@@ -204,13 +204,13 @@ python3 scripts/portfolio_review.py profile --min-samples 10       # 专家分�
 ```
 ## 📊 我的实盘（2026-11-08 15:00）
 
-**结论**: ⚠️ 1 只标的破位：鹏辉能源；等 2 项集中度超阈值
+**结论**: ⚠️ 技术破位：鹏辉能源（跌破 technical.py 判定支撑）；等 2 项集中度超阈值
 **盈亏**: 总成本 128,400 | 总市值 141,200 | +12,800 (+9.97%)
 **今日**: 涨 3 / 跌 2，最大拖累 鹏辉能源 -4.21%
 
 ### 需要处理（3）
 
-- ⚠️ 1 只标的破位：鹏辉能源
+- ⚠️ 技术破位：鹏辉能源（跌破 technical.py 判定支撑）
 - 单标的 32.4% > 20%（柳工）
 - 单行业 35.1% > 30%（锂/新能源）
 
@@ -222,6 +222,14 @@ python3 scripts/portfolio_review.py profile --min-samples 10       # 专家分�
 ```
 
 摘要只回答三个问题：**有没有问题 / 要处理什么 / 下一步点哪**。详细表格不默认铺开。
+
+**告警口径**
+
+- **破位 = 技术信号**：只有 `technical.py -j` 的 `features.breakdown=true`（或成本线 + 技术支撑同时失守）才能写"破位 / 技术破位"；仅现价 < 成本×0.95 时只写「浮亏超成本纪律线（-5%）」，**不得**写"破位"。结构化字段同时保留 `breakdown`（成本 OR 技术，兼容旧消费方）与 `breakdown_kind`（`cost` / `technical` / `both` / `""`），渲染时按 kind 分开成两段。
+- 缺有效期初权益时，`protections.drawdown = None`，明确说明回撤熔断已禁用。不得用累计清仓利润加浮亏触发保护。连亏熔断与冷却期仍有效。
+- **集中度按持仓只数自适应**：`top3` 仅 N≥4 检查、`top5` 仅 N≥6 检查（N=1/2/3 不报 topN 结构性告警）；单标的/行业阈值不变。结论句里"等 N 项集中度超阈值"只统计集中度类告警（保护/破位/停牌不误计入）。
+- **停牌/无报价**：`--full` 持仓行带 `quote_ok` / `is_suspended`；无有效报价时状态显示「⏸ 停牌/无报价」，**不得**显示「🟢 健康」，`pnl/pnl_pct` 保持 `None`（不伪造 0）。
+- **自选股行情**：自选与持仓共用同一批量行情入口（`_fetch_live_quotes_or_none` 的 codes 包含 watchlist），`--full` 自选表显示真实现价与距买点/卖点，不得恒为 0.0 / -100%。
 
 用户指定 `--full` 或明确要完整持仓明细时，直接展开：
 

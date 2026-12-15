@@ -12,6 +12,8 @@
 """
 
 import importlib.util
+from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -46,22 +48,34 @@ def technical_cli():
     return mod
 
 
+def _mock_cli_market(technical_cli, monkeypatch, price, last_day, adjust="qfq"):
+    """固定检查日，保留真实交易日计数及复权口径判定。"""
+    records = generate_sideways(60, center=100)
+    for offset, bar in enumerate(reversed(records)):
+        bar.update(day=(last_day - timedelta(days=offset)).isoformat(), adjust=adjust, source="test")
+    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
+    monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: records)
+    monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
+    monkeypatch.setattr(
+        technical_cli, "stale_trading_days", partial(technical_cli.stale_trading_days, today=date(2026, 12, 15))
+    )
+
+
 @pytest.mark.parametrize("price, broken", [(100.01, False), (100.0, True), (99.99, True)])
 def test_cli_support_boundary(technical_cli, monkeypatch, capsys, price, broken):
     import json
     import sys
     from technical.factions import _status_for_level
 
-    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
-    monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: generate_sideways(60))
-    monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
-    monkeypatch.setattr(technical_cli, "stale_trading_days", lambda day: 0)
+    _mock_cli_market(technical_cli, monkeypatch, price, date(2026, 12, 10))
     sr = {"nearest_support": 100, "supports": [{"level": 98, "source": "前低", "strength": "强"}]}
     monkeypatch.setattr(technical_cli, "_compute_all", lambda inp: {"support_resistance": sr})
     args = ["technical.py", "sh600000"]
     monkeypatch.setattr(sys, "argv", args + ["-j"])
     technical_cli.main()
     out = json.loads(capsys.readouterr().out)
+    assert out["data_quality"]["conclusions_allowed"]
+    assert out["meta"]["data_stale_days"] == 3
     assert out["features"]["breakdown"] is broken
     assert (_status_for_level(100, price) == "已跌破") is broken
     for flags in ([], ["--quick"]):
@@ -74,15 +88,20 @@ def test_cli_support_boundary(technical_cli, monkeypatch, capsys, price, broken)
             assert "下一支撑" in text and "止损位: 100" not in text
 
 
-@pytest.mark.parametrize("price, stale", [(0, 0), (100, 4)])
-def test_technical_degraded_output(technical_cli, monkeypatch, capsys, price, stale):
+@pytest.mark.parametrize(
+    "price, last_day, adjust, reasons",
+    [
+        (0, date(2026, 12, 15), "qfq", []),
+        (100, date(2026, 12, 9), "qfq", ["stale"]),
+        (100, date(2026, 12, 15), "", ["unknown_adjust"]),
+        (100, date(2026, 12, 15), "none", ["raw_adjust"]),
+    ],
+)
+def test_technical_degraded_output(technical_cli, monkeypatch, capsys, price, last_day, adjust, reasons):
     import json
     import sys
 
-    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
-    monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: generate_sideways(60))
-    monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
-    monkeypatch.setattr(technical_cli, "stale_trading_days", lambda day: stale)
+    _mock_cli_market(technical_cli, monkeypatch, price, last_day, adjust)
     monkeypatch.setattr(technical_cli, "_compute_all", lambda inp: _neutral_features())
     for flags in (["-j"], [], ["--quick"]):
         monkeypatch.setattr(sys, "argv", ["technical.py", "sh600000", *flags])
@@ -90,6 +109,8 @@ def test_technical_degraded_output(technical_cli, monkeypatch, capsys, price, st
         text = capsys.readouterr().out
         if flags == ["-j"]:
             out = json.loads(text)
+            assert out["meta"]["kline_degraded"] == reasons
+            assert out["meta"]["data_stale_days"] == (4 if "stale" in reasons else 0)
             assert not out["data_quality"]["conclusions_allowed"]
             assert out["score"] is None and not out["features"]
         else:

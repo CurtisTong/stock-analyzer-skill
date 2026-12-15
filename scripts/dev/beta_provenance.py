@@ -16,6 +16,7 @@
 - 「n == window 但 start_idx != n_bars-window-1」也要拦截：可能在中间窗口取样却
   恰好长度相同，这种错数值会静默通过，只查 n 查不出来。
 """
+
 from __future__ import annotations
 
 REQUIRED_FIELDS = ("benchmark", "codes", "window", "n")
@@ -58,14 +59,11 @@ def check_beta_provenance(record: dict) -> dict:
         if isinstance(window, int) and isinstance(n, int):
             detail["expected_n"] = expected_n
             if n != expected_n:
-                errors.append(
-                    f"窗口标签与样本数不符：window={window} {n_kind} 应有 n={expected_n}，实际 n={n}"
-                )
+                errors.append(f"窗口标签与样本数不符：window={window} {n_kind} 应有 n={expected_n}，实际 n={n}")
                 # errata #19 的特征签名：n = 总根数 − window → 切片方向反了
                 if isinstance(n_bars, int) and n == n_bars - window:
                     errors.append(
-                        f"命中 errata #19 切片反向签名：n={n}={n_bars}−{window}，"
-                        "取的是前 400−w 根而非末 w 根"
+                        f"命中 errata #19 切片反向签名：n={n}={n_bars}−{window}，" "取的是前 400−w 根而非末 w 根"
                     )
 
     # 有起止下标时验证取样位置，拦截「长度对但取在中间」
@@ -78,10 +76,7 @@ def check_beta_provenance(record: dict) -> dict:
         if actual_len != expected_len:
             errors.append(f"取样区间长度 {actual_len} ≠ {expected_len}（{n_kind}）")
         if isinstance(n_bars, int) and start_idx != n_bars - expected_len:
-            errors.append(
-                f"取样起点 {start_idx} 不是末窗口起点 {n_bars - expected_len}；"
-                "窗口标签与切片位置不一致"
-            )
+            errors.append(f"取样起点 {start_idx} 不是末窗口起点 {n_bars - expected_len}；" "窗口标签与切片位置不一致")
 
     ok = not errors
     return {

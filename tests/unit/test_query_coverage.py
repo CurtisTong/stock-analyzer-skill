@@ -22,10 +22,18 @@ def isolate(monkeypatch):
     monkeypatch.setattr(data, "get_last_success_provider", lambda domain, code: None)
 
 
-def run(monkeypatch, capsys, module, *args):
+def run(monkeypatch, capsys, module, *args, no_data=False):
     monkeypatch.setattr(sys, "argv", [module.__name__, *args])
-    module.main()
-    return capsys.readouterr().out
+    if no_data:
+        with pytest.raises(SystemExit) as exc:
+            module.main()
+        assert exc.value.code == 1
+    else:
+        module.main()
+    output = capsys.readouterr().out
+    if no_data and "-j" in args:
+        assert json.loads(output)["error_code"] == "no_data"
+    return output
 
 
 @pytest.mark.parametrize("count,status", [(0, "failed"), (1, "degraded"), (2, "ok")])
@@ -42,12 +50,13 @@ def test_requested_universe(monkeypatch, capsys, entry, count, status):
         monkeypatch.setattr(sector, "fetch_sector_finance", lambda codes: {})
         args = (sector, entry)
         extra = []
-    payload = json.loads(run(monkeypatch, capsys, *args, "-j", *extra))
+    no_data = entry == "quote" and count == 0
+    payload = json.loads(run(monkeypatch, capsys, *args, "-j", *extra, no_data=no_data))
     quality = payload["data_quality"]
     assert quality["status"] == status
     assert quality["conclusions_allowed"] is (count == 2)
     assert set(quality["missing_codes"]) == set(CODES[count:])
-    first = run(monkeypatch, capsys, *args).splitlines()[0]
+    first = run(monkeypatch, capsys, *args, no_data=no_data).splitlines()[0]
     assert f"{status} {count}/2 只报价" in first
 
 
@@ -96,24 +105,30 @@ def test_matching_fallback_is_disclosed(monkeypatch):
 def test_quote_no_cache_and_legacy_list(monkeypatch, capsys):
     calls = []
 
-    def no_data(codes, use_cache):
-        calls.append(use_cache)
-        return []
+    rows = [Quote(code=CODES[0], price=10)]
 
-    monkeypatch.setattr(quote, "get_quotes", no_data)
-    assert json.loads(run(monkeypatch, capsys, quote, CODES[0], "--no-cache", "-j")) == []
-    assert calls == [False]
+    def get_quotes(codes, use_cache):
+        calls.append(use_cache)
+        return rows
+
+    monkeypatch.setattr(quote, "get_quotes", get_quotes)
+    result = json.loads(run(monkeypatch, capsys, quote, CODES[0], "--no-cache", "-j"))
+    assert isinstance(result, list) and result[0]["code"] == CODES[0]
+    rows.clear()
+    run(monkeypatch, capsys, quote, CODES[0], "--no-cache", "-j", no_data=True)
+    assert calls == [False, False]
 
 
 @pytest.mark.parametrize("prices,status", [([], "failed"), ([10, None], "degraded"), ([10, 11], "ok")])
 def test_kline_reports_bars_not_stocks(monkeypatch, capsys, prices, status):
     bars = [dict(day="2026-01-02", open=10, high=11, low=9, close=p, volume=100) for p in prices]
     monkeypatch.setattr(kline, "fetch", lambda *a, **kw: bars)
-    quality = json.loads(run(monkeypatch, capsys, kline, CODES[0], "-j", "--json-envelope"))["data_quality"]
+    text = run(monkeypatch, capsys, kline, CODES[0], "-j", "--json-envelope", no_data=not prices)
+    quality = json.loads(text)["data_quality"]
     assert quality["required"] == ["kline"]
     assert quality["status"] == status
     assert quality["conclusions_allowed"] is (status == "ok")
-    first = run(monkeypatch, capsys, kline, CODES[0]).splitlines()[0]
+    first = run(monkeypatch, capsys, kline, CODES[0], no_data=not prices).splitlines()[0]
     assert status in first and "只报价" not in first
     assert "根K线" in first if prices else "kline（缺失）" in first
 

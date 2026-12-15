@@ -37,6 +37,24 @@ def cmd_refresh(args):
     if panel is None:
         print("❌ 情绪面板获取失败（涨停池/炸板池均为空）", file=sys.stderr)
         return 1
+    if args.json_output:
+        # review §4.11：`-j refresh` 此前被静默忽略（只打中文行），JSON 消费方
+        # 拿不到任何结构化结果。这里补最小可用结构（与 show 的字段同源）。
+        print(
+            json.dumps(
+                {
+                    "command": "refresh",
+                    "date": panel.get("date"),
+                    "limit_up_count": panel.get("limit_up_count"),
+                    "broken_count": panel.get("broken_count"),
+                    "max_height": panel.get("max_height"),
+                    "saved": True,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
     print(
         f"✅ 情绪快照已更新 {panel['date']}："
         f"涨停 {panel['limit_up_count']} | 炸板 {panel['broken_count']} | "
@@ -129,17 +147,42 @@ def cmd_show(args):
     return 0
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """构造 CLI 解析器（抽出为函数，测试可直接断言 `-j` 与参数顺序等价）。"""
     parser = create_parser(description="情绪面板（涨停/炸板/板块热度）")
     sub = parser.add_subparsers(dest="command", help="子命令")
 
     p_refresh = sub.add_parser("refresh", help="拉取并落盘当日情绪快照")
     p_refresh.add_argument("--date", default="", help="日期 YYYYMMDD（默认当日）")
+    # `-j` 写在子命令后面也要能用（default=SUPPRESS，避免覆盖父解析器的全局 -j）
+    p_refresh.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
 
     p_show = sub.add_parser("show", help="展示情绪面板")
     p_show.add_argument("--top", type=int, default=10, help="板块热度展示条数（默认 10）")
-    p_show.add_argument("-j", "--json", action="store_true", dest="json_output", help="JSON 输出")
+    # docs/code-review-2026-11-27.md §4.11 P1：子命令重复注册 -j 且默认 False 会
+    # 覆盖父解析器的全局 -j（实测 `-j show` 走文本、`show -j` 走 JSON）。
+    # 与 calibration.py 一致用 default=argparse.SUPPRESS：子命令未显式带 -j 时
+    # 不写 namespace，全局值得以保留。
+    p_show.add_argument(
+        "-j",
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 输出（等价全局 -j）",
+    )
+    return parser
 
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()

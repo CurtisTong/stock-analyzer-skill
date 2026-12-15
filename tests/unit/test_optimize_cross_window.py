@@ -105,3 +105,18 @@ class TestOptimizeFullFactorSet:
         # 每个候选权重归一化（和 ≈ 1）
         for w in seen:
             assert abs(sum(w.values()) - 1.0) < 0.01
+
+
+def test_empty_universe_stops_before_weight_search(monkeypatch):
+    calls = []
+
+    def no_bars(*args, **kwargs):
+        calls.append(kwargs)
+        return {"error": "日线不足", "effective_universe_size": 0, "data_warnings": ["无可用行情"]}
+
+    monkeypatch.setattr("backtest.cli.run_backtest", no_bars)
+    result = optimize_weights(["sh999999"], STRATEGY)
+    assert len(calls) == 1
+    assert result["trial_count"] == 0 and result["all_results"] == []
+    assert result["error"] == "日线不足" and result["data_warnings"] == ["无可用行情"]
+    assert "best_sharpe" not in result

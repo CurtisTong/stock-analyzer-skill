@@ -74,7 +74,7 @@ class XueqiuQuoteFetcher(BaseFetcher):
     def __init__(self):
         super().__init__("xueqiu_quote", priority=8)
 
-    def fetch(self, code: str, **kwargs) -> dict | None | _NotHandled:
+    def fetch(self, code: str, **kwargs) -> dict[str, object] | None | _NotHandled:
         symbol = _to_xueqiu_symbol(code)
         # P1-12：跨市场代码本源不处理，返回哨兵让 manager 跳过（记 not_handled 血缘）
         if isinstance(symbol, _NotHandled):

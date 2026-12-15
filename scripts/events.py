@@ -9,7 +9,6 @@
   python3 scripts/events.py sh600519 -j           # JSON 输出
 """
 
-import argparse
 import json
 import sys
 from pathlib import Path
@@ -17,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data.event import EVENT_REASONS, EVENT_TYPES, get_events
-from common.cli_base import create_parser
+from common.cli_base import create_parser, emit_error
 from common import normalize_quote_code
 
 
@@ -52,7 +51,9 @@ def format_events_text(events: dict) -> str:
     if events.get("shareholder"):
         lines.append("👤 大股东增减持:")
         for item in events["shareholder"][:3]:  # 最多显示 3 条
-            direction = "增持" if item.get("direction") == "increase" else "减持"
+            direction = {"increase": "增持", "decrease": "减持", "unchanged": "持股不变"}.get(
+                item.get("direction"), "方向未知"
+            )
             ratio = item.get("change_ratio", 0)
             lines.append(f"  {item.get('end_date', '?')} - {item.get('holder_name', '?')} {direction} {ratio:+.2f}%")
         lines.append("")
@@ -90,15 +91,22 @@ def format_events_text(events: dict) -> str:
 def _data_quality_payload(events: dict) -> dict:
     from common import data_quality as dq
 
+    quality = events.get("data_quality") or {}
+    if not events.get("event_status") and quality:
+        return {"events": events, "data_quality": quality}
     statuses = events.get("event_status", {})
     failed = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") not in ("ok", "empty", "partial")]
     degraded = [kind for kind in EVENT_TYPES if statuses.get(kind, {}).get("status") == "partial"]
-    return dq.envelope(
+    if quality.get("status") == "degraded" and not failed and not degraded:
+        degraded = list(EVENT_TYPES)
+    payload = dq.envelope(
         {"events": events},
         required=tuple(EVENT_TYPES),
         failed=failed,
         degraded=degraded,
     )
+    payload["data_quality"] = {**quality, **payload["data_quality"]}
+    return payload
 
 
 def main():
@@ -113,16 +121,21 @@ def main():
     args = parser.parse_args()
     args.code = normalize_quote_code(args.code)
 
-    events = get_events(args.code, args.days)
+    events = get_events(args.code, args.days, probe_invalid_code=True)
 
     from common import data_quality as dq
 
     payload = _data_quality_payload(events)
+    error = None
+    if payload["data_quality"]["status"] == "failed":
+        failed_domains = payload["data_quality"].get("failed_domains") or []
+        detail = ", ".join(failed_domains) or "全部数据域失败"
+        error = f"事件取数失败：{args.code} 无有效事件数据（{detail}）"
     if args.json_output:
-        if args.json_envelope:
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-        else:
-            print(json.dumps({**events, "data_quality": payload["data_quality"]}, ensure_ascii=False, indent=2))
+        output = payload if args.json_envelope else {**events, "data_quality": payload["data_quality"]}
+        if error:
+            output.update(error=error, error_code="no_data")
+        print(json.dumps(output, ensure_ascii=False, indent=2))
     else:
         header = dq.render_header(payload["data_quality"])
         reasons = dict.fromkeys(
@@ -132,6 +145,9 @@ def main():
         )
         print(f"{header} · {'、'.join(reasons)}" if reasons else header)
         print(format_events_text(events))
+    if error:
+        # stdout 已保留六类事件的诊断信息，统一错误出口仅写 stderr 并非零退出。
+        emit_error(error, json_output=False)
 
 
 if __name__ == "__main__":

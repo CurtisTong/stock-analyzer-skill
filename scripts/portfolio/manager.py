@@ -404,6 +404,10 @@ class PortfolioManager:
     def _push_oplog(self, op: str, code: str, snapshot: dict, details: dict) -> None:
         """在账户锁内一次性记录操作前快照与变更明细。"""
         try:
+            if details.get("trade_id"):
+                from portfolio.guardrails import load_state
+
+                details["breakers_before"] = load_state(self.guardrails_path)["breakers"]
             self._oplog().push(op, code=code, snapshot_before=snapshot, extra=details)
         except Exception as e:
             logger.warning("操作日志记录失败: %s", e)
@@ -422,11 +426,42 @@ class PortfolioManager:
                 if not isinstance(snapshot, dict) or not snapshot:
                     return None
                 self._commit(snapshot)
-                ol.undo()
-                return {"restored": True, "timestamp": snapshot.get("timestamp", "")}
+                ol.undo_entry()
+                return {
+                    "restored": True,
+                    "timestamp": snapshot.get("timestamp", ""),
+                    "op": entry.get("op", ""),
+                    "trade_log_rolled_back": self._rollback_trade_ledger(entry),
+                }
             except Exception as e:
                 logger.warning("undo 失败: %s", e)
                 return None
+
+    def _rollback_trade_ledger(self, entry: dict) -> bool:
+        """按成交标识撤销当前账户流水，只恢复这次成交改变的熔断。"""
+        trade_id = entry.get("trade_id")
+        if not trade_id or entry.get("op") not in ("remove_position", "reduce_position"):
+            return False
+        from portfolio.guardrails import load_state, save_state
+
+        try:
+            removed = self.trade_log().drop_last(code=entry["code"], trade_id=trade_id)
+        except Exception as exc:
+            logger.warning("撤销交易流水失败: %s", exc)
+            return False
+        if removed is None:
+            return False
+        try:
+            state = load_state(self.guardrails_path)
+            breakers = state["breakers"]
+            changed = {b["kind"] for b in breakers if b.get("trade_id") == trade_id}
+            if changed:
+                state["breakers"] = [b for b in breakers if b.get("trade_id") != trade_id]
+                state["breakers"].extend(b for b in entry.get("breakers_before", []) if b["kind"] in changed)
+                save_state(state, self.guardrails_path)
+        except Exception as exc:
+            logger.warning("撤销后恢复熔断失败: %s", exc)
+        return True
 
     def oplog_history(self, limit: int = 20) -> list:
         """查看操作历史。"""
@@ -734,8 +769,19 @@ class PortfolioManager:
         return _hr(self, quotes=quotes, **kwargs)
 
     def _fetch_live_quotes_or_none(self):
-        """批量拉取持仓实时行情；失败返回 None（委托底层降级），不抛异常。"""
-        codes = [p["code"] for p in self.get_positions()]
+        """批量拉取持仓 **+ 自选** 实时行情；失败返回 None（委托底层降级），不抛异常。
+
+        review P1-13（2026-11-30）：原实现 codes 只取 positions，自选股永远拿不到
+        行情——health 的 `--full` 自选表恒显示 0.0 元 / 距买点 -100% / "可能停牌"。
+        自选与持仓共用同一批量入口，一次请求取全，避免两次拉取与限流。
+        """
+        codes: list[str] = []
+        seen: set[str] = set()
+        for item in self.get_positions() + self.get_watchlist():
+            code = (item or {}).get("code", "")
+            if code and code not in seen:
+                seen.add(code)
+                codes.append(code)
         if not codes:
             return None
         try:

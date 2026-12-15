@@ -112,9 +112,7 @@ def support_resistance(closes, highs, lows, ma_info):
         if r > 0:
             supports.append({"level": r, "source": "整数关口", "strength": "弱"})
     for i in range(n_res_integer):
-        resistances.append(
-            {"level": resistance_base + i * step, "source": "整数关口", "strength": "弱"}
-        )
+        resistances.append({"level": resistance_base + i * step, "source": "整数关口", "strength": "弱"})
 
     # 去重排序
     # v1.28.0：同价位去重——前低 50.0 与整数关口 50.0 是同一个价格点，

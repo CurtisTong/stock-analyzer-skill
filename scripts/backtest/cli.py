@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import normalize_quote_code, DATA_DIR
+from common.cli_base import attach_disclaimer
 from strategies import get_strategy, list_strategies, get_validation
 from .metrics import run_backtest, deflated_sharpe_ratio
 
@@ -176,7 +177,7 @@ def compare_strategies(
     """
     results = {}
     for strategy_name in list_strategies():
-        print(f"  回测策略: {get_strategy(strategy_name)['label']}...", flush=True)
+        _progress(f"  回测策略: {get_strategy(strategy_name)['label']}...")
         report = run_backtest(strategy_name, codes, top_n, days, rounds, benchmark, **cost_kwargs)
         if scenarios:
             scenario_results = {}
@@ -227,10 +228,13 @@ def optimize_weights(
 
     steps = [-0.05, 0, 0.05]
 
-    print(f"  基准权重: {original_weights}", flush=True)
+    _progress(f"  基准权重: {original_weights}")
     base_report = run_backtest(strategy_name, codes, top_n, days, 3, **cost_kwargs)
+    # 权重只影响排名，无法补齐输入日线。有效股票池为空时无需重复请求整组行情。
+    if base_report.get("error") and base_report.get("effective_universe_size") == 0:
+        return {**base_report, "strategy": strategy_name, "all_results": [], "trial_count": 0}
     base_score = base_report.get("sharpe_ratio", 0)
-    print(f"  基准夏普: {base_score:.2f}", flush=True)
+    _progress(f"  基准夏普: {base_score:.2f}")
 
     for key in base_keys:
         for step in steps:
@@ -367,21 +371,99 @@ def _print_report_meta(meta: dict | None):
     print(" | ".join(parts))
 
 
+# P0-5（2026-11-27 审查）：JSON 模式下 stdout 必须是**纯 JSON**。
+# 原实现把「回测股票池 / 回测策略 / 优化权重」等进度行直接 print 到 stdout，
+# 且位于 json.dumps 之前，导致 `backtest.py -j` 的整段 stdout 无法被 json.loads。
+# 进度一律走 stderr；文本模式仍走 stdout（保持人读体验不变）。
+_JSON_MODE = False
+
+
+def _progress(*parts, **kwargs):
+    """进度/提示输出：JSON 模式写 stderr，文本模式写 stdout。"""
+    stream = sys.stderr if _JSON_MODE else sys.stdout
+    kwargs.setdefault("flush", True)
+    print(*parts, file=stream, **kwargs)
+
+
+def _iso_date_arg(value: str) -> str:
+    """argparse 类型：校验并规范化 ``YYYY-MM-DD``（非法值直接报错，不静默忽略）。
+
+    第六轮（§17.5-4）：``--eval-end-date`` 会决定日期轴截断与窗口锚定，格式错误
+    若被静默放过会变成"按字符串比较的任意日期"，必须在入口拒绝。
+    """
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"日期格式需为 YYYY-MM-DD，实际 {value!r}") from exc
+
+
+def _payload_has_result(payload: dict) -> bool:
+    """按**输出形状**判断本次回测是否真的拿到了结果（review P1，2026-11-27）。
+
+    原实现只认 `total_return_pct`，而 walk-forward 的 to_dict() 顶层只有
+    `oos_total_return_pct`、optimize 只有 `best_sharpe`——于是这两条最重要的
+    反过拟合路径无论成功与否都被标成 `kline failed / conclusions_allowed=false`，
+    成功的 OOS 结果被下游当"不可用"丢弃（而且 skills/backtest/SKILL.md 还把这个
+    错误行为写成了契约）。
+    """
+    if payload.get("error"):
+        return False
+    if payload.get("total_return_pct") is not None:
+        return True
+    # walk-forward：有有效窗口且给出 OOS 收益即算成功
+    if payload.get("n_valid_windows"):
+        return payload.get("oos_total_return_pct") is not None
+    # optimize：有最优夏普且试验列表非空。
+    # P1-21（2026-11-30 审查）：best_sharpe=-999 是"没有任何有效试验"的哨兵值，
+    # 旧实现只判 `is not None` 就返回 True，把全失败当成功（还会输出 -999）。
+    if payload.get("best_sharpe") is not None:
+        if payload.get("best_sharpe") == -999:
+            return False
+        return bool(payload.get("all_results"))
+    return False
+
+
+def _collect_kline_data_warnings(payload) -> list:
+    """收集引擎写入的收盘后 K 线未就绪告警（§15.5-2 / audit-data P2-7）。
+
+    引擎的 ``data_warnings`` 可能位于结果顶层，也可能随 ``round_details[0]``
+    （metrics.run_backtest 组装报告时只透传披露字段）嵌套；两处都查，返回空列表
+    表示本次没有未就绪剔除（盘中/非交易日/数据源已刷新）。
+    """
+    if not isinstance(payload, dict):
+        return []
+    warnings = payload.get("data_warnings")
+    if not warnings:
+        round_details = payload.get("round_details")
+        if isinstance(round_details, list) and round_details and isinstance(round_details[0], dict):
+            warnings = round_details[0].get("data_warnings")
+    return [str(item) for item in (warnings or []) if item]
+
+
+def _print_kline_data_warnings(payload) -> None:
+    """把收盘后 K 线未就绪告警打到 stderr（JSON 模式不污染 stdout 纯 JSON）。"""
+    for message in _collect_kline_data_warnings(payload):
+        print(f"⚠️ {message}", file=sys.stderr, flush=True)
+
+
 def _with_data_quality(payload):
     """P0-4b：回测结果加 data_quality（K 线域）。
 
-    回测的输入只有 K 线：拿不到单次或滚动 OOS 收益，或返回 error，视为 kline
-    failed；其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
+    回测的输入只有 K 线：按输出形状判定是否拿到结果（见 _payload_has_result），
+    拿不到才判 kline failed。列表型输出（多策略对比）保持裸数组，不在此包装。
+
+    §15.5-2：把引擎的收盘后"日 K 未刷新到收盘"告警提升到输出顶层
+    ``data_warnings``（原仅嵌在 round_details），JSON 消费方可直接看到剔除原因。
     """
     if not isinstance(payload, dict):
         return payload
     from common import data_quality as dq
 
-    # walk-forward 用 oos_total_return_pct 汇报 OOS 结果，不能按单次回测键名判失败。
-    has_result = payload.get("total_return_pct") is not None or payload.get("oos_total_return_pct") is not None
-    failed = bool(payload.get("error")) or not has_result
-    # 滚动验证部分窗口失败时仍有 OOS 汇总，但只能算降级证据。
-    partial = has_result and bool(payload.get("errors"))
+    warnings = _collect_kline_data_warnings(payload)
+    if warnings and not payload.get("data_warnings"):
+        payload = {**payload, "data_warnings": warnings}
+    failed = not _payload_has_result(payload)
+    partial = not failed and bool(payload.get("errors"))
     return dq.envelope(
         payload,
         required=("kline",),
@@ -480,8 +562,29 @@ def main():
         default=5,
         help="Walk-forward 窗口数量（默认 5）",
     )
+    parser.add_argument(
+        "--eval-end-date",
+        # 第七轮（§17.5-4 补充）：OOS 视角的同义别名，argparse 同 dest=eval_end_date，
+        # 两个 flag 完全等价（历史截止语义一致），非法日期/未配 walk-forward 的报错不变。
+        "--oos-end-date",
+        type=_iso_date_arg,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="Walk-forward 评估截止日期（默认最新一日；历史截止场景日期轴与评估"
+        "都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）。"
+        "--oos-end-date 为同义别名",
+    )
     parser.add_argument("-j", "--json", action="store_true", help="JSON 输出")
     args = parser.parse_args()
+
+    # §17.5-4：--eval-end-date 只对 walk-forward 生效，其它分支静默忽略会误导
+    # 用户以为回测按截止日跑了（实际没有），入口直接拒绝。
+    if args.eval_end_date and not args.walk_forward:
+        parser.error("--eval-end-date 仅用于 --walk-forward")
+
+    # P0-5：JSON 模式下进度输出必须离开 stdout，否则整段输出无法被 json.loads
+    global _JSON_MODE
+    _JSON_MODE = bool(args.json)
 
     if args.codes:
         codes = [normalize_quote_code(c) for c in args.codes.split(",")]
@@ -511,26 +614,26 @@ def main():
         print("❌ --capital 必须大于 0", file=sys.stderr)
         sys.exit(1)
 
-    print(f"📊 回测股票池: {len(codes)} 只", flush=True)
+    _progress(f"📊 回测股票池: {len(codes)} 只")
 
     if len(codes) < args.top:
         # P2 修复：原实现只打印提示却未修改 args.top，后续各分支仍按原值回测，
         # 指标（top_n / annual_turnover / total_trades）虚报。这里真正改值。
         original_top = args.top
         args.top = len(codes)
-        print(
+        _progress(
             f"⚠️  股票池 ({len(codes)}) 少于 top ({original_top})，自动调整为 top={args.top}",
-            flush=True,
         )
 
     if args.walk_forward:
         from .walk_forward import run_walk_forward, WalkForwardConfig
 
-        print(
+        _progress(
             f"\n🔄 Walk-forward 回测: {args.strategy} "
             f"(train={args.train_days}d, test={args.test_days}d, "
-            f"windows={args.n_windows}, top={args.top})",
-            flush=True,
+            f"windows={args.n_windows}, top={args.top}"
+            + (f", eval_end={args.eval_end_date}" if args.eval_end_date else "")
+            + ")",
         )
         config = WalkForwardConfig(
             strategy_name=args.strategy,
@@ -539,11 +642,21 @@ def main():
             test_days=args.test_days,
             n_windows=args.n_windows,
             top_n=args.top,
+            # §17.5-4：历史截止场景的配置入口（默认 None = 最新一日，行为不变）
+            eval_end_date=args.eval_end_date,
         )
         wf_result = run_walk_forward(config)
         d = wf_result.to_dict()
+        has_result = _payload_has_result(d)
         if args.json:
-            print(json.dumps(_with_data_quality(d), ensure_ascii=False, indent=2))
+            # 合规口径（§13.5/§14.5-2）：机器可读输出顶层自带免责声明。
+            payload = attach_disclaimer(_with_data_quality(d))
+            if not has_result:
+                payload["error"] = "Walk-forward 回测无有效窗口（全部窗口数据不足/取数失败）"
+                payload["error_code"] = "no_data"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if not has_result:
+                sys.exit(1)
         else:
             print(f"\n{'指标':<20} {'OOS':>10} {'IS(参考)':>10}")
             print("-" * 42)
@@ -571,13 +684,27 @@ def main():
                     "is_degraded": any(w.get("status") != "ok" for w in wf_result.windows),
                 }
             )
+            # P1-21：全窗口失败（无有效 OOS 结果）必须非 0 退出，不得 rc0 假绿。
+            if not has_result:
+                print("❌ Walk-forward 回测无有效窗口（全部窗口数据不足/取数失败）", file=sys.stderr)
+                sys.exit(1)
 
     elif args.optimize:
-        print(f"\n🔧 优化策略权重: {args.strategy}", flush=True)
+        _progress(f"\n🔧 优化策略权重: {args.strategy}")
         result = optimize_weights(codes, args.strategy, args.top, args.days, validate=args.validate, **cost_kwargs)
+        has_result = _payload_has_result(result)
         if args.json:
-            print(json.dumps(_with_data_quality(result), ensure_ascii=False, indent=2))
+            payload = attach_disclaimer(_with_data_quality(result))
+            if not has_result:
+                payload["error"] = result.get("error") or "权重优化无有效试验（全部回测失败或 K 线不足）"
+                payload["error_code"] = "no_data"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if not has_result:
+                sys.exit(1)
         else:
+            if not has_result:
+                print(result.get("error") or "权重优化无有效试验（全部回测失败或 K 线不足）", file=sys.stderr)
+                sys.exit(1)
             print(f"\n最优权重: {result['best_weights']}")
             print(f"最优夏普: {result['best_sharpe']:.3f}")
             print(f"基准夏普: {result['baseline_sharpe']:.3f}")
@@ -615,9 +742,8 @@ def main():
             )
 
     elif args.all:
-        print(
+        _progress(
             f"\n📈 比较所有策略 (top={args.top}, days={args.days}, rounds={args.rounds})",
-            flush=True,
         )
         scenarios = None
         if args.scenarios:
@@ -635,8 +761,22 @@ def main():
             scenarios=scenarios,
             **cost_kwargs,
         )
+        # P1-21：全部策略都失败（无 total_return_pct/error 占满）不得 rc0 假绿。
+        valid_reports = [r for r in results.values() if isinstance(r, dict) and _payload_has_result(r)]
         if args.json:
-            print(json.dumps(results, ensure_ascii=False, indent=2))
+            if not valid_reports:
+                payload = attach_disclaimer(
+                    {
+                        "error": "策略比较无有效结果（全部策略回测失败或 K 线不足）",
+                        "error_code": "no_data",
+                        "strategies": results,
+                    }
+                )
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                sys.exit(1)
+            # 合规口径（§13.5/§14.5-2）：--all 的成功输出也是顶层 dict，
+            # 追加 disclaimer 键（各策略键不变，按 strategy 名取用不受影响）。
+            print(json.dumps(attach_disclaimer(results), ensure_ascii=False, indent=2))
         else:
             header = (
                 f"{'策略':<18} {'总收益%':>8} {'夏普':>6} {'索提诺':>7} {'信息比':>7} {'最大回撤%':>8} {'胜率%':>6}"
@@ -681,14 +821,18 @@ def main():
             # 报告尾行：时间戳 + 数据源
             any_meta = next((r.get("meta") for r in results.values() if r.get("meta")), None)
             _print_report_meta(any_meta)
+            # P1-21：全部策略失败时文本模式同样以非 0 退出
+            if not valid_reports:
+                print("❌ 策略比较无有效结果（全部策略回测失败或 K 线不足）", file=sys.stderr)
+                sys.exit(1)
 
     else:
-        print(
+        _progress(
             f"\n📈 回测策略: {args.strategy} (top={args.top}, days={args.days}, rounds={args.rounds})",
-            flush=True,
         )
         if benchmarks:
-            print(f"   基准: {', '.join(benchmarks)}")
+            # P1-22：进度行在 JSON 模式必须走 stderr（_progress 已按模式分流）
+            _progress(f"   基准: {', '.join(benchmarks)}")
         report = run_backtest(
             args.strategy,
             codes,
@@ -699,12 +843,19 @@ def main():
             **cost_kwargs,
         )
         _attach_validation(report)
+        # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的（JSON 走 stderr）
+        _print_kline_data_warnings(report)
         if args.json:
-            print(json.dumps(_with_data_quality(report), ensure_ascii=False, indent=2))
+            # 合规口径（§13.5/§14.5-2）：顶层自带 disclaimer，消费方无需自行补齐。
+            print(json.dumps(attach_disclaimer(_with_data_quality(report)), ensure_ascii=False, indent=2))
+            if "error" in report:
+                sys.exit(1)
         elif "error" in report:
             # M5: 错误模式仍输出 footer（SKILL.md 硬约束），
             # 让 SKILL 渲染层和 LLM caller 能看到降级标志。
-            print(f"❌ {report['error']}")
+            # P0-5：失败必须给非 0 退出码——原来只打印「❌ …」并 return 0，
+            # 调度/CI/LLM 会把"没跑成"当"跑完了"。
+            print(f"❌ {report['error']}", file=sys.stderr)
             _print_report_meta(
                 {
                     "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -712,6 +863,7 @@ def main():
                     "is_degraded": True,
                 }
             )
+            sys.exit(1)
         else:
             _print_validation_line(report)
             _print_factor_disclosure(report)

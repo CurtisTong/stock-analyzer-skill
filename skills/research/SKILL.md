@@ -1,7 +1,7 @@
 ---
 name: research
 description: 深度研究、财务排雷、杜邦分解、DCF 估值与敏感性分析。用于评估盈利质量、长期投资价值、跨公司对比或撰写完整研究报告。日常单股快评与专家圆桌用 stock。
-version: 1.33.1
+version: 1.35.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
@@ -187,6 +187,7 @@ ROEJQ 是加权平均口径）。编程入口：`strategies/factors/dupont.py:du
 
 - DCF 模型必须列出所有关键假设，不给出"黑箱"估值。
 - 不要把脚本未返回的数据包装成事实；缺失项标注为"未覆盖"。
+- 标的有效但确无数据（如无公告/研报/资金面记录）时脚本 exit 0 + `empty_reason`/`data_quality.status=degraded`，按"确无数据"如实说明，不得当成取数失败。
 - 非经常性损益占比 > 30% 时必须有排雷标注。
 - 财务分析不给出交易买点，只出具财务健康判断。
 - 每个模块证据必须标注数据来源和时间戳。

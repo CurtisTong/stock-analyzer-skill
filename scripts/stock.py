@@ -16,12 +16,17 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# P0-1（docs/code-review-2026-11-30.md §5）：以 `python3 scripts/stock.py` 启动时
+# sys.path[0] 只有 scripts/，项目根的 `experts/` 不可见 → 市场环境判定静默回退
+# "震荡"、评分系统性偏移。与 backtest.py / market_anchor.py / screener.py 同款：
+# 同时注入 scripts/ 与项目根（`common` 内还有一层统一注入作为双重保险）。
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 项目根（含 experts/）
 
 from business import StockAnalysisService
 from business.stock_analysis import with_data_quality
 from common import data_quality as dq
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import attach_disclaimer, create_parser, emit_error, handle_errors
 from common.formatters import format_footer, format_output, now_str
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -141,7 +146,7 @@ def render_text(result: dict) -> str:
         if s.get("sell_signals"):
             lines.append(f"   ⚠️ 卖出信号: {'; '.join(s['sell_signals'][:3])}")
     else:
-        lines.append("\n综合评分不可用，仅展示已核实数据。")
+        lines.append("\n数据不足，综合评分不可用，暂不研判。仅展示已核实数据。")
 
     # 6. 回测附加（--with-backtest）
     if "backtest" in result:
@@ -186,7 +191,7 @@ def render_brief(result: dict) -> str:
     if price is None or change_pct is None:
         return render_text(result)
 
-    s = result.get("score", {})
+    s = result["score"]
     grade = s.get("grade", "?")
     score_val = s.get("score", 0)
     buy = s.get("buy_signals", [])
@@ -241,7 +246,7 @@ def render_brief(result: dict) -> str:
     if advice_parts:
         body_lines.append(" → ".join(advice_parts))
 
-    return format_output(
+    brief = format_output(
         conclusion=conclusion,
         data_time=result.get("data_time") or now_str(),
         sources=result.get("data_sources") or ["行情", "财务", "K线"],
@@ -250,6 +255,9 @@ def render_brief(result: dict) -> str:
         body="\n".join(body_lines) if body_lines else None,
         emoji="🎯",
     )
+    # 2026-11-30 审查 §13.5 第 4 条：--brief 是文本结论输出，必须自带免责声明
+    # （此前只有 format_footer 走的 render_text 有，brief 走 format_output 逃逸）。
+    return brief + "\n📜 仅供参考，不构成投资建议；本输出为量化研判参考，据此操作风险自负"
 
 
 def _attach_backtest(result: dict, code: str) -> None:
@@ -334,6 +342,16 @@ def _check_data_blackout(result: dict, raw_code: str):
     )
 
 
+def _core_failed_message(code: str) -> str:
+    """核心域全失败（status=failed）时的可操作错误文案。"""
+    return (
+        f"分析失败：{code} 的核心数据（行情/K线/财务）全部不可用，无法生成可信分析\n"
+        "【根因】行情、K线、财务三类数据均未取到：代码不存在/已退市，或数据源全部限频\n"
+        "【下一步】① 核对代码（支持 sh600519 / 600519 / 贵州茅台 三种写法）；"
+        "② 先跑 /screener 确认可交易标的；③ 加 --debug 查看具体失败链"
+    )
+
+
 def _with_data_quality(result: dict, code: str) -> dict:
     """复用评分时的质量快照，兼容尚未携带信封的旧业务结果。"""
     if not result.get("data_quality"):
@@ -386,16 +404,22 @@ def main():
     # 假研判防护（user-P0-2）：数据全降级时输出三明治错误而非 🟢 综合评分
     blackout_msg = _check_data_blackout(result, args.code)
     if blackout_msg:
-        print(f"❌ {blackout_msg}", file=sys.stderr)
-        sys.exit(2)
+        # -j 也必须给合法 JSON（此前仅 stderr 文本 + exit 2，消费方 json.loads 必炸）。
+        emit_error(f"❌ {blackout_msg}", args.json_output, code="no_data", exit_code=2)
 
     # 附加回测胜率（--with-backtest）
     if args.with_backtest:
         _attach_backtest(result, args.code)
 
     enriched = _with_data_quality(result, result.get("code") or args.code)
+    # §13.5 第 3 条：核心域全失败（bad code / 数据源全挂）时 status=failed —— 必须
+    # 失败退出（JSON 给 error 信封，文本给三明治错误）；partial 仍按设计 exit 0 输出
+    # 降级信封（结论强度已由 conclusions_allowed 收紧），这是显式的设计取舍。
+    if (enriched.get("data_quality") or {}).get("status") == "failed":
+        emit_error(_core_failed_message(args.code), args.json_output, code="no_data")
     if args.json_output:
-        print(json.dumps(enriched, ensure_ascii=False, indent=2, default=str))
+        # §13.5 第 4 条：JSON 顶层统一带免责声明。
+        print(json.dumps(attach_disclaimer(enriched), ensure_ascii=False, indent=2, default=str))
     elif args.brief:
         print(dq_header(enriched))
         print(render_brief(enriched))

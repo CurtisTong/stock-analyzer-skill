@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 43 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 52 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -38,10 +38,10 @@ done
 | `python3 scripts/backtest.py` | 多因子选股策略回测（thin wrapper） | -v、-h、-j、--version、--help |
 | `python3 scripts/block_trade.py` | 大宗交易查询 | -j、--days、--json、--sources、--no-cache |
 | `python3 scripts/calibration.py` | 专家校准数据管理 CLI | -j、--stock、--direction、--scores、--composite |
-| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -v、-j、--days、--no-price、--verbose |
+| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -j、-v、--json、--days、--no-price |
 | `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | -j、--pull、--push、--auto、--status |
 | `python3 scripts/cb.py` | 可转债行情查询 | -j、--top、--json、--sources、--no-cache |
-| `python3 scripts/chan.py` | （无描述） | — |
+| `python3 scripts/chan.py` | 缠中说禅理论（缠论）实现（兼容层入口） | — |
 | `python3 scripts/chip.py` | 资金面分析 CLI 入口 | -j、--margin、--holders、--top-holders、--chip |
 | `python3 scripts/chip_dist.py` | 成本分布（筹码分布）分析——获利盘/套牢盘、平均成本、主密集区、上方抛压 | -j、--codes、--pool、--window、--bins |
 | `python3 scripts/classifier.py` | A 股个股类型分类器 | — |
@@ -58,8 +58,8 @@ done
 | `python3 scripts/limit_up.py` | 涨停池与涨停原因归因查询 | -j、--date、--json、--sources、--no-cache |
 | `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | -j、--json、--sources、--no-cache、--debug |
 | `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | -j、--no-sector、--no-portfolio、--no-rotation、--no-northbound |
-| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | --json |
-| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | --cache、--sources、--cleanup、--json、--log-json |
+| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | -j、--json |
+| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | -j、--cache、--sources、--probe、--cleanup |
 | `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
@@ -67,15 +67,24 @@ done
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
 | `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json-envelope、--json、--sources、--no-cache |
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |
+| `python3 scripts/rsi_alert.py` | RSI 事件提醒 CLI（P3 生产入口） | -j、--json、--days、--board、--st |
+| `python3 scripts/rsi_event_study.py` | RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻） | --bars-json、--sha256、--datalen、--pool、--pool-file |
+| `python3 scripts/rsi_evidence.py` | RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验 | --snapshot、--manifest、--sha256、--source、--out |
+| `python3 scripts/rsi_gate_ablation.py` | RSI 评分门槛分项消融（T+1 评分驱动回测） | --bars-json、--hold、--top、--out-md、--out-json |
+| `python3 scripts/rsi_iteration.py` | RSI 自我迭代驱动：一条命令重跑证据 → 产出决策 → 校验配置/记录是否漂移 | --bars-json、--fixture、--sha256、--record、--update-record |
+| `python3 scripts/rsi_p2_validation.py` | RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性 | --bars-json、--out-md、--out-json、--no-score |
+| `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--out-md、--out-json |
+| `python3 scripts/rsi_walk_forward.py` | RSI 评分门槛 Walk-Forward 验证：滚动训练选臂 → 验证段执行 → 静态基线对照 | --bars-json、--fixture、--train-rounds、--test-rounds、--step-rounds |
 | `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |
 | `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | -j、--list、--json、--sources、--no-cache |
 | `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | -j、--no-index、--json、--sources、--no-cache |
 | `python3 scripts/sector_momentum.py` | 板块动量工具（v1.21.0 ）：基于行业 ETF 动量判断板块退潮 | — |
 | `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | -j、--source、--top、--sector、--json |
-| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | -j、--date、--top、--json、--sources |
+| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | -j、--date、--json、--top、--sources |
 | `python3 scripts/snapshots.py` | 选股快照系统（review#16） | -j、--strategy、--limit、--json、--sources |
+| `python3 scripts/source_scores.py` | 数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序） | --domain、--json、--details、--min-grade |
 | `python3 scripts/stock.py` | 个股五层分析（v1.3.2 接入 business/StockAnalysisService） | -j、--no-finance、--no-technical、--no-chan、--with-backtest |
-| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--month |
+| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--json |
 | `python3 scripts/technical.py` | 兼容入口：import technical 包后转发 CLI | -s、-q、-j、--scale、--quick |
 <!-- END GENERATED -->
 
@@ -92,4 +101,4 @@ done
 | `python3 scripts/dev/experts_cli.py <code> --debate` | 完整 debate 闭环：量化评分 → 市场环境 → run_debate（回灌校准因子 + 投票聚合 + 落库预测）→ decide.md §四 格式化报告 | `--no-record`（试跑不落库）/`--long`/`--short`/`-j` |
 | `python3 scripts/dev/experts_cli.py <code> --reasoning` | 专家评分明细（含三元组：原始分 × 权重 = 贡献值），供报告直接引用 | `--long`/`--short` |
 
-> 这些助手随源码提供，npm 包的文件清单排除了 `scripts/dev/`。使用前确认脚本存在。自然语言圆桌试算使用 `--debate --no-record`，正式预测的记录规则见 [stock 技能](../../stock/SKILL.md)。
+> 源码与 npm 包均提供 `multi_fetch.py` 和 `experts_cli.py`，其他开发脚本不随 npm 包分发。自然语言圆桌试算使用 `--debate --no-record`，正式预测的记录规则见 [stock 技能](../../stock/SKILL.md)。

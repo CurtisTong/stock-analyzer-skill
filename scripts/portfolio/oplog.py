@@ -144,6 +144,22 @@ class OpLog:
             raw_write(self._path, self._data)
             return last.get("snapshot_before")
 
+    def undo_entry(self) -> Optional[dict]:
+        """回滚最近一次操作，返回**完整条目**（含 op/code/snapshot_before）。
+
+        与 ``undo()`` 的区别：后者只回 snapshot，undo 调用方因此拿不到
+        "刚回滚的是什么操作、动了哪只票"，无法同步回滚 trade_log 与熔断状态
+        （review P1，2026-11-27）。
+        """
+        with file_lock(self._path):
+            self._data = self._load()
+            entries = self._data.get("entries", [])
+            if not entries:
+                return None
+            last = entries.pop()
+            raw_write(self._path, self._data)
+            return last
+
     def peek(self) -> Optional[dict]:
         """查看最近一次操作记录（不删除）。"""
         entries = self._data.get("entries", [])

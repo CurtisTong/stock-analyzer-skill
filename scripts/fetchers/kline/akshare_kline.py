@@ -10,6 +10,7 @@ from common.exceptions import (
     ParseError,
     RateLimitError,
 )
+from fetchers._common.akshare_compat import get_stock_zh_a_hist
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,9 @@ try:
 
     HAS_AKSHARE = True
 except ImportError:
+    # ak 显式置 None：fetch 里 `get_stock_zh_a_hist(ak)` 在测试注入 HAS_AKSHARE=True
+    # 时仍需拿到名字，否则抛 NameError 被兜底吞掉、单测在未装 akshare 的环境（CI）失败。
+    ak = None
     HAS_AKSHARE = False
 
 
@@ -47,19 +51,22 @@ class AkshareKlineFetcher(BaseFetcher):
             datalen = kwargs.get("datalen", 30)
             plain = plain_code(code)
 
+            # akshare 1.20.70 起 stock_zh_a_hist 已改名为 stock_zh_a_hist_em，
+            # 统一经兼容层解析，6 个 scale 分支共用同一函数（旧名缺失不再静默失败）。
+            hist_fn = get_stock_zh_a_hist(ak)
             if scale == 240:
                 # 日 K
-                df = ak.stock_zh_a_hist(symbol=plain, period="daily", adjust="qfq")
+                df = hist_fn(symbol=plain, period="daily", adjust="qfq")
             elif scale == 60:
-                df = ak.stock_zh_a_hist(symbol=plain, period="60", adjust="qfq")
+                df = hist_fn(symbol=plain, period="60", adjust="qfq")
             elif scale == 30:
-                df = ak.stock_zh_a_hist(symbol=plain, period="30", adjust="qfq")
+                df = hist_fn(symbol=plain, period="30", adjust="qfq")
             elif scale == 15:
-                df = ak.stock_zh_a_hist(symbol=plain, period="15", adjust="qfq")
+                df = hist_fn(symbol=plain, period="15", adjust="qfq")
             elif scale == 5:
-                df = ak.stock_zh_a_hist(symbol=plain, period="5", adjust="qfq")
+                df = hist_fn(symbol=plain, period="5", adjust="qfq")
             else:
-                df = ak.stock_zh_a_hist(symbol=plain, period="daily", adjust="qfq")
+                df = hist_fn(symbol=plain, period="daily", adjust="qfq")
 
             if df is None or df.empty:
                 return None
@@ -85,6 +92,10 @@ class AkshareKlineFetcher(BaseFetcher):
                         "high": str(row.get(col_high, 0)),
                         "low": str(row.get(col_low, 0)),
                         "volume": str(row.get(col_volume, 0)),
+                        # P2-1（2026-11-30 review §14.5-1）：本 fetcher 不映射成交额列，
+                        # 显式写 None 让 data 层落 amount_missing=True，而不是落 0
+                        # 被 Amihud/regime/hot_rank 当真实成交额消费。
+                        "amount": None,
                         "source": "akshare",
                     }
                 )

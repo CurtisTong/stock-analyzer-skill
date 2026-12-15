@@ -177,22 +177,26 @@ class TestScreenerWorkflow:
         def _mock_get_quotes(codes):
             return [Quote(code=c, name="测试股", price=10.0, change_pct=1.0).to_dict() for c in codes]
 
-        def _mock_get_kline(code, scale=240, datalen=100):
+        def _mock_get_kline(code, scale=240, datalen=240, require_date=None):
+            from datetime import date, timedelta
+
+            end = date.fromisoformat(require_date or "2026-12-01")
+            step = 0.05 if code == "sh600519" else -0.05
             return [
                 KlineBar(
-                    day=f"2025-01-{i+1:02d}",
-                    close=10 + i * 0.1,
-                    open=10,
-                    high=11,
-                    low=9,
+                    day=(end - timedelta(days=i)).isoformat(),
+                    close=10 - i * step,
+                    open=10 - (i + 1) * step,
+                    high=10 - i * step + 0.1,
+                    low=10 - i * step - 0.1,
                     volume=10000,
                 )
-                for i in range(80)
+                for i in reversed(range(80))
             ]
 
         monkeypatch.setattr(pipeline, "fetch_batch_dicts", _mock_get_quotes)
         monkeypatch.setattr(pipeline, "prefetch_finance_all", lambda codes: {c: [] for c in codes})
-        monkeypatch.setattr(pipeline, "prefetch_kline_all", lambda codes: {c: _mock_get_kline(c) for c in codes})
+        monkeypatch.setattr("data.get_kline", _mock_get_kline)
         monkeypatch.setattr(pipeline, "_apply_sector_momentum", lambda rows, exclude: rows)
         monkeypatch.setattr("business.screening_service.infer_industry", lambda *args, **kwargs: "消费")
         monkeypatch.setattr("data.event.get_events", lambda *args, **kwargs: {})
@@ -201,7 +205,7 @@ class TestScreenerWorkflow:
         args = argparse.Namespace(
             strategy="balanced",
             sector=None,
-            codes="sh600519",
+            codes="sh600000,sh600519",
             top=5,
             min_amount=0,
             min_cap=0,
@@ -224,5 +228,7 @@ class TestScreenerWorkflow:
 
         screener._run_main(args)
         rows = json.loads(capsys.readouterr().out)
-        assert [row["code"] for row in rows] == ["sh600519"]
-        assert rows[0]["price"] == 10 and rows[0]["_validation_status"] == "in_sample"
+        assert [row["code"] for row in rows] == ["sh600519", "sh600000"]
+        assert [row["ret20"] for row in rows] == [11.1, -9.1]
+        assert rows[0]["score"] > rows[1]["score"] > 0
+        assert all(row["price"] == 10 and row["_validation_status"] == "in_sample" for row in rows)

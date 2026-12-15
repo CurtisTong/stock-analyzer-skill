@@ -1,8 +1,8 @@
 # Skill 工作流编排
 
-本文件说明 12 个 skill 的组合方式。按用户目标选入口，命令或明确的自然语言都能指定分析模式。圆桌试算默认不写预测，正式记录按 `stock` 技能处理。只问一个指标时直接回答；明确要求完整研判、专家讨论或回测时直接进入对应模式，无需先跑快评。
+12 个 skill 均沿用当前会话模型。按用户目标选入口，命令或明确的自然语言都能指定分析模式。圆桌试算默认不写预测，正式记录按 `stock` 技能处理。只问一个指标时直接回答；明确要求完整研判、专家讨论或回测时直接进入对应模式，无需先跑快评。
 
-复用同一标的、时点、周期和口径的可信结果。可并行查询独立证据；存在依赖时先取得上游结果。按 [数据护栏](skills/_shared/references/guardrails.md) 传递来源、时点和降级信息，最后合成一份回答。分析请求不授权记账、发布或修改配置。
+复用同一标的、时点、周期和口径的可信结果。可并行查询独立证据；存在依赖时先取得上游结果。按 [数据护栏](skills/_shared/references/guardrails.md) 传递来源、时点和降级信息，最后合成一份回答。分析请求不授权记账、发布或修改配置。自然语言记账先展示账户和参数，买卖、止损及清仓须二次确认。
 
 ## 入口选择
 
@@ -22,11 +22,11 @@
 
 ## 每日体检与复盘
 
-1. 有持仓时从 `/portfolio health` 开始，先核对账户、行情覆盖、权益回撤和行业集中度。没有持仓时直接用 `/market quick`，无需创建账户。
+1. 组合日报用 `/portfolio daily`，模拟盘加 `--virtual`。只查风险用 `/portfolio health`。先核对账户、行情覆盖、权益回撤和行业集中度。没有持仓时直接用 `/market quick`，无需创建账户。
 2. 将异常持仓与同期指数、行业成分比较。若涨跌停数据缺失，保留可核实的量价事实，降低市场状态判断的置信度。
-3. 需要拆解盈亏来源或评估冲击时，用 `portfolio_review.py attribution` 看真实区间贡献，用 `stress` 看指数、行业与相关性情景。归因缺失行业基准时只做贡献分解，不冒充 Brinson 效应。
+3. 需要拆解盈亏来源或评估冲击时，复用日报结果，也可用 `/portfolio attribution` 按当前权重回看区间贡献，或用 `/portfolio stress` 估算指数、行业与相关性冲击。缺行业基准时只做贡献分解。
 4. 只对可能改变研究假设的异常展开 `/stock`、`/stock-technical` 或 `/research`。区分公司经营变化、行业共同波动和短期价格信号。给出最强反例、失效条件和下次核对项。
-5. 需要检验筛选假设时联动 `/screener` 与 `/backtest`，分别说明跨股票池和时间样本外证据。持仓写入、正式预测记录及保存验证历史需要单独明确意图。
+5. 需要检验筛选假设时联动 `/screener` 与 `/backtest`，分别说明跨股票池和时间样本外证据。按标的复盘用 `/stock <代码> history`，分期限核对专家命中率用 `/portfolio profile`。持仓写入、正式预测记录及保存验证历史需要单独明确意图。
 
 ## 常见组合示例
 
@@ -109,10 +109,10 @@
 
 | Skill     | 命令                                               | 功能                                  |
 | --------- | -------------------------------------------------- | ------------------------------------- |
-| stock              | /stock <代码> [quick\|full\|debate\|technical]         | 五层分析 + 专家圆桌                  |
+| stock              | /stock <代码> [quick\|full\|debate\|technical\|history]         | 五层分析 + 专家圆桌                  |
 | market             | /market [full\|quick\|intraday]                        | 大盘复盘，指数+板块+风格+资金         |
 | sector             | /sector <板块> [overview\|compare\|stock]              | 板块分析，标的对比+多空博弈           |
-| portfolio          | /portfolio [health\|rebalance]                | 持仓健康检查，涨跌+支撑+风险预警      |
+| portfolio          | /portfolio [health\|daily\|attribution\|stress\|profile\|rebalance]                | 持仓体检、日报、归因、压力测试、专家画像与调仓      |
 | screener           | /screener [--sector 板块] [--strategy 策略] [init]     | 多因子选股系统 + 股票池初始化         |
 | research           | /research [financial\|report]                          | 深度研究：财务建模 / 市场研究 / 尽调  |
 | backtest           | /backtest --strategy 策略 --days 天数                  | 策略回测验证                          |

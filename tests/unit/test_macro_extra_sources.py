@@ -116,9 +116,7 @@ class TestFetchChains:
     def test_vix_falls_back_to_cboe_with_delay_marker(self, monkeypatch):
         monkeypatch.setattr(mi, "_yfinance_get", lambda *a, **k: None)
         monkeypatch.setattr(mi, "_cboe_vix", lambda: (22.42, "2026-11-19T14:46:24", False))
-        monkeypatch.setattr(
-            mi, "_tencent_us_index_get_with_ts", lambda sym: pytest.fail("CBOE 成功时不应再问腾讯")
-        )
+        monkeypatch.setattr(mi, "_tencent_us_index_get_with_ts", lambda sym: pytest.fail("CBOE 成功时不应再问腾讯"))
         # 固定时钟：报价后 14 分钟，避免真实时钟把旧 fixture 判成 stale
         monkeypatch.setattr(freshness, "_utcnow", lambda: datetime(2026, 11, 19, 20, 0, tzinfo=timezone.utc))
         out = mi.fetch_vix()

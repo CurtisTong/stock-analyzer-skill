@@ -156,9 +156,8 @@ def get_validation(name: str) -> dict:
 
     overrides = load_oos_overrides()
     oos = overrides.get(name)
-    if oos:
-        # OOS 覆盖：透传 status / note；额外字段（validated_at / win_rate_pct /
-        # n_stocks）保留以便消费方获取数字
+    # load_oos_overrides 与写侧共用池明细复核，含指纹、实际名单和 90 天有效期。
+    if isinstance(oos, dict) and oos:
         return {
             "validation_status": oos.get("validation_status", base["validation_status"]),
             "validation_note": oos.get("validation_note", base["validation_note"]),

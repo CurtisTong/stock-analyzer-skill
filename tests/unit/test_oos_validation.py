@@ -236,6 +236,30 @@ class TestGetValidationLayering:
         assert v["n_stocks"] == 50
         assert v["sharpe_ratio"] == 1.2
 
+    def test_returns_cross_pool_evidence_when_override_present(self):
+        """两个可核验的独立池保留指标，始终单列时间样本外状态。"""
+        for pool, offset in (("default", 0), ("large", 50)):
+            codes = [f"sh{600000 + offset + i}" for i in range(50)]
+            save_oos_result(
+                "balanced",
+                validation_status="oos_verified",
+                win_rate_pct=58.5,
+                n_stocks=50,
+                total_return_pct=4.32,
+                pool_type=pool,
+                universe_fingerprint=_universe_fingerprint(codes),
+                effective_universe_codes=codes,
+                extra={"sharpe_ratio": 1.2},
+            )
+        v = get_validation("balanced")
+        assert v["validation_status"] == "in_sample"
+        assert v["cross_pool_verified"] is True
+        assert v["time_oos_verified"] is False
+        assert v["win_rate_pct"] == 58.5
+        assert v["n_stocks"] == 50
+        assert v["sharpe_ratio"] == 1.2
+        assert all(detail["validated_at"] for detail in v["pools"].values())
+
     def test_unknown_strategy_returns_unknown_status(self):
         """未注册策略 → unknown 占位，不抛错"""
         v = get_validation("not_a_real_strategy")
@@ -376,6 +400,37 @@ class TestUpdateValidationAlwaysMultiPool:
         failed = record("default", default, -5.0)
         assert failed["cross_pool_verified"] is False
         assert "default" in failed["validation_note"]
+
+    @pytest.mark.parametrize(
+        "retry", [False, True], ids=["second_pool_passing_upgrades", "failing_pool_blocks_upgrade"]
+    )
+    def test_two_pool_update_rechecks_saved_evidence(self, capsys, retry):
+        from multi_stock_backtest import _update_validation
+
+        def write(pool, n, win, total_return):
+            codes = [f"sh{600000+i}" if pool == "default" else f"sz{i:06d}" for i in range(n)]
+            result = {"effective_universe_codes": codes, "win_rate_pct": win, "total_return_pct": total_return}
+            _update_validation(
+                [{"strategy": "balanced", "result": result}],
+                n_codes=n,
+                pool_type=pool,
+                universe_fingerprint=_universe_fingerprint(codes),
+                json_mode=True,
+            )
+            assert not capsys.readouterr().out
+            return json.loads(oos_validation.OOS_FILE.read_text(encoding="utf-8"))["balanced"]
+
+        assert not write("default", 50, 60.0, 5.0)["cross_pool_verified"]
+        entry = write("large", 40, 55.0, 3.0)
+        assert entry["validation_status"] == "in_sample"
+        assert entry["cross_pool_verified"] and not entry["time_oos_verified"]
+        assert "default" in entry["validation_note"] and "large" in entry["validation_note"]
+        if retry:
+            failed = write("default", 55, 20.0, -5.0)
+            assert failed["validation_status"] == "in_sample"
+            assert not failed["cross_pool_verified"] and not failed["time_oos_verified"]
+            assert "default" in failed["validation_note"]
+            assert failed["pools"]["large"] == entry["pools"]["large"]
 
 
 class TestPoolTypeBindsUniverse:

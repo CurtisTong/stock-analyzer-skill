@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-14T15:07:00Z",
+    "generated_at": "2026-12-15T01:09:30Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 43,
+    "count": 52,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -95,6 +95,8 @@
         "--train-days",
         "--test-days",
         "--n-windows",
+        "--eval-end-date",
+        "--oos-end-date",
         "-j",
         "--json"
       ],
@@ -284,6 +286,15 @@
           "default": 5,
           "type": "int",
           "help": "Walk-forward 窗口数量（默认 5）"
+        },
+        {
+          "flags": [
+            "--eval-end-date",
+            "--oos-end-date"
+          ],
+          "required": false,
+          "type": "_iso_date_arg",
+          "help": "Walk-forward 评估截止日期（默认最新一日；历史截止场景日期轴与评估都不要求当日收盘 bar，最后一个 OOS 窗口末端 = 该日）。--oos-end-date 为同义别名"
         },
         {
           "flags": [
@@ -530,18 +541,27 @@
       "description": "校准数据回填与管理 CLI（v2.4.3 引入）",
       "cli": true,
       "flags": [
+        "-j",
+        "--json",
         "--days",
         "--no-price",
         "-v",
         "--verbose",
         "--file",
-        "-j",
-        "--json",
         "--sources",
         "--no-cache",
         "--debug"
       ],
       "params": [
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
         {
           "flags": [
             "--days"
@@ -574,15 +594,6 @@
           ],
           "required": true,
           "help": "JSON 文件路径"
-        },
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "JSON 格式输出"
         },
         {
           "flags": [
@@ -755,7 +766,7 @@
     {
       "name": "chan",
       "path": "scripts/chan.py",
-      "description": "（无描述）",
+      "description": "缠中说禅理论（缠论）实现（兼容层入口）",
       "cli": false,
       "flags": [],
       "params": []
@@ -1987,11 +1998,13 @@
       "description": "市场宽度分析脚本",
       "cli": true,
       "flags": [
+        "-j",
         "--json"
       ],
       "params": [
         {
           "flags": [
+            "-j",
             "--json"
           ],
           "required": false,
@@ -2008,7 +2021,9 @@
       "flags": [
         "--cache",
         "--sources",
+        "--probe",
         "--cleanup",
+        "-j",
         "--json",
         "--log-json"
       ],
@@ -2027,7 +2042,15 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "显示数据源状态（含健康度矩阵）"
+          "help": "显示数据源配置状态（enabled+熔断，不探活；探活用 --probe）"
+        },
+        {
+          "flags": [
+            "--probe"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "真实探活 quote/kline/finance（真实网络请求）"
         },
         {
           "flags": [
@@ -2039,12 +2062,13 @@
         },
         {
           "flags": [
+            "-j",
             "--json",
             "--log-json"
           ],
           "required": false,
           "action": "store_true",
-          "help": "输出结构化 JSON 日志（推荐 --json，--log-json 已废弃）"
+          "help": "输出结构化 JSON 日志（推荐 -j/--json，--log-json 已废弃）"
         }
       ]
     },
@@ -2217,7 +2241,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 格式输出"
+          "help": "JSON 输出（等价全局 -j）"
         },
         {
           "flags": [
@@ -2665,6 +2689,694 @@
       ]
     },
     {
+      "name": "rsi_alert",
+      "path": "scripts/rsi_alert.py",
+      "description": "RSI 事件提醒 CLI（P3 生产入口）",
+      "cli": true,
+      "flags": [
+        "-j",
+        "--json",
+        "--days",
+        "--board",
+        "--st",
+        "--send",
+        "--state",
+        "--only-new",
+        "--all",
+        "--reset-state",
+        "--include-warmup"
+      ],
+      "params": [
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "输出 JSON"
+        },
+        {
+          "flags": [
+            "--days"
+          ],
+          "required": false,
+          "default": 250,
+          "type": "int",
+          "help": "回看日线根数（默认 250）"
+        },
+        {
+          "flags": [
+            "--board"
+          ],
+          "required": false,
+          "default": "",
+          "choices": [
+            "",
+            "主板",
+            "创业板",
+            "科创板",
+            "北交所"
+          ],
+          "help": "板块（默认按代码前缀推断；影响涨跌停失真判定）"
+        },
+        {
+          "flags": [
+            "--st"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "标记为 ST 标的（代码无法识别，需手动指定）"
+        },
+        {
+          "flags": [
+            "--send"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "经 NotificationManager 推送（默认只发新事件）"
+        },
+        {
+          "flags": [
+            "--state"
+          ],
+          "required": false,
+          "help": "推送水位线文件（默认 scripts/data/rsi_alert_state.json）"
+        },
+        {
+          "flags": [
+            "--only-new"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "dry-run 也只显示水位线之后的新事件"
+        },
+        {
+          "flags": [
+            "--all"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "忽略水位线，重发全部历史事件（默认关闭）"
+        },
+        {
+          "flags": [
+            "--reset-state"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "清除给定代码的水位线后退出"
+        },
+        {
+          "flags": [
+            "--include-warmup"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "包含预热期（前 warmup_warn_bars 根）事件（默认过滤，减少数据降级噪音）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_event_study",
+      "path": "scripts/rsi_event_study.py",
+      "description": "RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--sha256",
+        "--datalen",
+        "--pool",
+        "--pool-file",
+        "--allow-unknown-adjust",
+        "--hold",
+        "--warmup",
+        "--split-day",
+        "--out-md",
+        "--out-json",
+        "--dump-bars"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "离线快照路径（34 标的 × dict rows，支持 .json.gz）；省略则联网取数"
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": "",
+          "help": "离线快照期望 sha256（不匹配则拒绝运行）"
+        },
+        {
+          "flags": [
+            "--datalen"
+          ],
+          "required": false,
+          "default": 800,
+          "type": "int",
+          "help": "联网模式每只标的日线根数"
+        },
+        {
+          "flags": [
+            "--pool"
+          ],
+          "required": false,
+          "default": "core",
+          "help": "联网模式股票池：core / extended（见 scripts/config/rsi_pools.json）"
+        },
+        {
+          "flags": [
+            "--pool-file"
+          ],
+          "required": false,
+          "default": "",
+          "help": "自定义股票池 JSON（覆盖 --pool）"
+        },
+        {
+          "flags": [
+            "--allow-unknown-adjust"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "允许复权口径未知的标的（仅查看；不得作为证据/决策依据）"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": "1,3,5,10,20",
+          "help": "持有期（逗号分隔）"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "预热根数（不产生事件）"
+        },
+        {
+          "flags": [
+            "--split-day"
+          ],
+          "required": false,
+          "help": "H1/H2 切分日（H1 < split <= H2）"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false,
+          "default": "",
+          "help": "报告输出路径（默认 reports/rsi-t1-study-<日期>.md）"
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "JSON 输出路径（默认同名前缀 .json）"
+        },
+        {
+          "flags": [
+            "--dump-bars"
+          ],
+          "required": false,
+          "default": "",
+          "help": "把本次取到的 bars 固化为离线快照（供 --bars-json 精确复跑）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_evidence",
+      "path": "scripts/rsi_evidence.py",
+      "description": "RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验",
+      "cli": true,
+      "flags": [
+        "--snapshot",
+        "--manifest",
+        "--sha256",
+        "--source",
+        "--out",
+        "--out-dir",
+        "--report"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--snapshot"
+          ],
+          "required": true
+        },
+        {
+          "flags": [
+            "--manifest"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--source"
+          ],
+          "required": false,
+          "default": "external-snapshot"
+        },
+        {
+          "flags": [
+            "--out"
+          ],
+          "required": false,
+          "default": ""
+        },
+        {
+          "flags": [
+            "--out-dir"
+          ],
+          "required": false,
+          "default": "evidence"
+        },
+        {
+          "flags": [
+            "--report"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append"
+        }
+      ]
+    },
+    {
+      "name": "rsi_gate_ablation",
+      "path": "scripts/rsi_gate_ablation.py",
+      "description": "RSI 评分门槛分项消融（T+1 评分驱动回测）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--hold",
+        "--top",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "rsi_iteration",
+      "path": "scripts/rsi_iteration.py",
+      "description": "RSI 自我迭代驱动：一条命令重跑证据 → 产出决策 → 校验配置/记录是否漂移",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--fixture",
+        "--sha256",
+        "--record",
+        "--update-record",
+        "--check",
+        "--strict",
+        "--require-clean",
+        "--require-oos",
+        "--hold",
+        "--warmup",
+        "--split-day",
+        "--score-hold",
+        "--score-top",
+        "--skip-score",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append",
+          "help": "离线证据快照路径（可重复；≥2 个为多池 OOS，池间必须独立）"
+        },
+        {
+          "flags": [
+            "--fixture"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用 tests/fixtures/rsi 的合成 fixture（CI 自检）"
+        },
+        {
+          "flags": [
+            "--sha256"
+          ],
+          "required": false,
+          "default": "",
+          "help": "期望快照 sha256（不匹配则拒绝运行）"
+        },
+        {
+          "flags": [
+            "--record"
+          ],
+          "required": false,
+          "help": "决策记录 JSON 路径"
+        },
+        {
+          "flags": [
+            "--update-record"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "把本次决策写入 --record"
+        },
+        {
+          "flags": [
+            "--check"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "只校验记录/配置；带快照则复核证据"
+        },
+        {
+          "flags": [
+            "--strict"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "--check 时必须提供快照并重跑"
+        },
+        {
+          "flags": [
+            "--require-clean"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "要求 git 工作区干净（发布门禁）：运行/写入记录时 dirty 即 exit 2；--check 时记录必须 git.dirty=false"
+        },
+        {
+          "flags": [
+            "--require-oos"
+          ],
+          "required": false,
+          "help": "单池过线只给 hold_for_oos（默认开启；--check 时用于断言记录参数）"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "help": "事件研究持有期（默认 1,3,5,10,20）"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "预热根数（默认 70）"
+        },
+        {
+          "flags": [
+            "--split-day"
+          ],
+          "required": false,
+          "help": "H1/H2 切分日（默认 2025-08-01）"
+        },
+        {
+          "flags": [
+            "--score-hold"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "评分门槛再平衡天数（默认 10）"
+        },
+        {
+          "flags": [
+            "--score-top"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "评分门槛 top N（默认 5）"
+        },
+        {
+          "flags": [
+            "--skip-score"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "跳过评分门槛回测（更快，但决策不完整）"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false,
+          "default": "",
+          "help": "运行报告输出路径"
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "运行 JSON 输出路径（默认同名前缀）"
+        }
+      ]
+    },
+    {
+      "name": "rsi_p2_validation",
+      "path": "scripts/rsi_p2_validation.py",
+      "description": "RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--out-md",
+        "--out-json",
+        "--no-score"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--no-score"
+          ],
+          "required": false,
+          "action": "store_true"
+        }
+      ]
+    },
+    {
+      "name": "rsi_score_backtest",
+      "path": "scripts/rsi_score_backtest.py",
+      "description": "评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项）",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--hold",
+        "--top",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "证据快照路径（必填，支持 .json.gz）"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "default": 10,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "rsi_walk_forward",
+      "path": "scripts/rsi_walk_forward.py",
+      "description": "RSI 评分门槛 Walk-Forward 验证：滚动训练选臂 → 验证段执行 → 静态基线对照",
+      "cli": true,
+      "flags": [
+        "--bars-json",
+        "--fixture",
+        "--train-rounds",
+        "--test-rounds",
+        "--step-rounds",
+        "--hold",
+        "--top",
+        "--out-md",
+        "--out-json"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--bars-json"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append",
+          "help": "证据快照（可重复；默认 canonical 双池 tests/fixtures/rsi/baostock_*.json.gz）"
+        },
+        {
+          "flags": [
+            "--fixture"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "使用合成 fixture（CI 自检）"
+        },
+        {
+          "flags": [
+            "--train-rounds"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "训练窗口轮次数"
+        },
+        {
+          "flags": [
+            "--test-rounds"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "验证窗口轮次数"
+        },
+        {
+          "flags": [
+            "--step-rounds"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "窗口前移轮次数"
+        },
+        {
+          "flags": [
+            "--hold"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "再平衡天数"
+        },
+        {
+          "flags": [
+            "--top"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "每轮 top N"
+        },
+        {
+          "flags": [
+            "--out-md"
+          ],
+          "required": false,
+          "default": "",
+          "help": "报告输出路径"
+        },
+        {
+          "flags": [
+            "--out-json"
+          ],
+          "required": false,
+          "default": "",
+          "help": "JSON 输出路径"
+        }
+      ]
+    },
+    {
       "name": "screener",
       "path": "scripts/screener.py",
       "description": "A 股多因子选股器",
@@ -2699,6 +3411,7 @@
         "--board-strict",
         "--no-board-strict",
         "--exclude-sector-momentum",
+        "--json-contract",
         "--json-envelope",
         "--deadline",
         "--analyze",
@@ -2924,11 +3637,19 @@
         },
         {
           "flags": [
+            "--json-contract"
+          ],
+          "required": false,
+          "default": "append",
+          "help": "JSON 输出契约：append=裸数组（默认，jq '.[]' 兼容）、envelope={data_quality, rows} 信封；v2 将翻转默认"
+        },
+        {
+          "flags": [
             "--json-envelope"
           ],
           "required": false,
           "action": "store_true",
-          "help": "JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）"
+          "help": "JSON 输出加 {data_quality, rows} 信封（等价 --json-contract envelope；默认裸数组，向后兼容）"
         },
         {
           "flags": [
@@ -3200,9 +3921,9 @@
       "cli": true,
       "flags": [
         "--date",
-        "--top",
         "-j",
         "--json",
+        "--top",
         "--sources",
         "--no-cache",
         "--debug"
@@ -3218,21 +3939,21 @@
         },
         {
           "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
+        {
+          "flags": [
             "--top"
           ],
           "required": false,
           "default": 10,
           "type": "int",
           "help": "板块热度展示条数（默认 10）"
-        },
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "JSON 输出"
         },
         {
           "flags": [
@@ -3322,6 +4043,50 @@
           "required": false,
           "action": "store_true",
           "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "source_scores",
+      "path": "scripts/source_scores.py",
+      "description": "数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序）",
+      "cli": true,
+      "flags": [
+        "--domain",
+        "--json",
+        "--details",
+        "--min-grade"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--domain"
+          ],
+          "required": false,
+          "help": "只看某个数据域（quote/kline/finance/...）"
+        },
+        {
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "输出 JSON"
+        },
+        {
+          "flags": [
+            "--details"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "附 C/D 级扣分理由"
+        },
+        {
+          "flags": [
+            "--min-grade"
+          ],
+          "required": false,
+          "help": "只显示该等级及以下"
         }
       ]
     },
@@ -3437,9 +4202,9 @@
         "--days",
         "--top",
         "--codes",
-        "--month",
         "-j",
         "--json",
+        "--month",
         "--metric",
         "--sources",
         "--no-cache",
@@ -3471,18 +4236,19 @@
         },
         {
           "flags": [
-            "--month"
-          ],
-          "required": false,
-          "help": "YYYY-MM 格式"
-        },
-        {
-          "flags": [
             "-j",
             "--json"
           ],
           "required": false,
-          "action": "store_true"
+          "action": "store_true",
+          "help": "JSON 输出（等价全局 -j）"
+        },
+        {
+          "flags": [
+            "--month"
+          ],
+          "required": false,
+          "help": "YYYY-MM 格式"
         },
         {
           "flags": [

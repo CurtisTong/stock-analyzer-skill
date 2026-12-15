@@ -97,15 +97,38 @@ def _is_loss_trade(trade: dict) -> bool:
     return _negative("profit") or _negative("profit_pct")
 
 
+# 这些 reason 代表"真正清仓"，只有它们才进入冷却期/连亏熔断语义。
+# review P1（2026-11-27）：部分减仓（partial_reduce）此前被当成清仓——
+# reduce_position 在传了 sell_price 时会落一条 partial_reduce 记录，
+# check_cooldown 只按 code 取最近一笔、不过滤 reason，于是"减了半仓"
+# 会让该票进入 10 天冷却、加仓被硬阻止（Web 减仓表单本身就提供卖价输入）。
+FULL_EXIT_REASONS = frozenset({"manual", "reduce_to_zero", "web_remove"})
+EXIT_EXCLUDED_REASONS = frozenset({"partial_reduce"})
+
+
+def _is_full_exit(trade: dict) -> bool:
+    """该笔交易是否代表"清仓"（而非部分减仓）。"""
+    reason = str(trade.get("reason") or "")
+    if reason in EXIT_EXCLUDED_REASONS:
+        return False
+    # 兼容旧记录（无 reason 字段）：历史上只记清仓，视为清仓
+    return reason in FULL_EXIT_REASONS or reason == ""
+
+
 def check_consecutive_losses(
     trades: list[dict],
     n: int = DEFAULT_CONSECUTIVE_LOSSES,
 ) -> Optional[dict]:
-    """连亏熔断：最近连续亏损笔数（按时间序，最新在末尾）。"""
+    """连亏熔断：最近连续亏损笔数（按时间序，最新在末尾）。
+
+    只统计**清仓**记录；部分减仓不计入连亏（它不是一次完整的交易了结）。
+    """
     if not trades:
         return None
     recent = 0
     for t in _sort_trades_newest_first(trades):
+        if not _is_full_exit(t):
+            continue
         if _is_loss_trade(t):
             recent += 1
         else:
@@ -131,7 +154,10 @@ def check_cooldown(
     """冷却期：该股最近清仓后是否仍在冷却窗口内。"""
     today = today or datetime.now().strftime("%Y-%m-%d")
     for t in _sort_trades_newest_first(trades):
-        if t.get("code") != code or t.get("reason") == "partial_reduce":
+        if t.get("code") != code:
+            continue
+        # review P1：部分减仓不触发冷却期（否则减仓 10 天内无法加仓）
+        if not _is_full_exit(t):
             continue
         sell_date = t.get("sell_date", "")[:10]
         if not sell_date:
@@ -175,20 +201,49 @@ def account_initial_capital(data: dict) -> tuple[float | None, str]:
     return number, key if number is not None else "missing"
 
 
+def build_equity_curve(
+    trades: list[dict],
+    initial_capital: Optional[float] = None,
+    position_pnl_amount: Optional[float] = None,
+) -> list[float]:
+    """构造权益曲线（时间顺序，绝对金额口径）。
+
+    P0-3（2026-11-27 审查）：曲线**必须先以交易前的初始权益作为 t0 点**。
+    原实现只 append「初始资金 + 逐笔累计利润」，首点是"第一笔平仓之后"的权益，
+    峰值因此被低估——初始 10 万、先亏 -2 万再亏 -5 万时峰值取到 8 万而不是 10 万，
+    真实 25% 的回撤被算成 6.25%，回撤熔断在"开局连亏、尚未创出利润新高"这个
+    最危险的区间里静默不触发。这是本仓库风控链路上最贵的一处口径错误。
+
+    Args:
+        trades: 交易记录（内部按 sell_date 升序，不依赖调用方顺序）
+        initial_capital: 账户初始资金；缺失时退化为累计利润口径（仅向后兼容）
+        position_pnl_amount: 当前持仓浮动盈亏**金额**（不是百分比）；并入后
+            曲线末端才是账户真实权益，持仓浮亏才看得到回撤
+
+    Returns:
+        权益序列。有 initial_capital 时首元素恒为该值（t0）。
+    """
+    capital = positive_amount(initial_capital)
+    equity = [capital] if capital is not None else []
+    balance = capital or 0.0
+    for trade in reversed(_sort_trades_newest_first(trades or [])):
+        profit = _finite(trade.get("profit"))
+        if profit is None:
+            return []
+        balance += profit
+        equity.append(balance)
+    floating = _finite(position_pnl_amount)
+    if floating is not None:
+        equity.append(balance + floating)
+    return equity
+
+
 def _equity_drawdown(trades: list[dict], capital: float | None, position_pnl: float | None = None):
     """按期初权益、逐笔已实现盈亏和当前浮盈亏金额重建权益采样点。"""
     capital = positive_amount(capital)
     if capital is None:
         return None
-    equity = [capital]
-    for trade in reversed(_sort_trades_newest_first(trades)):
-        profit = _finite(trade.get("profit"))
-        if profit is None:
-            return None
-        equity.append(equity[-1] + profit)
-    floating = _finite(position_pnl)
-    if floating is not None:
-        equity.append(equity[-1] + floating)
+    equity = build_equity_curve(trades, capital, position_pnl)
     maximum = check_max_drawdown(equity)
     if maximum is None:
         return None
@@ -211,15 +266,28 @@ def check_protections(
     position_pnl_pct: Optional[float] = None,
     cooldown_codes: Optional[list[str]] = None,
     initial_capital: Optional[float] = None,
+    position_cost: Optional[float] = None,
+    drawdown_enabled: bool = True,
     *,
     position_pnl: Optional[float] = None,
     state_path: Path | None = None,
 ) -> dict:
-    """只读检查。持仓收益率仅供展示，回撤只使用账户权益和实际盈亏金额。"""
-    result = {"drawdown": _equity_drawdown(trades, initial_capital, position_pnl)}
-    if (pct := _finite(position_pnl_pct)) is not None:
+    """只读检查。账户优先使用实际浮盈亏金额，也可按持仓成本换算。"""
+    pct = _finite(position_pnl_pct)
+    amount = _finite(position_pnl)
+    if position_pnl is None and pct is not None:
+        # 仅兼容旧版无账户接口。账户不能将收益率直接乘以总资产。
+        base = initial_capital if state_path is None and position_cost is None else position_cost
+        if (cost := positive_amount(base)) is not None:
+            amount = cost * pct / 100
+    result: dict = {"drawdown": None}
+    if drawdown_enabled and positive_amount(initial_capital) is not None:
+        result["drawdown"] = _equity_drawdown(trades, initial_capital, amount)
+    else:
+        result["drawdown_unavailable"] = "missing_equity_basis"
+    if pct is not None:
         result["position_pnl_pct"] = round(pct, 2)
-    if (amount := _finite(position_pnl)) is not None:
+    if amount is not None:
         result["position_pnl"] = round(amount, 2)
 
     # 连亏
@@ -306,7 +374,12 @@ def save_state(state: dict, state_path: Path | None = None) -> None:
 
 
 def record_breaker(
-    kind: str, message: str, cooldown_days: int = DEFAULT_BREAKER_COOLDOWN_DAYS, *, state_path: Path | None = None
+    kind: str,
+    message: str,
+    cooldown_days: int = DEFAULT_BREAKER_COOLDOWN_DAYS,
+    *,
+    state_path: Path | None = None,
+    trade_id: str = "",
 ) -> dict:
     """记录一次熔断（带冷却期），返回状态条目。
 
@@ -331,6 +404,8 @@ def record_breaker(
         "until": (now + timedelta(days=cooldown_days)).strftime("%Y-%m-%d"),
         "cooldown_days": cooldown_days,
     }
+    if trade_id:
+        entry["trade_id"] = trade_id
     breakers = [b for b in _active_breakers(state) if b.get("kind") != kind]
     breakers.append(entry)
     state["breakers"] = breakers
@@ -362,11 +437,17 @@ def sync_breakers(
     cooldown_days: int = DEFAULT_BREAKER_COOLDOWN_DAYS,
     *,
     state_path: Path | None = None,
+    trade_id: str = "",
 ) -> list[dict]:
     """根据交易记录同步熔断状态（显式写入）。
 
     check_protections 是纯读检查；熔断状态的落盘由本函数显式触发，
     避免"检查即写盘"的隐式副作用（会污染数据文件、让检查不可重入）。
+
+    review P1-11（2026-11-30）：**没有 ``initial_capital`` 时不落盘回撤熔断**。
+    缺 total_assets 时权益曲线退化为"累计清仓利润"，一笔盈利清仓后回撤可被
+    放大到数百个百分点，写侧落盘的假熔断会硬阻止后续加仓（报告侧已同步禁用）。
+    连亏熔断不依赖权益口径，仍然照常落盘。
 
     Args:
         trades: 交易记录
@@ -385,7 +466,9 @@ def sync_breakers(
     for kind, check in (("drawdown", dd), ("losses", losses)):
         if check and check.get("triggered"):
             try:
-                record_breaker(kind, check.get("message", kind), cooldown_days, state_path=state_path)
+                record_breaker(
+                    kind, check.get("message", kind), cooldown_days, state_path=state_path, trade_id=trade_id
+                )
             except OSError:
                 pass
     return _active_breakers(load_state(state_path))

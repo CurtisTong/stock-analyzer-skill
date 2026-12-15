@@ -119,30 +119,24 @@ class TestP1WaveQuadrants:
 
     def test_converging_triangle_not_labeled_bottom(self):
         """峰 100->95->90、谷 80->85->88.5：修复前误标"可能有底部结构"。"""
-        series = _wave_series(
-            [(0, 80), (10, 100), (20, 80), (30, 95), (40, 85), (50, 90), (59, 88.5)]
-        )
+        series = _wave_series([(0, 80), (10, 100), (20, 80), (30, 95), (40, 85), (50, 90), (59, 88.5)])
         out = wave_state(series, [c + 1 for c in series], [c - 1 for c in series])
         assert out == "收敛三角形/中性待突破(高点降低+低点抬高)"
 
     def test_expansion_labeled_top_risk(self):
         """高点抬高+低点降低 = 扩张/顶部风险。"""
-        series = _wave_series(
-            [(0, 100), (10, 80), (20, 105), (30, 78), (40, 110), (50, 76), (59, 112)]
-        )
+        series = _wave_series([(0, 100), (10, 80), (20, 105), (30, 78), (40, 110), (50, 76), (59, 112)])
         out = wave_state(series, [c + 1 for c in series], [c - 1 for c in series])
         assert out == "扩张形态/顶部风险(高点抬高+低点降低)"
 
     def test_double_up_and_double_down_unchanged(self):
         """双升/双降两象限保持原有文案，不回归。"""
         up = _wave_series(
-            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116),
-             (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
+            [(0, 100), (6, 114), (8, 108), (19, 122), (21, 116), (32, 130), (35, 124), (46, 140), (47, 135), (55, 146)]
         )
         assert wave_state(up, [c + 1 for c in up], [c - 1 for c in up]) == "上升浪(高点抬高+低点抬高)"
         dn = _wave_series(
-            [(0, 146), (6, 132), (8, 139), (19, 125), (21, 132),
-             (32, 118), (35, 125), (46, 106), (47, 112), (55, 100)]
+            [(0, 146), (6, 132), (8, 139), (19, 125), (21, 132), (32, 118), (35, 125), (46, 106), (47, 112), (55, 100)]
         )
         assert wave_state(dn, [c + 1 for c in dn], [c - 1 for c in dn]) == "下跌浪(高点降低+低点降低)"
 

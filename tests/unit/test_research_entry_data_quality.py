@@ -72,6 +72,7 @@ class TestEventsEnvelope:
     def offline(self, monkeypatch):
         """隔离单例，仅替换 HTTP 响应，保留实际的注册、限流、熔断、解析和聚合路径。"""
         monkeypatch.setattr(event._registry, "_cache", None)
+        monkeypatch.setattr(event, "_code_has_quote", lambda code: True)
         monkeypatch.setattr(fetchers, "_fetcher_cache", {})
         monkeypatch.setattr(circuit_breaker, "_circuit_breakers", {})
         limiter = rate_limiter.RateLimiter()
@@ -91,9 +92,14 @@ class TestEventsEnvelope:
         monkeypatch.setattr(eastmoney_event, "http_get", offline_get)
         monkeypatch.setattr(performance_forecast, "http_get", offline_get)
 
-    def _run(self, monkeypatch, capsys, *args):
+    def _run(self, monkeypatch, capsys, *args, expected_exit=0):
         monkeypatch.setattr(sys, "argv", ["events.py", "sh600519", *args])
-        events.main()
+        if expected_exit:
+            with pytest.raises(SystemExit) as exc:
+                events.main()
+            assert exc.value.code == expected_exit
+        else:
+            events.main()
         return capsys.readouterr().out
 
     def test_all_empty(self, monkeypatch, capsys):
@@ -121,14 +127,15 @@ class TestEventsEnvelope:
             "RPT_PUBLIC_OP_PREDICT",
         ]
         self.responses = {(report, 1): ConnectionError("离线") for report in reports}
-        result = json.loads(self._run(monkeypatch, capsys, "-j", "--json-envelope"))
+        result = json.loads(self._run(monkeypatch, capsys, "-j", "--json-envelope", expected_exit=1))
+        assert result["error_code"] == "no_data"
         assert result["data_quality"]["status"] == "failed"
         assert result["data_quality"]["conclusions_allowed"] is False
         assert len(result["data_quality"]["missing_domains"]) == 6
         assert "无重大事件" not in result["events"]["summary"]
         assert all(info["reason"] == "fetch_failed" for info in result["events"]["event_status"].values())
         self.responses.clear()
-        text = self._run(monkeypatch, capsys)
+        text = self._run(monkeypatch, capsys, expected_exit=1)
         assert "failed 0/6" in text.splitlines()[0]
         assert "熔断" in text and "无重大事件" not in text
         assert len(self.calls) == 6
@@ -138,7 +145,7 @@ class TestEventsEnvelope:
 
     def test_provider_backoff(self, monkeypatch, capsys):
         rate_limiter.get_rate_limiter().mark_429("eastmoney")
-        text = self._run(monkeypatch, capsys)
+        text = self._run(monkeypatch, capsys, expected_exit=1)
         assert not self.calls
         assert "限流" in text.splitlines()[0] and "无重大事件" not in text
 

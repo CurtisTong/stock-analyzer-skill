@@ -1,7 +1,7 @@
 ---
 name: stock
 description: 个股快评、完整五层分析、估值与风险判断。用户询问一只股票的表现、基本面、多空分歧、历史预测或研究决策复盘时使用。明确要求专家讨论、圆桌或多空辩论时进入 debate，支持长线和短线分组。AI 辅助生成，仅供参考，不构成投资建议。
-version: 1.33.1
+version: 1.35.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
@@ -81,7 +81,7 @@ python3 scripts/market_anchor.py <代码> --no-sector --no-portfolio -j   # 纯�
 
 从仓库根目录运行脚本。快评、完整分析和圆桌先用 `stock.py -j` 的行情、财务、技术摘要与综合评分。按问题补充多期财务、原始 K 线、完整指标、公告或研究证据；纯技术问题直接按 Step 5 处理。可并行取得独立证据，勿为套用流程重复执行同一查询。
 
-批量语法见 `../_shared/references/script-catalog.md`：`quote.py` 用逗号分隔的位置参数，`finance.py` 用 `-c`，多股技术指标在源码仓库可用以下助手。若安装包没有 `scripts/dev/`，财务用 `finance.py -c` 批量获取，技术指标按代码分别查询。
+批量语法见 `../_shared/references/script-catalog.md`：`quote.py` 用逗号分隔的位置参数，`finance.py` 用 `-c`，多股技术指标可用 `multi_fetch.py` 合并返回，或按代码分别查询。
 
 ```bash
 python3 scripts/dev/multi_fetch.py finance sh600519 sh600036 sh000858
@@ -135,6 +135,9 @@ python3 scripts/events.py sh600989 --days 60 -j --json-envelope
 
 `missing` 和 `degraded` 的条目包含 `domain`，有行级统计时还有 `missing_rows`、`total_rows`。域名列表看 `missing_domains`、`degraded_domains`，字段路径看 `degraded_fields`，覆盖数量看 `row_counts`。保留来源与核验时间。
 
+- `checked_at` 回答"何时检查"，`data_time` 回答"数据有多新"：**两者不可互相替代**。缓存命中路径不经过 DataFetcherManager，`sources`/`winners` 会为空，此时只有 `data_time` + `staleness_seconds` 能说明数据是否过期；`stale=true` 时 `status` 已降为 `degraded`、`conclusions_allowed=false`，但字段值**保留**（陈旧 ≠ 缺失，用 `null` 覆盖会制造新的假数据）。
+- `sources` 只回答"走过哪些源"，`sources_detail` 才回答"每个源为什么被跳过"（429 / empty / 接口改版）。判断降级原因时读后者；`sources_detail` 仅在信封自己读降级链时存在，调用方用 `events=` 预采时只有源名。
+
 ### Step 4: 专家讨论（debate 模式）
 
 **三种子模式**：
@@ -149,10 +152,10 @@ python3 scripts/events.py sh600989 --days 60 -j --json-envelope
 
 **执行与核验**：
 
-源码仓库提供以下圆桌工具。若安装包缺少 `scripts/dev/experts_cli.py`，说明无法运行量化圆桌；可以用已核实的证据比较不同视角，但须标注为定性分析，不编造分数、票数或校准结果。
+源码与 npm 包均提供圆桌工具。若当前环境缺少 `scripts/dev/experts_cli.py`，说明无法运行量化圆桌；可以用已核实的证据比较不同视角，但须标注为定性分析，不编造分数、票数或校准结果。
 
 - 自然语言请求、试跑和复核默认运行 `python3 scripts/dev/experts_cli.py <代码> --debate --no-record -j`。仅长线加 `--long`，仅短线加 `--short`，全组不加。正式 `/stock <代码> debate` 或用户明确要求记录预测时，数据允许且未要求试算才移除 `--no-record`。同一次预测只记一次，以 `_pred_id` 确认是否成功。
-- `--debate` 已取行情、财务、技术与市场环境，执行量化评分、校准和投票。检查 JSON 数组中每个标的的 `error`，不能只看退出码。保留引擎的环境权重，不凭单一指数二次定性。需要板块相对强度时补充 Step 0 的完整锚定。
+- `--debate` 已取行情、财务、技术与市场环境，执行量化评分、校准和投票。逐项检查 JSON 数组中每个标的的 `error` 和 `data_quality`，不能只看退出码。`failed` 时报告失败和弃权，`partial` 时列出受影响的数据域，不能将数据缺失当作投票依据。保留引擎的环境权重，不凭单一指数二次定性。需要板块相对强度时补充 Step 0 的完整锚定。
 - 按 `experts/decide.md` 解读有效票，缺少支撑数据时列出弃权和原因，不把弃权计为中性。引擎返回的历史教训见 `_lessons`；独立评估前用 `python3 scripts/calibration.py lessons --limit 2` 核对近期盲区。说明哪些适用于当前证据。若独立评估与量化分相差超过 15 分，列出依据，保留原始分和实际投票。
 
 **发言规则**（强制约束每位专家 `reason` 字段）：

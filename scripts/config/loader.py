@@ -8,6 +8,7 @@
     - data_source.yaml: 数据源配置
     - notification.yaml: 通知配置
     - macro.yaml: 宏观安全门阈值
+    - rsi.yaml: RSI 阈值与周期配置（config.rsi.get_rsi_config 为唯一入口）
 
 注意: 行业差异化阈值已迁移至 data/industry_thresholds.json（v1.3.2），
 由 strategies.thresholds.get_industry_threshold 加载。

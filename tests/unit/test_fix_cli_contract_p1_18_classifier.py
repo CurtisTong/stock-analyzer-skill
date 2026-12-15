@@ -22,6 +22,14 @@ PKG_ROOT = Path(__file__).resolve().parent.parent.parent
 QUOTE = {"code": "sh600519", "name": "测试股", "circulating_cap": 300, "turnover": 2, "pe": 20}
 
 
+def _kline_records(n: int = 10) -> list:
+    """构造最小有效 K 线（2026-11-30 审查 §13.5 第 2 条后 classifier CLI 要求 K 线可用）。"""
+    return [
+        {"day": f"2026-10-{i + 1:02d}", "close": 10.0 + i * 0.1, "open": 10.0, "high": 10.5, "low": 9.5, "volume": 1000}
+        for i in range(n)
+    ]
+
+
 def _standard_fin(**overrides):
     rec = FinanceRecord(
         report_date="2026-03-31",
@@ -89,6 +97,7 @@ class TestBothCallPaths:
         kline_mod.fetch = lambda *args, **kwargs: []
         finance_mod = types.ModuleType("finance")
         finance_mod.fetch = lambda *args, **kwargs: [_standard_fin()]
+        kline_mod.fetch = lambda *args, **kwargs: _kline_records()
         monkeypatch.setitem(sys.modules, "quote", quote_mod)
         monkeypatch.setitem(sys.modules, "kline", kline_mod)
         monkeypatch.setitem(sys.modules, "finance", finance_mod)

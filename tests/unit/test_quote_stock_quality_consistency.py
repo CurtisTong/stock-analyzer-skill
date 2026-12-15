@@ -2,6 +2,8 @@
 
 import json
 import sys
+from datetime import date
+from functools import partial
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +11,7 @@ import pytest
 import data
 import quote
 import stock
-from business import stock_analysis as analysis
+from business import finance_freshness, stock_analysis as analysis
 from common import data_quality as dq
 from data.types import FinanceMeta, FinanceRecord, KlineBar, Quote
 
@@ -78,6 +80,11 @@ def test_non_realtime_quote_is_factual_only():
 def sample(monkeypatch):
     q = Quote(code=CODE, price=10, source="live")
     bars = [KlineBar(open=10, close=10, high=11, low=9, volume=100, source="bars") for _ in range(11)]
+    monkeypatch.setattr(
+        finance_freshness,
+        "check_finance_freshness",
+        partial(finance_freshness.check_finance_freshness, today=date(2026, 6, 15)),
+    )
     fin = FinanceRecord(report_date="2026-03-31", period_type="quarterly", eps=0, source="report")
     meta = FinanceMeta(requested_periods=1, actual_periods=1)
     score = Mock(return_value={"score": 88, "buy_signals": ["买入"]})
@@ -85,7 +92,7 @@ def sample(monkeypatch):
     monkeypatch.setattr(analysis, "get_kline", lambda *args: bars)
     monkeypatch.setattr(analysis, "get_finance", lambda *a, **kw: ([fin], meta))
     monkeypatch.setattr(analysis, "profile_stock", lambda *a, **kw: {"industry": "测试"})
-    monkeypatch.setattr(analysis, "_analyze_technical", lambda bars: {"ma": "多头"})
+    monkeypatch.setattr(analysis, "_analyze_technical", lambda bars, **kwargs: {"ma": "多头"})
     monkeypatch.setattr(analysis, "_calculate_composite_score", score)
     return q, bars, fin, meta, score
 
@@ -104,7 +111,9 @@ def test_finance_fallback_uses_the_managers_exact_key(monkeypatch, sample):
     assert not quality["conclusions_allowed"] and not result.get("technical")
 
 
-@pytest.mark.parametrize("case", ["no_metrics", "invalid_eps", "truncated", "cache_short", "delayed", "minimal"])
+@pytest.mark.parametrize(
+    "case", ["no_metrics", "invalid_eps", "truncated", "cache_short", "stale", "delayed", "minimal"]
+)
 def test_service_blocks_scoring_before_cli(sample, case):
     q, _, fin, meta, score = sample
     if case == "no_metrics":
@@ -115,6 +124,8 @@ def test_service_blocks_scoring_before_cli(sample, case):
         meta.is_periods_truncated = True
     if case == "cache_short":
         meta.cache_hit, meta.requested_periods = True, 4
+    if case == "stale":
+        fin.report_date = "2025-09-30"
     if case == "delayed":
         q.is_realtime = False
     if case == "minimal":
@@ -123,6 +134,8 @@ def test_service_blocks_scoring_before_cli(sample, case):
     score.assert_not_called()
     assert not result.get("score") and not result.get("technical")
     assert result["data_quality"]["status"] == ("partial" if case == "no_metrics" else "degraded")
+    if case == "stale":
+        assert result["finance_meta"]["is_stale"]
     if case == "invalid_eps":
         assert result["finance"]["eps"] is None and result["finance"]["roe"] == 0
     assert "关注买入" not in stock.render_brief(result)

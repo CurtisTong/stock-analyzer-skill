@@ -18,6 +18,7 @@ import logging
 import math
 from functools import partial
 from typing import TYPE_CHECKING, Any, Optional
+from uuid import uuid4
 
 from common.validators import normalize_code
 from portfolio._file_utils import today as _today
@@ -71,11 +72,23 @@ def _record_trade_log(
     sell_price: float = None,
     sell_price_source: str = None,
     auto_save: bool = True,
+    trade_id: str = "",
 ) -> None:
     """记录交易日志（异常隔离，不影响持仓操作）。"""
     if not auto_save:
         manager._pending.append(
-            partial(_record_trade_log, manager, code, name, cost, quantity, reason, sell_price, sell_price_source)
+            partial(
+                _record_trade_log,
+                manager,
+                code,
+                name,
+                cost,
+                quantity,
+                reason,
+                sell_price,
+                sell_price_source,
+                trade_id=trade_id,
+            )
         )
         return
     try:
@@ -88,6 +101,7 @@ def _record_trade_log(
             sell_price=sell_price or 0,
             reason=reason,
             sell_price_source=sell_price_source or "unknown",
+            trade_id=trade_id,
         )
         # 熔断状态同步（v1.25）：清仓落账是保护机制的天然写入点——
         # 连亏/回撤熔断只在真实成交发生时才可能触发。显式写在落账层
@@ -96,7 +110,9 @@ def _record_trade_log(
             from portfolio.guardrails import account_initial_capital, sync_breakers
 
             capital, _ = account_initial_capital(manager._data)
-            sync_breakers(tl.query(limit=None), initial_capital=capital, state_path=manager.guardrails_path)
+            sync_breakers(
+                tl.query(limit=None), initial_capital=capital, state_path=manager.guardrails_path, trade_id=trade_id
+            )
         except Exception as e:
             logger.debug("熔断状态同步失败: %s", e)
     except Exception as e:
@@ -118,7 +134,7 @@ def _enforce_trading_allowed(manager: "PortfolioManager", code: str) -> None:
     except ValueError:
         raise
     except Exception as e:
-        logger.debug("保护机制检查跳过: %s", e)
+        logger.warning("保护机制检查跳过: %s", e)
 
 
 def add_position(
@@ -229,7 +245,8 @@ def reduce_position(
                 return data
         return data
 
-    manager.atomic_update(_apply, auto_save=auto_save, op="reduce_position", code=code)
+    trade_id = uuid4().hex
+    manager.atomic_update(_apply, auto_save=auto_save, op="reduce_position", code=code, trade_id=trade_id)
 
     # 交易日志在锁外记录（独立文件，失败不阻塞持仓操作）
     pos = result_holder.get("pos")
@@ -249,6 +266,7 @@ def reduce_position(
                 sell_price=resolved_price,
                 sell_price_source=price_source,
                 auto_save=auto_save,
+                trade_id=trade_id,
             )
         elif sell_price:
             _record_trade_log(
@@ -261,6 +279,7 @@ def reduce_position(
                 sell_price=sell_price,
                 sell_price_source="provided",
                 auto_save=auto_save,
+                trade_id=trade_id,
             )
     return result_holder["r"]
 
@@ -291,7 +310,8 @@ def remove_position(
                 return data
         return data
 
-    manager.atomic_update(_apply, auto_save=auto_save, op="remove_position", code=code)
+    trade_id = uuid4().hex
+    manager.atomic_update(_apply, auto_save=auto_save, op="remove_position", code=code, trade_id=trade_id)
 
     if holder["found"] and holder["pos"] is not None:
         p = holder["pos"]
@@ -306,6 +326,7 @@ def remove_position(
             sell_price=resolved_price,
             sell_price_source=price_source,
             auto_save=auto_save,
+            trade_id=trade_id,
         )
     return holder["found"]
 

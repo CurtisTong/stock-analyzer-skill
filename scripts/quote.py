@@ -25,7 +25,7 @@ from common import (
     err,
     DataError,
 )
-from common.cli_base import create_parser, handle_errors
+from common.cli_base import create_parser, emit_error, handle_errors
 from data import get_quotes
 
 
@@ -71,10 +71,19 @@ def main():
 
     from common import data_quality as dq
 
+    from data.config import get_quote_cache_ttl
+
     codes = list(dict.fromkeys(codes))
     records = fetch_batch(codes, use_cache=not args.no_cache)
-    payload = dq.envelope_rows(records, expected_codes=codes)
+    payload = dq.envelope_rows(records, codes=codes, requested_count=len(codes), staleness_ttl=get_quote_cache_ttl())
     all_records = payload["rows"]
+    if not all_records:
+        message = f"未获取到任何行情数据（{', '.join(codes[:5])}{'…' if len(codes) > 5 else ''}）"
+        if args.json_output and args.json_envelope:
+            print(json.dumps({**payload, "error": message, "error_code": "no_data"}, ensure_ascii=False, indent=2))
+        elif not args.json_output:
+            print(dq.render_header(payload["data_quality"]))
+        emit_error(message, args.json_output and not args.json_envelope, code="no_data")
     if args.json_output:
         print(json.dumps(payload if args.json_envelope else all_records, ensure_ascii=False, indent=2, allow_nan=False))
         return
@@ -84,9 +93,6 @@ def main():
     if missing:
         print("缺少有效报价：" + "、".join(missing))
 
-    if not all_records:
-        print("(无数据)")
-        return
     print(f"{'代码':<10} {'名称':<10} {'现价':>8} {'涨跌%':>7} {'PE':>7} {'换手%':>6} {'市值亿':>8}")
     print("-" * 60)
     for r in all_records:

@@ -526,7 +526,12 @@ class TestDebateProductionLoop:
         import sys
         from scripts.dev import experts_cli as cli
 
-        monkeypatch.setattr(cli, "build_stock_data", lambda code: ({}, {}))
+        raw_meta = {
+            "quote": [{"price": 10.0}],
+            "finance_raw": {"SH600000": [{"eps": 0.5}]},
+            "tech": {"features": {"rsi": {"value": 55.0}}},
+        }
+        monkeypatch.setattr(cli, "build_stock_data", lambda code: ({}, raw_meta))
         monkeypatch.setattr(
             cli, "score_expert_precise", lambda *a: {"score": 80, "direction": "强烈看多", "method": "mock"}
         )
@@ -534,6 +539,7 @@ class TestDebateProductionLoop:
         monkeypatch.setattr(sys, "argv", args + ["-j"])
         assert cli.main() == 0
         out = json.loads(capsys.readouterr().out)[0]
+        assert out["data_quality"]["status"] == "ok"
         assert out["group"] == f"{mode}_term"
         assert out["votes"]["bull"] == out["votes"]["total"] == count
         assert out["abstained"] == 0 and out["direction"] == "强烈看多"

@@ -75,8 +75,7 @@ def test_theme_sector_is_never_judged():
 def test_build_report_flags_mismatch_and_mapping_conflict():
     pools = {"资源": ["sz300059", "sh601088"], "电力": ["sh600900"], "金融": ["sh601398"]}
     mapping = {"sz300059": "资源", "sh601088": "电力"}  # 神华的映射指向池内另一行业 → 冲突
-    names = {"sz300059": "东方财富", "sh601088": "中国神华", "sh600900": "长江电力",
-             "sh601398": "工商银行"}
+    names = {"sz300059": "东方财富", "sh601088": "中国神华", "sh600900": "长江电力", "sh601398": "工商银行"}
 
     report = vsn.build_report(pools, mapping, names)
 
@@ -151,6 +150,7 @@ def test_fetch_names_survives_network_error(monkeypatch):
 
 
 # ---------- 豁免清单强制带理由与日期（防腐） ----------
+
 
 @pytest.mark.parametrize("name", sorted(vsn._NAME_HINTS))
 def test_name_hints_have_reason_and_date(name):

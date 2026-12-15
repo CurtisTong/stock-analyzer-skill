@@ -158,9 +158,7 @@ def test_xuangu_fallback_keeps_main_board(monkeypatch):
 def test_fetch_all_market_stocks_fallback_counts(monkeypatch):
     """降级路径同样按交易所拆主板：主板合计等于输入的主板数。"""
     rows = _push2_rows(n_sh_main=620, n_sz_main=480, n_cyb=120, n_kcb=80, n_bj=20)
-    xuangu_rows = [
-        {"SECURITY_CODE": r["f12"], "SECURITY_NAME_ABBR": r["f14"]} for r in rows
-    ]
+    xuangu_rows = [{"SECURITY_CODE": r["f12"], "SECURITY_NAME_ABBR": r["f14"]} for r in rows]
 
     def boom(boards):
         raise ValueError("mock: push2 不可用")

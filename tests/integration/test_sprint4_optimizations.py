@@ -79,7 +79,7 @@ class TestParallelFetch:
             lambda codes: [{"code": "sh600519", "name": "贵州茅台"}],
         )
         monkeypatch.setattr(ss, "prefetch_finance_all", lambda codes: {"sh600519": []})
-        monkeypatch.setattr(ss, "prefetch_kline_all", lambda *a, **k: {})
+        monkeypatch.setattr(ss, "prefetch_kline_after_close", lambda *a, **k: ({}, [], []))
         monkeypatch.setattr(
             ss,
             "analyze_code",
@@ -97,4 +97,4 @@ class TestParallelFetch:
 
         source = inspect.getsource(ss.run_screening)
         assert "ThreadPoolExecutor" in source
-        assert "prefetch_kline_all" in source
+        assert "prefetch_kline_after_close" in source

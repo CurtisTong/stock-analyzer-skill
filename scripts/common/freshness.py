@@ -98,7 +98,6 @@ def assert_fresh(
         raise StaleDataError(f"{label}: 报价时间在未来 {-age:.0f}s，拒绝（时钟错误或伪造）")
     if age > limit:
         raise StaleDataError(
-            f"{label}: 数据年龄 {age / 3600:.1f}h 超过阈值 {limit / 3600:.1f}h "
-            f"(quote_utc={quote_utc.isoformat()})"
+            f"{label}: 数据年龄 {age / 3600:.1f}h 超过阈值 {limit / 3600:.1f}h " f"(quote_utc={quote_utc.isoformat()})"
         )
     return quote_utc

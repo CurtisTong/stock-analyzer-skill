@@ -48,15 +48,24 @@ def _snapshot_path() -> Path:
 # ──────────────────────────── 池数据拉取 ────────────────────────────
 
 
-def _fetch_pool(endpoint: str, date: str) -> list[dict]:
+def _fetch_pool(endpoint: str, date: str) -> tuple[list[dict], bool]:
     """拉取东财 push2ex 池数据（涨停/炸板）。
+
+    review P1（2026-11-27 §4.2）：返回 ``(pool, ok)`` 而不是裸 list。
+    原实现 ``except Exception: return []`` 让"拉取失败"与"接口正常但今日无该池数据"
+    得到同一个值，于是炸板池单边失败时 ``broken_count=0`` → 消费端
+    ``sentiment_overlay.market_sentiment_metrics`` 算出 ``seal_rate=1.0``（封板率
+    100%），既丢掉 ``ice`` 判据，又会把 100% 写进 ``sentiment_snapshots.json``
+    （回测/IC 的数据源，污染会被固化进历史）。同文件对 ``limit_down_count``
+    已用 None 表示缺失，说明设计上能区分"0"与"未知"，这里补齐。
 
     Args:
         endpoint: "getTopicZTPool"（涨停）或 "getTopicZBPool"（炸板）
         date: YYYYMMDD
 
     Returns:
-        原始 pool 列表；失败返回空列表
+        (pool 列表, ok)。ok=False 表示**拉取失败/异常**（pool 为空不代表真无数据）；
+        ok=True 且 pool 为空才是"今日确实没有该池数据"。
     """
     try:
         from technical.sentiment import MarketDataFetcher, _http_get_json
@@ -72,11 +81,11 @@ def _fetch_pool(endpoint: str, date: str) -> list[dict]:
             "date": date,
         }
         data = _http_get_json(url, params=params)
-        return (data.get("data") or {}).get("pool") or []
+        return (data.get("data") or {}).get("pool") or [], True
     except Exception as e:
         log_silent_fallback("sentiment_panel._fetch_pool", e)
         logger.debug("拉取 %s 失败: %s", endpoint, e)
-        return []
+        return [], False
 
 
 def _normalize_code(raw_code: str) -> str:
@@ -141,19 +150,22 @@ def refresh_panel(date: str = "") -> Optional[dict]:
         date: YYYYMMDD（空 = 当日）
 
     Returns:
-        面板 dict；两个池都为空时返回 None（无法构造有效面板）
+        面板 dict；两个池都为空（或两池都拉取失败）时返回 None（无法构造有效面板）。
+        单边失败时仍返回面板，但失败池的计数为 ``None``、``degraded_pools``
+        标出该池（review P1 §4.2：失败 ≠ 0）。
     """
     global _cache, _cache_ts
 
-    # v1.28.0：datetime 在函数体内是局部名（下方有 from datetime import datetime），
-    # 提前到函数开头导入，避免 UnboundLocalError。
-    from datetime import datetime
+    # P2-6（2026-11-30 review §13.5-2）："今天是哪个交易日"统一用北京时间
+    # （dev.clock.market_now），不能用本机墙钟——UTC 主机上北京 00:00-08:00
+    # 会取到前一天/后一天的池数据。
+    from dev.clock import market_now
 
     # 缓存语义统一（P2-1）：无论显式 date 还是默认当日，都按 date 为 key
     # 做 TTL 缓存——此前只有 date="" 写缓存，显式历史日走旁路，同一份数据
     # 的缓存行为按参数分叉。
     if not date:
-        date = datetime.now().strftime("%Y%m%d")
+        date = market_now().strftime("%Y%m%d")
     now = time.time()
     with _cache_lock:
         # 最后一次写入都已超过 TTL → 所有条目必然过期，先清空（兼容旧 _cache_ts 语义）
@@ -163,10 +175,25 @@ def refresh_panel(date: str = "") -> Optional[dict]:
         if cached is not None and (now - cached[1]) < _CACHE_TTL:
             return cached[0]
 
-    limit_pool = _fetch_pool("getTopicZTPool", date)
-    broken_pool = _fetch_pool("getTopicZBPool", date)
-    if not limit_pool and not broken_pool:
+    limit_pool, limit_ok = _fetch_pool("getTopicZTPool", date)
+    broken_pool, broken_ok = _fetch_pool("getTopicZBPool", date)
+
+    # review P1（2026-11-27 §4.2）：单边失败必须可表达。
+    # degraded_pools 记录"哪个池没拉成功"，对应计数置 None（诚实缺失，与
+    # limit_down_count 同口径），避免 0 被下游当成"今日无炸板"再算出封板率 100%。
+    degraded_pools: list[str] = []
+    if not limit_ok:
+        degraded_pools.append("limit_up")
+    if not broken_ok:
+        degraded_pools.append("broken")
+
+    if not limit_pool and not broken_pool and not degraded_pools:
         logger.debug("情绪面板：涨停池与炸板池均为空")
+        return None
+    if not limit_pool and not broken_pool and degraded_pools:
+        # 两池都拉取失败：无任何可用数据，仍按"无法构造有效面板"返回 None
+        # （与旧行为一致；调用方不会把一份全空面板写进历史快照）。
+        logger.debug("情绪面板：涨停池与炸板池均拉取失败，跳过本次面板")
         return None
 
     stocks: dict = {}
@@ -195,16 +222,24 @@ def refresh_panel(date: str = "") -> Optional[dict]:
 
     # 连板高度分布（仅涨停股有 lbc）
     height_distribution: dict = {}
-    max_height = 0
+    max_height: int = 0
     for entry in stocks.values():
         lbc = entry.get("lbc")
         if entry["status"] != "limit_up" or not lbc:
             continue
         height_distribution[str(lbc)] = height_distribution.get(str(lbc), 0) + 1
         max_height = max(max_height, lbc)
+    # 涨停池拉取失败时连板高度不可知：0 会被读成"今天没有连板"，故留 None（诚实缺失）。
+    max_height_out: int | None = None if not limit_ok else max_height
 
-    limit_up_count = sum(1 for e in stocks.values() if e["status"] == "limit_up")
-    broken_count = sum(1 for e in stocks.values() if e["status"] == "broken")
+    # review P1（2026-11-27 §4.2）：失败池的计数必须留 None，不能落成 0。
+    # 消费端 sentiment_overlay 的封板率 = limit_up / (limit_up + broken)，
+    # 炸板池失败被记 0 时 47/47 = 100%，直接丢掉 ice 判据并固化进历史快照。
+    # 用 None 而非 0 表达"未知"，与同函数 limit_down_count 的既有口径一致；
+    # 本文件内没有任何对这两个计数的加法运算（get_sector_heat 用 `or 0` 兜底），
+    # 因此写 None 不会在 panel 层引入 TypeError。
+    limit_up_count = sum(1 for e in stocks.values() if e["status"] == "limit_up") if limit_ok else None
+    broken_count = sum(1 for e in stocks.values() if e["status"] == "broken") if broken_ok else None
 
     # 跌停家数（P2-2）：设计文档 §4.2 "赚钱效应"公式引用的字段此前从未采集。
     # 复用 market_breadth 的现成东财跌停池通道；失败/降级时留 None（诚实缺失，
@@ -214,8 +249,9 @@ def refresh_panel(date: str = "") -> Optional[dict]:
     # 回填历史日期的快照时会把"今天的跌停家数"写进历史快照（存档数据被污染，
     # 且该文件是回测/IC 的数据源，后续接上赚钱效应因子即成真前视）。
     # 现在只有采集当日才取该字段；历史回填一律留 None（诚实缺失）。
+    # P2-6（2026-11-30 review §13.5-2）："当日"同样按北京时间判定。
     limit_down_count = None
-    _today = datetime.now().strftime("%Y%m%d")
+    _today = market_now().strftime("%Y%m%d")
     if date == _today:
         try:
             from market_breadth import get_limit_data
@@ -241,11 +277,15 @@ def refresh_panel(date: str = "") -> Optional[dict]:
         "limit_up_count": limit_up_count,
         "limit_down_count": limit_down_count,
         "broken_count": broken_count,
-        "max_height": max_height,
+        "max_height": max_height_out,
         "height_distribution": height_distribution,
         "median_chg_pct": round(median_chg, 2) if median_chg is not None else None,
         "sectors": sectors,
         "stocks": stocks,
+        # review P1（§4.2）：显式标出本次面板里哪些池拉了但失败。
+        # 空列表 = 两池都拉成功（计数 0 就是真 0）；非空 = 对应计数为 None，
+        # 消费端/落盘方应把它当"降级面板"，不要拿封板率下结论。
+        "degraded_pools": degraded_pools,
     }
 
     with _cache_lock:

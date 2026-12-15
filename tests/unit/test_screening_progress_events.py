@@ -53,7 +53,7 @@ class TestDataPrefetchEvents:
         )
         monkeypatch.setattr(sp, "pre_screen_quotes", lambda q, args: q)
         monkeypatch.setattr(sp, "prefetch_finance_all", lambda codes: {})
-        monkeypatch.setattr(sp, "prefetch_kline_all", lambda codes: {})
+        monkeypatch.setattr(sp, "prefetch_kline_after_close", lambda codes: ({}, [], []))
         monkeypatch.setattr(
             sp,
             "analyze_code_phase1",
@@ -95,7 +95,7 @@ class TestDataPrefetchEvents:
             lambda codes: [{"code": "sh600000", "amount": "100"}],
         )
         monkeypatch.setattr(sp, "prefetch_finance_all", lambda codes: {})
-        monkeypatch.setattr(sp, "prefetch_kline_all", lambda codes: {})
+        monkeypatch.setattr(sp, "prefetch_kline_after_close", lambda codes: ({}, [], []))
         monkeypatch.setattr(
             sp,
             "analyze_code",

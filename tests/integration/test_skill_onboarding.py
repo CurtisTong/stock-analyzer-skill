@@ -114,7 +114,21 @@ class TestInstall(unittest.TestCase):
         )
         self.assertIn("/stock-help", result.stdout)
         self.assertNotIn("/help", result.stdout)
-        self.assertFalse(any(directory.exists() for directory in self.dirs))
+        self.assertFalse(any(directory.exists() for directory in self.local + self.user))
+        self.assertEqual(sorted(p.name for p in self.dsh.iterdir()), SKILLS)
+
+    @unittest.skipUnless(shutil.which("node"), "未安装 Node.js")
+    def test_npm_keeps_user_skills_and_unrelated_links(self):
+        custom = self.dsh / "stock"
+        custom.mkdir(parents=True)
+        marker = custom / "personal.txt"
+        marker.write_text("用户内容")
+        unrelated = self.dsh / "unrelated"
+        unrelated.symlink_to("../other")
+        self.run_copy(shutil.which("node"), "install-plugin.js")
+        self.assertEqual(marker.read_text(), "用户内容")
+        self.assertTrue(unrelated.is_symlink())
+        self.assertTrue((self.dsh / "market" / "SKILL.md").is_file())
 
 
 class TestOnboardingExamples(unittest.TestCase):

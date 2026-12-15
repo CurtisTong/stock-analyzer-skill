@@ -1,7 +1,9 @@
 """
 买卖信号汇总。
-无内部依赖。
+依赖 config（RSI 阈值，唯一事实源）。
 """
+
+from config.rsi import get_rsi_config
 
 _LIMIT_UP_RETREAT = 20  # 涨停家数<20 判为退潮
 _LIMIT_DOWN_FREEZING = 50  # 跌停>50 判为冰点
@@ -62,6 +64,23 @@ def _generate_signals(features, market_breadth=None):
     kdj = features.get("kdj") or {}
     boll = features.get("bollinger") or {}
     rsi_data = features.get("rsi") or {}
+    rsi_signal_cfg = get_rsi_config()["signal"]
+    rsi_buy_threshold = rsi_signal_cfg["buy_candidate"]
+    rsi_sell_threshold = rsi_signal_cfg["sell_candidate"]
+    rsi_value = rsi_data.get("rsi", 50)
+    rsi_bottom_divergence = rsi_data.get("divergence") == "底背离(看涨)"
+    rsi_top_divergence = rsi_data.get("divergence") == "顶背离(风险提示)"
+    rsi_trend_pullback = bool(rsi_data.get("trend_pullback"))
+    rsi_vol_bucket = rsi_data.get("volatility_bucket")
+    rsi_low_vol = rsi_vol_bucket == "low"
+    rsi_distortion = rsi_data.get("distortion") or {}
+    # §5.1/§5.5：连续同向板（persistent）**或** RSI 触 100/0（extreme）都属于情绪极端，
+    # 两者都要抑制反转信号。旧实现只消费 persistent，extreme 成了死字段——RSI 极端但
+    # 无连板时仍会输出"RSI超卖/超买"反转信号，与技术报告的失真警告自相矛盾。
+    rsi_distorted = bool(rsi_distortion.get("persistent")) or bool(rsi_distortion.get("extreme"))
+    rsi_quality = rsi_data.get("quality") or {}
+    rsi_quality_degraded = list(rsi_quality.get("degraded") or [])
+    rsi_oversold_confirmed = rsi_value < rsi_buy_threshold and (rsi_bottom_divergence or rsi_trend_pullback)
     vol = features.get("volume") or {}
     vol_price = vol.get("volume_price", "")
     vol_vp = vol.get("volume_price_signal", 0)
@@ -114,8 +133,7 @@ def _generate_signals(features, market_breadth=None):
     # 导致 K 在中性区(20~80)金叉时 buy=[] 但 kdj_golden_cross=True，两层冲突。
     # 保留字段名与返回结构不变，补一条弱参考买点使两层一致；
     # "金叉+超买"不属于中性区，仍由卖出侧按超买口径处理。
-    if (not kdj.get("钝化") and "金叉" in kdj_signal
-            and "超卖" not in kdj_signal and "超买" not in kdj_signal):
+    if not kdj.get("钝化") and "金叉" in kdj_signal and "超卖" not in kdj_signal and "超买" not in kdj_signal:
         buy.append("KDJ金叉(中性区,参考弱)")
     if boll.get("position", 0.5) < 0.2 and "收窄" in boll.get("bandwidth_desc", ""):
         # 回测落地：低波动股极度收窄无变盘放大（茅台/招行 3.4% vs 宁德 10.3%），
@@ -124,12 +142,19 @@ def _generate_signals(features, market_breadth=None):
             buy.append("BOLL下轨+收窄(低波动,变盘参考弱)")
         else:
             buy.append("BOLL下轨+收窄(变盘)")
-    # RSI超卖：下跌趋势中降级
-    if rsi_data.get("rsi", 50) < 35:
-        if is_downtrend:
-            buy.append(f"RSI超卖({rsi_data.get('rsi')})-下跌趋势待确认")
+    # RSI：P1 起不再把"超卖"单独当买入信号——
+    # 底背离/趋势回调作为独立确认项；超卖仅作"需确认"候选；顶背离不作卖出。
+    if rsi_bottom_divergence:
+        buy.append("RSI底背离(辅助确认)")
+    if rsi_trend_pullback:
+        buy.append("RSI趋势回调(需T+1确认)")
+    if rsi_value < rsi_buy_threshold and not rsi_distorted:
+        if rsi_low_vol:
+            buy.append(f"RSI超卖({rsi_value})-低波不适用反转")
+        elif is_downtrend:
+            buy.append(f"RSI超卖({rsi_value})-下跌趋势待确认")
         else:
-            buy.append(f"RSI超卖({rsi_data.get('rsi')})")
+            buy.append(f"RSI超卖({rsi_value},需确认)")
     if vol_vp == 1 and "放量上涨" in vol_price:
         buy.append("放量上涨(资金介入)")
     # 连续缩量信号（作手新一建议）
@@ -141,8 +166,20 @@ def _generate_signals(features, market_breadth=None):
         buy.append(f"均线止跌({ma_stop.get('type')})")
 
     # 趋势警告：当存在出货信号时，超卖信号不可靠
-    if is_downtrend and (rsi_data.get("rsi", 50) < 35 or "超卖" in kdj.get("signal", "")):
+    if is_downtrend and (rsi_data.get("rsi", 50) < rsi_buy_threshold or "超卖" in kdj.get("signal", "")):
         sell.append("⚠️下跌趋势中超卖信号失效")
+
+    # 失真/数据质量警告（P1 §5.5：必须显式，不能静默）
+    if rsi_distorted:
+        streak = max(int(rsi_distortion.get("limit_up_streak", 0)), int(rsi_distortion.get("limit_down_streak", 0)))
+        if streak >= 2:
+            sell.append(f"⚠️连续涨跌停失真({streak}连板)，RSI 反转信号不可靠")
+        else:
+            sell.append("⚠️RSI 极端值失真(触及 100/0)，反转信号不可靠")
+    if "raw_adjust" in rsi_quality_degraded:
+        sell.append("⚠️复权数据降级，RSI 结论可信度下降")
+    if "suspension_gap" in rsi_quality_degraded:
+        sell.append("⚠️停牌/缺失交易日缺口，RSI 可能含复牌跳空")
 
     # 缠论买卖点信号
     chan_data = features.get("chan_theory") or {}
@@ -210,8 +247,7 @@ def _generate_signals(features, market_breadth=None):
         sell.append(f"KDJ{kdj.get('signal')}")
     if boll.get("position", 0.5) > 0.8:
         sell.append("BOLL触及上轨")
-    if rsi_data.get("rsi", 50) > 70:
-        sell.append(f"RSI超买({rsi_data.get('rsi')})")
+    # P1：RSI>70 不再进卖出列表（E1 证明中期无效；仅弱势 1 日避险，交报告层提示）
     if vol_vp == -1 and "出货" in vol_price:
         sell.append("放量下跌(主力出货)")
     # 竹节法卖点（最高价未新高->减仓 / 最低价创新低->清仓）
@@ -236,8 +272,19 @@ def _generate_signals(features, market_breadth=None):
         "kdj_overbought": not kdj_dunhua and "超买" in kdj.get("signal", ""),
         "boll_lower_band": boll.get("position", 0.5) < 0.2,
         "boll_upper_band": boll.get("position", 0.5) > 0.8,
-        "rsi_oversold": rsi_data.get("rsi", 50) < 35,
-        "rsi_overbought": rsi_data.get("rsi", 50) > 70,
+        "rsi_oversold": rsi_value < rsi_buy_threshold,
+        "rsi_oversold_suppressed": rsi_value < rsi_buy_threshold and rsi_distorted,
+        "rsi_overbought": rsi_value > rsi_sell_threshold,
+        "rsi_oversold_confirmed": rsi_oversold_confirmed,
+        "rsi_bottom_divergence": rsi_bottom_divergence,
+        "rsi_top_divergence": rsi_top_divergence,
+        "rsi_trend_pullback": rsi_trend_pullback,
+        "rsi_volatility_bucket": rsi_vol_bucket,
+        # 两个字段分别报告原始标记（诊断用），合并后的抑制结论用 rsi_distorted 表示
+        "rsi_distortion_persistent": bool(rsi_distortion.get("persistent")),
+        "rsi_distortion_extreme": bool(rsi_distortion.get("extreme")),
+        "rsi_distorted": rsi_distorted,
+        "rsi_quality_degraded": rsi_quality_degraded,
         "volume_inflow": vol_vp == 1 and "放量上涨" in vol_price,
         "volume_outflow": vol_vp == -1 and "出货" in vol_price,
         "is_downtrend": is_downtrend,

@@ -1,7 +1,7 @@
 ---
 name: backtest
 description: 策略回测。用于验证选股策略的历史表现、比较策略与基准、分析收益和最大回撤、优化权重或做滚动样本外验证。仅问回测概念或指标含义时用 learn。
-version: 1.33.1
+version: 1.35.0
 allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/references/*.md) Read(./experts/*.md)
 ---
 
@@ -28,15 +28,16 @@ allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/referen
 /backtest --codes 600519,000858,300750       # 指定股票池
 /backtest --optimize                         # 优化权重（目标最大化夏普比率）
 /backtest --walk-forward                     # Walk-forward 滚动窗口 OOS 验证
+/backtest --walk-forward --oos-end-date 2026-11-27  # 历史截止（= --eval-end-date 同义别名）：日期轴与评估窗口只取到该日，不要求当日有收盘 bar
 /backtest --all --scenarios                  # 各策略近 1/3/6 月的多窗口对比
 /backtest --capital 100000 --commission 0.00025  # 成本参数（v1.25+：本金/佣金/印花税/滑点/最低佣金）
 ```
 
 ## 数据完整性字段（P0-4b）
 
-`--json` 输出可能含前置进度行，解析实际 JSON 对象。单策略、权重优化和滚动验证检查顶层 `data_quality`。包装器将 `error` 或缺少 `total_return_pct` 判为 `kline` 失败；不同模式的指标字段不同，先核对错误和返回结构，不凭该标记推断故障原因。`conclusions_allowed=false` 时只报告事实和缺口，不给仓位或交易判断。
+`--json` 模式从标准输出解析 JSON，进度和警告查看标准错误。核对退出码、`error`、`data_quality` 和 `data_warnings`。有效结果按模式区分：单策略检查 `total_return_pct`；滚动验证要求有效窗口及 `oos_total_return_pct`；权重优化要求非空 `all_results` 和有效的 `best_sharpe`（`-999` 是失败标记）。`conclusions_allowed=false` 时只报告事实和缺口，不给仓位或交易判断。
 
-`--all --json` 返回以策略名为键的对象，没有统一的 `data_quality`。逐项检查 `error`、指标、降级和验证状态，失败项不当作零收益。
+`--all --json` 成功时返回按策略名索引的对象和 `disclaimer`，不把免责声明当作策略。若无有效策略，程序以状态码 1 退出，检查 `error_code` 和 `strategies`。逐项核对失败、指标、降级和验证状态，失败项不当作零收益。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 
@@ -108,6 +109,7 @@ quality_value         +15.20   2.10    2.60    0.55    -7.50   61.9
 - 数据源失败时报告缺口，不臆造历史价格。`conclusions_allowed=false` 时仅列事实和待核项。
 - 收益与回撤按含费用的每日净值解释。提前退出按现金计，延迟成交可能推迟组合调仓。注明期末未平仓估值、交易假设及基准口径，失败结果不能当作零收益。
 - `cross_pool_verified` 表示股票池成员和表现通过跨池检查。两池重合度按实际名单交并比计算，达到 80% 即不通过。多股票脚本始终保留 `in_sample`，没有独立时间样本外证据。滚动验证单列有效窗口与失效情景，详见[策略验证](../../docs/strategy-validation.md)。
+- 单一区间只说明该样本表现。判断跨市场稳健性需要不同市场环境的可核实样本和样本外结果。
 
 ## 辅助专家引用
 
