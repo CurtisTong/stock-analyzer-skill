@@ -46,8 +46,6 @@ def detect_gaps(opens, highs, lows, closes, lookback=60):
         prev_high, prev_low = highs[i - 1], lows[i - 1]
         cur_high, cur_low = highs[i], lows[i]
 
-        gap_type = None
-        top = bottom = None
         if cur_low - prev_high > _EPS:
             # 向上跳空：今日低点高于昨日高点，缺口 = [昨高, 今低]
             gap_type = "up"
@@ -56,8 +54,7 @@ def detect_gaps(opens, highs, lows, closes, lookback=60):
             # 向下跳空：今日高点低于昨日低点，缺口 = [今高, 昨低]
             gap_type = "down"
             top, bottom = prev_low, cur_high
-
-        if gap_type is None:
+        else:
             continue
 
         # 回补判定：从形成日的下一根开始，取首次满足的索引

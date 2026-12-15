@@ -276,7 +276,7 @@ def _cboe_payload_is_dirty(data: dict) -> bool:
         return False
 
 
-def _cboe_vix() -> tuple[float | None, str | None, bool] | None:
+def _cboe_vix() -> tuple[float | None, str, bool] | None:
     """VIX 指数点（CBOE 官方延迟报价，delay_minutes=15）。
 
     返回 ``(value, 原始报价时间 last_trade_time, dirty)``，时间保持美东本地原样，
@@ -396,7 +396,7 @@ def _sina_futures_realtime(code: str, price_idx: int, settle_idx: int, date_idx:
             headers={"Referer": "https://finance.sina.com.cn", "User-Agent": "Mozilla/5.0"},
         )
         raw = urllib.request.urlopen(req, timeout=5).read().decode("gbk", errors="replace")
-        m = re.search(r'hq_str_' + re.escape(code) + r'="([^"]*)"', raw)
+        m = re.search(r"hq_str_" + re.escape(code) + r'="([^"]*)"', raw)
         if not m or not m.group(1):
             return None
         parts = m.group(1).split(",")
@@ -509,9 +509,7 @@ def fetch_alumina() -> dict | None:
     return fetch_commodity_sina("alumina", "alumina_cny_t")
 
 
-def fetch_aluminum_alumina_spread(
-    aluminum: dict | None = None, alumina: dict | None = None
-) -> dict | None:
+def fetch_aluminum_alumina_spread(aluminum: dict | None = None, alumina: dict | None = None) -> dict | None:
     """电解铝冶炼价差（L2 简化口径）= 铝价 − 1.92 × 氧化铝价。
 
     - 1.92 为吨铝耗氧化铝行业简化系数，未扣电力/预焙阳极（L3 完全成本留二期）。
@@ -838,9 +836,9 @@ def fetch_vix() -> dict | None:
         tencent_val, tencent_ts = _tencent_us_index_get_with_ts("^VIX")
         if tencent_val is not None:
             try:
-                quote_utc = assert_fresh(
-                    tencent_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.tencent"
-                )
+                if tencent_ts is None:
+                    raise StaleDataError(f"缺少原始报价时间戳: {tencent_ts!r}")
+                quote_utc = assert_fresh(tencent_ts, max_age=VIX_MAX_AGE_SECONDS, source_tz=_ET, label="vix.tencent")
             except StaleDataError as e:
                 log_silent_fallback("macro_indicators.fetch_vix.tencent_stale", e)
                 tencent_val = None  # 过期值一律不采用，也不回退 as_of=now
@@ -1243,22 +1241,12 @@ def fetch_all() -> dict:
                 macro["lithium_carbonate_cny_t"]["source"] if macro["lithium_carbonate_cny_t"] else None
             ),
             "aluminum_cny_t": (macro["aluminum_cny_t"]["value"] if macro["aluminum_cny_t"] else None),
-            "aluminum_cny_t_source": (
-                macro["aluminum_cny_t"]["source"] if macro["aluminum_cny_t"] else None
-            ),
-            "aluminum_percentile_1y": (
-                macro["aluminum_cny_t"].get("percentile") if macro["aluminum_cny_t"] else None
-            ),
+            "aluminum_cny_t_source": (macro["aluminum_cny_t"]["source"] if macro["aluminum_cny_t"] else None),
+            "aluminum_percentile_1y": (macro["aluminum_cny_t"].get("percentile") if macro["aluminum_cny_t"] else None),
             "alumina_cny_t": (macro["alumina_cny_t"]["value"] if macro["alumina_cny_t"] else None),
-            "alumina_cny_t_source": (
-                macro["alumina_cny_t"]["source"] if macro["alumina_cny_t"] else None
-            ),
-            "alumina_percentile_1y": (
-                macro["alumina_cny_t"].get("percentile") if macro["alumina_cny_t"] else None
-            ),
-            "al_alumina_spread_cny_t": (
-                macro["al_alumina_spread"]["value"] if macro["al_alumina_spread"] else None
-            ),
+            "alumina_cny_t_source": (macro["alumina_cny_t"]["source"] if macro["alumina_cny_t"] else None),
+            "alumina_percentile_1y": (macro["alumina_cny_t"].get("percentile") if macro["alumina_cny_t"] else None),
+            "al_alumina_spread_cny_t": (macro["al_alumina_spread"]["value"] if macro["al_alumina_spread"] else None),
             "al_alumina_spread_cny_t_source": (
                 macro["al_alumina_spread"]["source"] if macro["al_alumina_spread"] else None
             ),
@@ -1268,9 +1256,7 @@ def fetch_all() -> dict:
             "al_alumina_spread_ratio": (
                 macro["al_alumina_spread"].get("ratio") if macro["al_alumina_spread"] else None
             ),
-            "al_alumina_spread_note": (
-                macro["al_alumina_spread"].get("note") if macro["al_alumina_spread"] else None
-            ),
+            "al_alumina_spread_note": (macro["al_alumina_spread"].get("note") if macro["al_alumina_spread"] else None),
         },
         "leverage": {
             "margin_balance_total_yi": (

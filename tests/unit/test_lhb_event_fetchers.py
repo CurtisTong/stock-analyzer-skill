@@ -28,6 +28,8 @@ from typing import Any
 
 import pytest
 
+from common.exceptions import ParseError
+
 # ═══════════════════════════════════════════════════════════════
 # 辅助：构造 mock http_get
 # ═══════════════════════════════════════════════════════════════
@@ -379,15 +381,14 @@ class TestEarningsCalendarFetcher:
 
         assert result is None
 
-    def test_json_decode_failure_returns_none(self, monkeypatch):
-        """非 JSON -> None。"""
+    def test_json_decode_failure_raises(self, monkeypatch):
+        """无效响应应由熔断器计为失败。"""
         import fetchers.event.eastmoney_event as mod
 
         monkeypatch.setattr(mod, "http_get", _make_json_getter(b"<<<garbage"))
 
-        result = mod.EarningsCalendarFetcher().fetch("")
-
-        assert result is None
+        with pytest.raises(ParseError):
+            mod.EarningsCalendarFetcher().fetch("")
 
     def test_pagination_accumulates_pages(self, monkeypatch):
         """回归：pages=2，累积两页记录。"""
@@ -548,8 +549,7 @@ class TestShareholderChangeFetcher:
 class TestPerformanceForecastFetcher:
     """业绩预告数据源（#10）。
 
-    注意：该 fetcher 的 _fetch_all_pages 与 lhb/event 不同--
-    用 "result" not in data 判断（而非 success 字段）。
+    预告允许省略 success 字段，但必须有有效的 result.data。
     """
 
     def test_no_code_returns_none(self, monkeypatch):
@@ -661,30 +661,13 @@ class TestPerformanceForecastFetcher:
 
         assert result is None
 
-    def test_no_result_key_returns_none(self, monkeypatch):
-        """响应无 result 字段 -> None（与 lhb/event 的 success 检查不同）。"""
+    @pytest.mark.parametrize("payload", [{"success": True}, b"not json at all"])
+    def test_invalid_response_raises(self, monkeypatch, payload):
         import fetchers.event.performance_forecast as mod
 
-        payload = {"success": True}
         monkeypatch.setattr(mod, "http_get", _make_json_getter(payload))
-
-        result = mod.PerformanceForecastFetcher().fetch("sh600519")
-
-        assert result is None
-
-    def test_json_decode_failure_returns_none(self, monkeypatch):
-        """非 JSON -> _fetch_all_pages 中断返回空列表 -> fetch 返回 None。
-
-        注意：performance_forecast.fetch 用 except Exception 兜底返回 None，
-        而非向上抛出（与 lhb/event 的 re-raise 行为不同）。
-        """
-        import fetchers.event.performance_forecast as mod
-
-        monkeypatch.setattr(mod, "http_get", _make_json_getter(b"not json at all"))
-
-        result = mod.PerformanceForecastFetcher().fetch("sh600519")
-
-        assert result is None
+        with pytest.raises(ParseError):
+            mod.PerformanceForecastFetcher().fetch("sh600519")
 
     def test_pagination_accumulates_pages(self, monkeypatch):
         """回归：pages=2，累积两页记录。"""

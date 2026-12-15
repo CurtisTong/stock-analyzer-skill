@@ -515,6 +515,67 @@ class TestExpertWeightMirror:
 class TestDebateProductionLoop:
     """run_debate 必须有生产调用方，且落库可控。"""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_calibration(self, monkeypatch, tmp_path):
+        import experts.calibration as cal
+
+        monkeypatch.setattr(cal, "_CALIBRATION_FILE", tmp_path / "calibration.json")
+
+    @pytest.mark.parametrize("mode, count", [("long", 5), ("short", 3)])
+    def test_explicit_group_cli(self, mode, count, monkeypatch, capsys):
+        import sys
+        from scripts.dev import experts_cli as cli
+
+        monkeypatch.setattr(cli, "build_stock_data", lambda code: ({}, {}))
+        monkeypatch.setattr(
+            cli, "score_expert_precise", lambda *a: {"score": 80, "direction": "强烈看多", "method": "mock"}
+        )
+        args = ["experts_cli.py", "sh600000", "--debate", "--no-record", f"--{mode}"]
+        monkeypatch.setattr(sys, "argv", args + ["-j"])
+        assert cli.main() == 0
+        out = json.loads(capsys.readouterr().out)[0]
+        assert out["group"] == f"{mode}_term"
+        assert out["votes"]["bull"] == out["votes"]["total"] == count
+        assert out["abstained"] == 0 and out["direction"] == "强烈看多"
+        assert out["position"]["position_pct"] == 20
+        assert out["_pred_id"] is None and "long_weight" not in out
+        monkeypatch.setattr(sys, "argv", args)
+        assert cli.main() == 0
+        text = capsys.readouterr().out
+        assert "组内汇总" in text and "全部弃权" not in text
+
+    def test_real_abstentions_and_risk_survive_dispatch(self, monkeypatch):
+        import experts.calibration as cal
+        from experts.decide import run_debate
+        from experts.formatter import format_group_output
+
+        recorded = []
+        monkeypatch.setattr(cal, "record_prediction", lambda **kw: recorded.append(kw) or "pred")
+        votes = [_expert("a", 80), _abstain("b")]
+        out = run_debate("mock", votes, group="long_term", veto_results={"a": {"风险": True}})
+        assert out["votes"]["total"] == 1 and out["abstained"] == 1
+        assert out["avg_score"] == 20 and out["direction"] == "强烈看空"
+        assert recorded[0]["expert_scores"] == {"a": 80}
+        assert votes[0]["score"] == 80
+        assert "弃权人数: 1" in format_group_output(out)
+        empty = run_debate("mock", [_abstain("b")], group="long_term")
+        assert empty["abstained"] == 1 and empty["votes"]["total"] == 0
+        assert empty["direction"] == "中性" and empty["position"]["position_pct"] == 0
+        assert len(recorded) == 1 and "弃权" in format_group_output(empty)
+        full = run_debate("mock", votes + [_abstain("s", "short_term")], record=False)
+        assert full["abstained"] == 2 and full["direction"] == "中性"
+        assert "短线组全部弃权" in " ".join(full["notes"])
+
+    def test_degraded_technical_data_stops_debate(self, monkeypatch):
+        from scripts.dev import experts_cli as cli
+
+        quality = {"status": "degraded", "conclusions_allowed": False}
+        monkeypatch.setattr(cli, "build_stock_data", lambda code: ({}, {"tech": {"data_quality": quality}}))
+        monkeypatch.setattr(cli, "score_expert_precise", lambda *a: pytest.fail("降级后不应评分"))
+        out = cli.run_debate_for_stock("mock", group_filter="short")
+        assert out["error"] and out["_pred_id"] is None and out["data_quality"] == quality
+        assert "direction" not in out and "position" not in out
+
     def test_cli_exposes_debate_mode(self):
         """experts_cli 必须提供 --debate 入口（此前 run_debate 无生产调用方）。"""
         import importlib

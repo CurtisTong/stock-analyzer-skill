@@ -148,13 +148,13 @@ def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
             # 若缓存 to_dict()（已归一化）再读回会双重归一化：total_cap 1696.94 亿
             # -> /1e8 -> 1.7e-5 亿，amount 1.72e9 元 -> ×10000 -> 1.72e13 元。
             # 见 get_finance() 同款模式（缓存 result 而非 to_dict()）。
-            return _dict_to_quote(cached)
+            return _dict_to_quote(cached, code)
 
     result = _quote_manager.fetch(code)
     if result is None or not isinstance(result, dict):
         return None
 
-    quote = _dict_to_quote(result)
+    quote = _dict_to_quote(result, code)
 
     if use_cache and quote.has_basic_data():
         # 缓存 fetcher 原始 dict（未归一化），读取时由 _dict_to_quote 单次归一化，
@@ -265,7 +265,7 @@ def get_kline(
     # P0-2：显式要求复权口径时把它编入缓存键，前复权/不复权互不污染。
     # 默认 adjust="" 保持旧键语义（不破坏既有缓存与调用方）。
     requested_adjust = (adjust or "").strip().lower()
-    key_params = {"scale": scale, "datalen": datalen}
+    key_params: dict[str, int | str] = {"scale": scale, "datalen": datalen}
     if requested_adjust:
         key_params["adjust"] = requested_adjust
     key = cache.cache_key_for_stock("kline", code, **key_params)
@@ -321,9 +321,7 @@ def get_kline(
                 code,
             )
         else:
-            cache_records = [
-                {**r, "adjust": _infer_kline_adjust(r)} if isinstance(r, dict) else r for r in records
-            ]
+            cache_records = [{**r, "adjust": _infer_kline_adjust(r)} if isinstance(r, dict) else r for r in records]
             cache.set_json(key, cache_records)
 
     return bars
@@ -493,7 +491,7 @@ def _resolve_industry(d: dict, quote_code: str) -> str:
         return ""
 
 
-def _dict_to_quote(d: dict) -> Quote:
+def _dict_to_quote(d: dict, requested_code: str = "") -> Quote:
     """将 fetcher 返回的原始 dict 转为 Quote。
 
     volume/amount 归一化在此统一进行（单一真相源）：各 quote fetcher 保留
@@ -506,7 +504,8 @@ def _dict_to_quote(d: dict) -> Quote:
 
     to_float, to_int = _get_common_helpers()
     source = d.get("source", "")
-    quote_code = d.get("code", "")
+    # 解析层可能丢失或改写交易所前缀（腾讯返回裸码），请求代码已归一化，优先采用
+    quote_code = requested_code or d.get("code", "")
     # P1-7：最小数据源标记必须透传，否则 THS 的 0 占位估值会被当真实值。
     # 最小源未显式给 is_realtime 时按非实时处理（K 线端点天然非实时）。
     is_minimal = bool(d.get("is_minimal", False))

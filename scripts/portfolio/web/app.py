@@ -25,11 +25,11 @@ import time
 import webbrowser
 from datetime import datetime
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from typing import Optional, cast
 from urllib.parse import parse_qs, urlparse
 
+from .. import PortfolioManager
 from .dispatch import dispatch
 from .templates import INDEX_HTML_TEMPLATE
 from .utils import (
@@ -41,7 +41,6 @@ from .utils import (
     _get_pm,
     _log_lock,
     _notify_async,
-    _notify_enabled,
     _ok,
     _reset_pm_for_tests,
     _server_start,
@@ -96,9 +95,14 @@ _rate_limit_lock = threading.Lock()
 _rate_limit_history: dict[str, list[float]] = {}  # 鉴权主体 -> list[timestamp]
 
 
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    portfolio: PortfolioManager
+
+
 class Handler(BaseHTTPRequestHandler):
     """HTTP 请求处理器。"""
 
+    server: ThreadingHTTPServer
     server_version = f"PortfolioWeb/{VERSION}"
     sys_version = ""
 
@@ -325,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
             from .utils import _lock
 
             with _lock:
-                pm = _get_pm()
+                pm = self.server.portfolio
                 if body.get("action") == "reduce_position" and body.get("code"):
                     p = pm.get_position(body["code"])
                     if p:
@@ -341,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         status = HTTPStatus.OK if result.get("ok") else self._status_from_error(result)
         self._write_json(status, result)
 
-        if result.get("ok") and body.get("action"):
+        if result.get("ok") and body.get("action") and not pm.is_virtual:
             title, body_text = _format_notify(body["action"], result, body)
             # 稳定去重 key：剔除动态数量/价格，保留 action+code
             throttle_key = f"portfolio_web:{body['action']}:{body.get('code', '')}"
@@ -360,16 +364,19 @@ class Handler(BaseHTTPRequestHandler):
         from .utils import _lock
 
         with _lock:
-            pm = _get_pm()
+            pm = self.server.portfolio
             is_example = pm.is_example
-        nm = _get_notifier()
+        from .utils import _notify_enabled
+
+        nm = _get_notifier() if not pm.is_virtual else None
         payload = {
             "ok": True,
             "version": VERSION,
             "uptime_sec": round(time.time() - _server_start, 1),
             "example": is_example,
+            "virtual": pm.is_virtual,
             "notify": {
-                "enabled": _notify_enabled,
+                "enabled": _notify_enabled and not pm.is_virtual,
                 "channels": nm.get_active_channels() if nm else [],
             },
         }
@@ -377,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_index(self):
         """首页。"""
-        pairs = _collect_code_name_map()
+        pairs = _collect_code_name_map(self.server.portfolio)
         datalist = "\n".join(
             (
                 f'<option value="{html.escape(c)}">{html.escape(c)} — {html.escape(n)}</option>'
@@ -392,10 +399,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_list(self):
         """列表接口（附带实时行情）。"""
-        from .utils import _lock, _virtual_mode
+        from .utils import _lock
 
         with _lock:
-            pm = _get_pm()
+            pm = self.server.portfolio
             data = pm.to_dict()
             summary = pm.summary()
 
@@ -471,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                 "positions": enriched_positions,
                 "watchlist": enriched_watchlist,
                 "summary": summary,
-                "virtual": _virtual_mode,
+                "virtual": pm.is_virtual,
             },
         }
         self._write_json(HTTPStatus.OK, payload)
@@ -486,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             with _lock:
-                pm = _get_pm()
+                pm = self.server.portfolio
                 pos = pm.get_position(code)
                 watch = pm.get_watch(code)
         except ValidationError:
@@ -501,15 +508,13 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_trades(self):
         """交易日志接口。"""
         try:
-            from portfolio.trade_log import TradeLog
-
-            tl = TradeLog()
-            history = tl.query()
+            tl = self.server.portfolio.trade_log()
+            history = tl.query(limit=50)
             stats = tl.stats()
             payload = {
                 "ok": True,
                 "data": {
-                    "history": history[-50:],  # 最近 50 条
+                    "history": history,
                     "stats": stats,
                 },
             }
@@ -540,7 +545,11 @@ def make_server(host: str, port: int, data_file: Optional[str] = None, virtual: 
     _reset_pm_for_tests()
     _rebuild_allowed_origins(host, port)
     ThreadingHTTPServer.allow_reuse_address = True
-    return ThreadingHTTPServer((host, port), Handler)
+    # 每个服务固定账户，后续启动其他端口不会切换已有请求的读写目标。
+    pm = _get_pm()
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.portfolio = pm
+    return server
 
 
 def main():
@@ -595,7 +604,7 @@ def main():
 
     bound_host, bound_port = cast("tuple[str, int]", server.server_address)
     token = _ensure_token()
-    mode_label = "虚拟持仓（模拟盘）" if args.virtual else "实盘持仓"
+    mode_label = "虚拟持仓（模拟盘）" if server.portfolio.is_virtual else "实盘持仓"
     is_public = args.host == "0.0.0.0"
     # 公网绑定时不在 stdout 打印完整 token（HTTP 明文可被同网段嗅探），
     # 仅提示访问方式与 token 文件位置；本机绑定可带 token 便于直接打开。
@@ -619,10 +628,7 @@ def main():
         f"  Token: {token[:8]}…（完整 token 见 ~/.config/stock-analyzer/portfolio_web.token）",
         flush=True,
     )
-    print(
-        f"  数据文件: {args.data_file or Path(__file__).parent.parent.parent / 'data' / 'portfolio.json'}",
-        flush=True,
-    )
+    print(f"  数据文件: {server.portfolio.data_path}", flush=True)
 
     if not args.no_open:
         url = f"http://{bound_host}:{bound_port}/?token={token}"
@@ -634,8 +640,8 @@ def main():
 
     import portfolio.web.utils as _utils
 
-    if args.notify:
-        _utils._notify_enabled = True
+    _utils._notify_enabled = args.notify and not server.portfolio.is_virtual
+    if _utils._notify_enabled:
         nm = _get_notifier()
         if nm:
             channels = nm.get_active_channels()

@@ -24,7 +24,7 @@
 
 ## 🗺️ 4 个组合使用场景
 
-> **逐级加深，别跳级**：`quick`（3 分钟看结论）→ `full`（+板块与风险收益比）→ `debate`（+专家投票）→ `technical`（+指标体系）→ `research`（+财务建模）。每升一级只新增 1 个概念；不熟悉上一级时先别往下跳。
+> **按问题选深度**：想快速看要点用 `quick`，需要五层证据用 `full`，想看专家分歧用 `debate`，只看指标用 `technical`，财务建模或完整研究用 `research`。可以直接描述任务，无需逐级执行。
 
 ### 场景 A：自上而下选股（最常用）
 
@@ -172,7 +172,7 @@ stock debate → research financial → research report
 /stock sh600989 full
 ```
 
-返回：五层分析（基本面/估值/技术面/板块/风险收益比）。
+返回：五层分析（基本面/估值/技术面/板块/风险收益比），包括支持判断的证据、相反信号和失效条件，无需再追问“展开”。
 
 ### debate 模式（专家辩论）
 
@@ -182,7 +182,7 @@ stock debate → research financial → research report
 /stock sh600989 debate 短线    # 仅短线组（题材龙头/情绪技术/动量派）
 ```
 
-返回：五层分析 + 专家圆桌多空辩论 + 最终折中方案。长线/短线子模式仅调用对应组别专家。
+返回：五层分析、投票、关键分歧和风险。只指定长线或短线时仅讨论该组。也可直接说“请长短线专家讨论 sh600989”，自然语言试算默认不写预测；正式 `debate` 命令会在数据允许时记录预测。若安装包未提供量化圆桌工具，会说明局限，定性观点与真实投票分开。
 
 ## 大盘复盘 (/market)
 
@@ -243,7 +243,7 @@ stock debate → research financial → research report
 
 ## 持仓管理 (/portfolio)
 
-命令格式：`/portfolio [health|rebalance|compare]`
+命令格式：`/portfolio [health|daily|attribution|stress|profile|rebalance]`
 
 ### 自定义持仓
 
@@ -261,6 +261,17 @@ cp scripts/data/portfolio_example.json scripts/data/portfolio.json
 ```
 
 返回：持仓实时涨跌、仓位/板块集中度、风险预警。
+
+### daily 模式（组合日报）
+
+收盘后用 `/portfolio daily` 同时查看风险提示、当前持仓的区间贡献和假设情景损失。命令行可指定窗口和账户。
+
+```bash
+python3 scripts/portfolio_review.py daily --days 20 --risk-days 120
+python3 scripts/portfolio_review.py daily --virtual -j
+```
+
+默认按最近 20 根前复权日线的首末收盘价计算区间涨跌，按当前市值权重汇总。期间买卖、现金流和费用需要另查账户流水。压力测试默认回看 120 个收益日。两项分析与体检共享报价和日线，结果只读。首行显示数据完整性，`checks` 列出需要补齐的数据。示例账户不能用于判断实盘风险。
 
 ### rebalance 模式（调仓再平衡）
 
@@ -356,7 +367,7 @@ cp scripts/data/portfolio_example.json scripts/data/portfolio.json
 
 命令格式：`/backtest [--strategy 策略] [--all] [--days N]`
 
-验证选股策略的历史胜率和收益。
+可以说“用沪深 300 作基准，回测均衡策略近 60 天”。只问回测指标含义时会解释概念，不启动新回测。
 
 ```text
 /backtest                            # 默认均衡精选，60 天回测
@@ -377,7 +388,7 @@ python3 scripts/monitor.py --cleanup     # 清理过期缓存
 ```
 
 数据源故障转移与缓存管理工具，无持仓推送功能。持仓 CRUD 推送通过
-`/portfolio web --no-notify` 关闭。
+`/portfolio-web --no-notify` 关闭。
 
 ## 完整使用流程（自下而上 / 再平衡 / 研究报告）
 

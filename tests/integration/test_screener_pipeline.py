@@ -751,6 +751,12 @@ class TestDailyFeatures:
 class TestAnalyzeCode:
     """综合评分逻辑，mock K 线和财务数据。"""
 
+    @pytest.fixture(autouse=True)
+    def _factor_data(self, monkeypatch, sample_finance):
+        monkeypatch.setattr("business.screening_pipeline.fetch_finance_first", lambda code: sample_finance)
+        monkeypatch.setattr("strategies.factors.chip._get_cached_holders", lambda *args, **kwargs: [])
+        monkeypatch.setattr("data.event.get_events", lambda *args, **kwargs: {})
+
     def test_returns_all_fields(self, sample_quote, sample_finance, monkeypatch):
         # mock kline 和 finance 避免网络请求（下沉后 analyze_code 走 compute_features/fetch_finance_first）
         import business.screening_service as ss
@@ -771,7 +777,6 @@ class TestAnalyzeCode:
                 "closes": [],
             },
         )
-        monkeypatch.setattr(ss, "fetch_finance_first", lambda code: sample_finance)
 
         args = _make_args()
         result = analyze_code(sample_quote, "balanced", args)
@@ -819,7 +824,6 @@ class TestAnalyzeCode:
                 "closes": [],
             },
         )
-        monkeypatch.setattr(ss, "fetch_finance_first", lambda code: sample_finance)
 
         args = _make_args()
         result = analyze_code(sample_quote, "balanced", args)
@@ -857,7 +861,6 @@ class TestAnalyzeCode:
                 "closes": [],
             },
         )
-        monkeypatch.setattr(ss, "fetch_finance_first", lambda code: sample_finance)
 
         st_quote = {
             "code": "sh600001",
@@ -900,7 +903,7 @@ class TestAnalyzeCode:
                 "closes": [],
             },
         )
-        monkeypatch.setattr(ss, "fetch_finance_first", _should_not_be_called)
+        monkeypatch.setattr("business.screening_pipeline.fetch_finance_first", _should_not_be_called)
 
         args = _make_args()
         cache = {"sh600519": [sample_finance]}

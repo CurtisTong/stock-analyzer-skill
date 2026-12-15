@@ -3,6 +3,8 @@
 """
 
 import logging
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
@@ -113,11 +115,7 @@ def _exclude_event_factor(weights: dict) -> tuple[dict, bool]:
     if "event" not in weights:
         return dict(weights), False
     cleaned = {k: v for k, v in weights.items() if k != "event"}
-    numeric_keys = [
-        k
-        for k, v in cleaned.items()
-        if k not in ("label", "two_stage") and isinstance(v, (int, float))
-    ]
+    numeric_keys = [k for k, v in cleaned.items() if k not in ("label", "two_stage") and isinstance(v, (int, float))]
     total = sum(float(cleaned[k]) for k in numeric_keys)
     if total > 0:
         for k in numeric_keys:
@@ -263,47 +261,93 @@ def _total_cost_rate(
     return per_side * 2 + stamp_tax + slippage * 2
 
 
+def _rank_candidates(candidates, weights):
+    """复用选股截面标准化；保留原始 parts 供 IC 评估，情绪只用原始分。"""
+    from business.screening_service import normalize_factors_batch
+
+    parts = [row["parts"] for row in candidates]
+    if len(parts) >= 3:
+        # 选股 build_result_row 在归一化前保留一位小数。
+        parts = normalize_factors_batch(
+            [{k: round(v, 1) for k, v in raw.items() if k != "sentiment" and v is not None} for raw in parts]
+        )
+    for row, normalized in zip(candidates, parts):
+        score = 0.0
+        for key, weight in weights.items():
+            if key in ("label", "two_stage"):
+                continue
+            value = (row["parts"] if key == "sentiment" else normalized).get(key)
+            score += (50.0 if value is None else value) * weight
+        row["score"] = round(score, 1)
+    candidates.sort(key=lambda row: row["score"], reverse=True)
+
+
+def _daily_changes(values):
+    return [current / previous - 1 for previous, current in zip(values, values[1:])]
+
+
+def _position_values(row, bars, dates, start, due, budget, ctx, is_st):
+    """按买入预算建仓，持仓按收盘盯市，退出按成交价结算。返回相对期初的净值。"""
+    code = row["code"]
+    i = bisect_left(bars, dates[start], key=lambda bar: bar.day)
+    target = bisect_left(bars, dates[due], key=lambda bar: bar.day)
+    gross, duration, reason = _calc_return_with_stop_loss(
+        bars,
+        i,
+        target - i,
+        atr_multiplier=ctx.atr_stop_multiplier,
+        trailing_pct=ctx.trailing_stop_pct,
+        code=code,
+        is_st=is_st,
+    )
+    closed = reason != "unrealized"
+    exit_day = bars[i + duration].day if closed else None
+    end = bisect_left(dates, exit_day) if closed else len(dates) - 1
+    # 等额预算包含买入佣金与滑点，卖出费用按真实卖出金额独立计算。
+    amount = min(budget / (1 + ctx.commission + ctx.slippage), (budget - ctx.min_commission) / (1 + ctx.slippage))
+    entry = bars[i].close
+    proceeds = amount * (1 + gross)
+    sell_cost = (
+        (max(ctx.min_commission, proceeds * ctx.commission) + proceeds * (ctx.stamp_tax + ctx.slippage))
+        if closed
+        else 0.0
+    )
+    values = [1.0]
+    j = i
+    for day in dates[start + 1 : end + 1]:
+        if j + 1 < len(bars) and bars[j + 1].day == day:
+            j += 1
+        # 缺交易日沿用上一根收盘价，退出日用成交价替换收盘价。
+        value = proceeds - sell_cost if day == exit_day else amount * bars[j].close / entry
+        values.append(value / budget)
+    row.update(
+        entry_price=entry,
+        exit_date=exit_day,
+        exit_price=entry * (1 + gross) if closed else None,
+        exit_reason=reason,
+        holding_days=end - start,
+        buy_cost=budget - amount,
+        sell_cost=sell_cost,
+        return_pct=(values[-1] - 1) * 100,
+        daily_returns=_daily_changes(values),
+    )
+    return values
+
+
 def simulate_strategy(ctx: SimContext):
-    """
-    模拟策略收益（滚动窗口回测，无前瞻偏差）。
-
-    回测逻辑：
-    1. 获取所有候选股票的 K 线历史数据
-    2. 在每个可用的历史时点 T，仅用 T 及之前的数据计算因子得分
-    3. 选出 top_n 只股票，持有 holding_days 天
-    4. 用 T+1 ~ T+holding_days 的实际收益评估
-    5. 滚动窗口，重复上述过程
-
-    注意：财务数据使用回测开始前的最新快照（API 不支持历史快照），
-    quality 因子存在轻微前瞻偏差。valuation 和 liquidity 因子
-    基于历史 K 线价格计算，严格无前瞻。
-
-    修复：quality 因子现按 report_date + A 股披露延迟（90 天）
-    过滤，仅使用交易日 T 时已公开披露的财务数据，消除前瞻偏差。
-    若财务数据尚未披露（report_date + 90 天 > T），quality 因子置 0，
-    等效于该因子在回测早期不参与选股。
-
-    Args:
-        ctx: 回测上下文（strategy_name, codes, top_n, holding_days,
-             initial_capital, total_days, commission, stamp_tax, slippage, weights）
-
-    Returns:
-        回测结果 dict（可选披露键：factor_degradation / event_excluded_from_scoring /
-        survivorship_bias_disclosure，均为向后兼容的新增字段）
-    """
+    """按共同交易日截面选股，等额建仓，提前退出后持币至调仓日。"""
     strategy_name = ctx.strategy_name
-    codes = ctx.codes
+    codes = list(dict.fromkeys(normalize_quote_code(c) for c in ctx.codes))
     top_n = ctx.top_n
     holding_days = ctx.holding_days
     total_days = ctx.total_days
-    commission = ctx.commission
-    stamp_tax = ctx.stamp_tax
-    slippage = ctx.slippage
-    min_commission = ctx.min_commission
-    initial_capital = ctx.initial_capital
     weights = ctx.weights
-    atr_stop_multiplier = ctx.atr_stop_multiplier
-    trailing_stop_pct = ctx.trailing_stop_pct
+    if min(top_n, holding_days, total_days, ctx.initial_capital) <= 0:
+        return {
+            "error": "持股数、持有期、回测天数和本金必须为正",
+            "effective_universe_codes": [],
+            "effective_universe_size": 0,
+        }
 
     if weights is None:
         weights = get_strategy(strategy_name)
@@ -320,16 +364,16 @@ def simulate_strategy(ctx: SimContext):
         return get_kline(ncode, scale=240, datalen=datalen)
 
     kline_data = {}
-    # P2（幸存者偏差）：末根距今 30 天以上的股票被整体剔除，退市/长期停牌股
-    # 因此不会进入回测，收益会被系统性高估。此处**不改变选池逻辑**，只记录
-    # 排除数量并在结果中披露（报告可据此提示该偏差）。
+    # 末根陈旧过滤会排除退市或长期停牌股，报告中披露幸存者偏差。
     stale_days = 30
     stale_cutoff = (datetime.now() - timedelta(days=stale_days)).strftime("%Y-%m-%d")
 
     raw_kline = parallel_fetch_dict(codes, _fetch_kline, label="backtest:kline")
     for code, bars in raw_kline.items():
-        if bars and len(bars) >= min_history and bars[-1].day >= stale_cutoff:
-            kline_data[code] = bars
+        # 无有效收盘价的日期沿用上一估值，不作为可成交行情。
+        valid = [bar for bar in bars or [] if bar.close and bar.close > 0]
+        if len(valid) > min_history and valid[-1].day >= stale_cutoff:
+            kline_data[code] = valid
 
     survivorship_bias_disclosure = {
         "stale_days": stale_days,
@@ -337,16 +381,20 @@ def simulate_strategy(ctx: SimContext):
         "effective_count": len(kline_data),
         "excluded_count": len(codes) - len(kline_data),
         "note": (
-            f"末根 K 线距今 > {stale_days} 天或历史不足 {min_history} 根的代码被排除出股票池；"
+            f"末根 K 线距今 > {stale_days} 天或历史不足 {min_history + 1} 根的代码被排除出股票池；"
             "退市/长期停牌股不在样本内，存在幸存者偏差，回测收益可能被高估"
         ),
     }
 
-    if not kline_data:
-        return {
-            "error": "无法获取足够的 K 线数据",
-            "survivorship_bias_disclosure": survivorship_bias_disclosure,
-        }
+    # 恢复请求顺序，避免并发返回顺序改变同分时的入选名单。
+    universe = [code for code in codes if code in kline_data]
+    universe_info = {
+        "effective_universe_codes": universe,
+        "effective_universe_size": len(universe),
+        "survivorship_bias_disclosure": survivorship_bias_disclosure,
+    }
+    if not universe:
+        return {"error": "无法获取足够的 K 线数据", **universe_info}
 
     # ST 股识别（v1.25 复审修复）：ST 股涨跌停为 ±5%（主板），
     # 而引擎此前只有 10/20/30 三档 —— ST 主板股的 ±5% 涨停不会被识别为涨停，
@@ -377,7 +425,7 @@ def simulate_strategy(ctx: SimContext):
 
     finance_sources = set()
     finance_degraded = False
-    fin_results = parallel_fetch_dict(codes, _fetch_finance, label="backtest:finance")
+    fin_results = parallel_fetch_dict(universe, _fetch_finance, label="backtest:finance")
     for code, payload in fin_results.items():
         # 兼容旧签名（无 source/is_degraded）
         if len(payload) == 2:
@@ -393,39 +441,44 @@ def simulate_strategy(ctx: SimContext):
     # 指数级 regime 判定数据源（复用 kline_data，缺失时拉取一次）
     index_bars = _fetch_index_bars_for_backtest(kline_data)
 
-    # 滚动窗口回测
-    common_start_date = None
+    # 历史预热和抓取余量不计收益。eval_end 为最后一个估值点，禁止延期退出越界。
+    dates = sorted({bar.day for bars in kline_data.values() for bar in bars})
+    if ctx.eval_end is not None:
+        dates = dates[: ctx.eval_end + 1]
+    if len(dates) <= min_history:
+        return {"error": "评估窗口历史不足", **universe_info}
     for code, bars in kline_data.items():
-        if len(bars) >= min_history:
-            start_date = bars[min_history - 1].day
-            if common_start_date is None or start_date > common_start_date:
-                common_start_date = start_date
-
+        kline_data[code] = bars[: bisect_right(bars, dates[-1], key=lambda bar: bar.day)]
+    start = max(min_history, ctx.eval_start)
+    if ctx.eval_end is None:
+        start = max(start, len(dates) - 1 - total_days)
     all_selections = []
-    # P1-14：汇总逐期行情构造时的因子降维标记（缺市值/换手），最后统一披露。
     degraded_factors: set[str] = set()
-
-    for code, bars in kline_data.items():
-        if len(bars) < min_history + holding_days:
-            continue
-
-        fin_raw = fin_cache.get(code, [])
-        industry = industry_cache.get(code, "manufacturing")
-
-        i = min_history
-        # eval_end 上限 = len(bars)（datalen 不足时窗口截断，不越界）
-        eval_end = min(ctx.eval_end, len(bars)) if ctx.eval_end is not None else len(bars)
-        while i + holding_days <= eval_end:
-            if bars[i].day < common_start_date:
-                i += holding_days
+    portfolio_returns = []
+    portfolio_daily_returns = []
+    portfolio_period_daily_returns = []
+    period_dates = []
+    selection_details = []
+    capital = ctx.initial_capital
+    required = min(top_n, len(universe))
+    # 两阶段策略零调仓时，必须能区分"数据不足"与"硬过滤全部拒绝"。
+    two_stage = bool(get_strategy(strategy_name).get("two_stage"))
+    filter_evaluated = 0
+    filter_rejected = 0
+    filter_reasons: Counter = Counter()
+    while start + holding_days < len(dates):
+        date = dates[start]
+        due = start + holding_days
+        candidates = []
+        for code in universe:
+            bars = kline_data[code]
+            i = bisect_left(bars, date, key=lambda bar: bar.day)
+            if i < min_history or i == len(bars) or bars[i].day != date or bars[i].close <= 0:
                 continue
-
-            # 跳过涨跌停和停牌日
-            # 必须整段跳过（i += holding_days）而非 i += 1：逐日推进会让该股票的
-            # 选股日相对其它股票永久错位，进而与基准的持有期切块错位。
             if _is_limit_or_suspended(bars, i, code, code in st_codes):
-                i += holding_days
                 continue
+            fin_raw = fin_cache.get(code, [])
+            industry = industry_cache.get(code, "manufacturing")
 
             # 仅使用交易日已披露的财务数据，消除前瞻偏差（多期回退：最新期未
             # 披露时用上一期已披露的财报，避免质量因子长时间缺失）
@@ -444,12 +497,15 @@ def simulate_strategy(ctx: SimContext):
             # 保守不误杀（无法确认基本面）；flow_data=[] 避免资金流网络请求。
             # 用策略注册表标记而非 weights（optimize_weights 传入的自定义 weights
             # 不含 two_stage 键，会导致过滤静默失效）。
-            if get_strategy(strategy_name).get("two_stage") and fin:
+            if two_stage and fin:
                 from strategies.filters.turning_point import turning_point_filter
 
-                pass_, _reason = turning_point_filter(hist_quote, fin, features, flow_data=[])
+                filter_evaluated += 1
+                pass_, reason = turning_point_filter(hist_quote, fin, features, flow_data=[])
                 if not pass_:
-                    i += holding_days
+                    filter_rejected += 1
+                    for part in reason.split("; "):
+                        filter_reasons[part.split("(")[0]] += 1
                     continue
 
             parts = {
@@ -460,7 +516,7 @@ def simulate_strategy(ctx: SimContext):
                 "volatility": _volatility_score(bars[:i], industry),
             }
             dividend = _calc_dividend_score(hist_quote, fin, industry)
-            if dividend > 0:
+            if dividend is not None:
                 parts["dividend"] = dividend
 
             # 筹码因子（股东户数变化率，静态评分，零网络开销）
@@ -471,7 +527,7 @@ def simulate_strategy(ctx: SimContext):
             # （原实现用当前股东户数数据评分历史所有时点）。
             try:
                 chip = _chip_score(code, trade_day=bars[i].day)
-                if chip > 0:
+                if chip is not None:
                     parts["chip"] = chip
             except Exception as e:
                 log_silent_fallback("engine._fetch_finance", e)
@@ -494,138 +550,66 @@ def simulate_strategy(ctx: SimContext):
             if sentiment is not None:
                 parts["sentiment"] = sentiment
 
-            # 策略权重应用 market regime overlay
-            # 修复：v2.8 的指数级 regime 判定（_fetch_index_bars_for_backtest /
-            # _classify_regime_from_index）此前无调用方，主路径仍用个股 bars 误判
-            # regime。现改为指数 bars + current_day 截断（严格无前瞻）。
-            if i >= 60:
-                regime, extreme_drop = _classify_regime_from_index(index_bars, bars[i].day)
-            else:
-                regime, extreme_drop = RegimeState.RANGE, False
-            # v3.1：市场级情绪第 5 层（默认关闭——阈值待快照样本校准后启用）。
-            # 情绪指标按**前一个交易日**的快照计算：与个股情绪因子同因（收盘后
-            # 数据 + 当日涨停跳过），T-1 快照才无前视且可观测。
-            sentiment_mults = None
-            if ctx.use_sentiment_overlay and i >= 1:
-                sentiment_mults = _sentiment_overlay_multipliers(bars[i - 1].day)
-            effective_weights = compute_overlay_weights(
-                scoring_weights,
-                regime,
-                extreme_drop=extreme_drop,
-                sentiment_multipliers=sentiment_mults,
-                # 回测不读持久化 IC：实盘 IC 是"当前校准发布物"，套到历史
-                # 窗口会引入超前信息（P1-3）。
-                use_persisted_ic=False,
-            )
-            # P1-17：overlay 的 strategy_blend 可能把 event 权重重新混进来，
-            # 打分前必须再剔除一次（纯副本操作，不改注册表）。
-            effective_weights, _ = _exclude_event_factor(effective_weights)
+            candidates.append({"code": code, "date": date, "parts": parts})
 
-            # 打分：缺失因子按中性 50 计（不是 0）。
-            # 0 会让"因子不可得"的股票系统性低于"因子可得"的股票——权重越大
-            # 偏差越明显。screener 归一化层已是中性 50 口径（v1.25 统一），
-            # 这里对齐，否则回测与实盘打分口径不一致。
-            def _factor_value(key: str) -> float:
-                v = parts.get(key)
-                return 50.0 if v is None else float(v)
+        if len(candidates) < required:
+            # 本轮无法建仓，现金留至下一次调仓，不将空仓计为一笔交易。
+            portfolio_daily_returns.extend([0.0] * holding_days)
+            start = due
+            continue
 
-            score = sum(
-                _factor_value(k) * effective_weights.get(k, 0)
-                for k in set(parts) | set(effective_weights)
-                if k not in ("label", "two_stage")
-            )
-
-            # 止损止盈逻辑：默认 -8% 止损 / +20% 止盈；
-            # v1.21.1 起支持 ATR 自适应止损（atr_stop_multiplier）与
-            # 移动止盈（trailing_stop_pct），见 _calc_return_with_stop_loss
-            ret, actual_days, exit_reason = _calc_return_with_stop_loss(
-                bars,
-                i,
-                holding_days,
-                stop_loss=-0.08,
-                take_profit=0.20,
-                atr_multiplier=atr_stop_multiplier,
-                trailing_pct=trailing_stop_pct,
-                code=code,
-                is_st=code in st_codes,
-            )
-            # 扣除交易成本：佣金(双向，含最低佣金) + 印花税(卖出) + 滑点(双向)
-            trade_amount = initial_capital / max(top_n, 1)
-            total_cost = _total_cost_rate(trade_amount, commission, stamp_tax, slippage, min_commission)
-            ret -= total_cost
-            if i < ctx.eval_start:
-                i += holding_days
-                continue  # walk-forward：评估区间外的轮次不计入结果
-            all_selections.append(
-                {
-                    "code": code,
-                    "date": bars[i].day,
-                    "score": round(score, 1),
-                    "return_pct": round(ret * 100, 2),
-                    "daily_returns": _calc_daily_returns(bars, i, actual_days),
-                    "exit_reason": exit_reason,
-                    "holding_days": actual_days,
-                    # v1.26：把逐因子分值带进 selections——因子 IC 评估
-                    # （strategies/factor/ic.py）依赖 parts[factor]，此前引擎
-                    # 只算 parts 不输出，IC 链路整条空转。
-                    "parts": {k: round(v, 2) for k, v in parts.items() if isinstance(v, (int, float))},
-                    "regime": getattr(regime, "value", str(regime)),
-                }
-            )
-
-            i += holding_days
-
-    if not all_selections:
-        return {"error": "无法计算收益"}
-
-    from itertools import groupby
-
-    all_selections.sort(key=lambda x: x["date"])
-
-    date_groups = {}
-    for date, group in groupby(all_selections, key=lambda x: x["date"]):
-        date_groups[date] = list(group)
-
-    pool_size = len(kline_data)
-    # 股票池太小时，降低入选门槛（pool=1 时 min_stocks=1）
-    min_stocks = min(top_n, max(1, pool_size, pool_size // 10 * 3))
-    valid_dates = {d for d, items in date_groups.items() if len(items) >= min_stocks}
-
-    portfolio_returns = []
-    portfolio_daily_returns = []
-    # v1.22.1: 每期日收益分段（供分位置胜率按持有期统计，而非全局拼接）
-    portfolio_period_daily_returns = []
-    selection_details = []
-    # v1.24.0 复审修复：回传每期的日期区间，供基准按**同样的日期**切块。
-    # 原实现基准侧按固定 holding_days 切连续日线、策略侧按 date 分组，
-    # 两者只在网格严格对齐时等价——网格一变（涨停跳过等）就错位。
-    period_dates: list[dict] = []
-
-    for date in sorted(valid_dates):
-        group_list = sorted(date_groups[date], key=lambda x: x["score"], reverse=True)[:top_n]
-        avg_ret = sum(s["return_pct"] for s in group_list) / len(group_list)
-        portfolio_returns.append(avg_ret / 100)
-        stock_daily_returns = [s["daily_returns"] for s in group_list if s["daily_returns"]]
-        if stock_daily_returns:
-            max_len = max(len(d) for d in stock_daily_returns)
-            period_daily = []
-            for day_idx in range(max_len):
-                day_returns = [d[day_idx] for d in stock_daily_returns if day_idx < len(d)]
-                if day_returns:
-                    period_daily.append(sum(day_returns) / len(day_returns))
-            portfolio_daily_returns.extend(period_daily)
-            portfolio_period_daily_returns.append(period_daily)
-        selection_details.extend(group_list)
-        # 该期的持有区间：选股日 + 实际持有天数（基准按同样区间切块）
-        period_dates.append(
-            {
-                "start": date,
-                "holding_days": max((s.get("holding_days") or holding_days) for s in group_list),
-            }
+        regime, extreme_drop = _classify_regime_from_index(index_bars, date)
+        effective_weights = compute_overlay_weights(
+            scoring_weights,
+            regime,
+            extreme_drop=extreme_drop,
+            sentiment_multipliers=(
+                _sentiment_overlay_multipliers(dates[start - 1]) if ctx.use_sentiment_overlay else None
+            ),
+            use_persisted_ic=False,
         )
+        # overlay 的策略混合可能重新带入 event。
+        effective_weights, _ = _exclude_event_factor(effective_weights)
+        _rank_candidates(candidates, effective_weights)
+        budget = capital / required
+        if budget <= 2 * ctx.min_commission:
+            return {"error": "单笔本金不足以支付最低佣金", **universe_info}
+        positions = []
+        for rank, row in enumerate(candidates):
+            code = row["code"]
+            row["regime"] = getattr(regime, "value", str(regime))
+            # 全截面保留假设成交的因子收益供 IC 使用，只有选中的标的计入净值。
+            values = _position_values(row, kline_data[code], dates, start, due, budget, ctx, code in st_codes)
+            if rank < required:
+                positions.append(values)
+                selection_details.append(row)
+        all_selections.extend(candidates)
+        # 延期卖出时推迟整个组合的下次调仓，提前卖出的份额持有现金。
+        # 等额买入后股数固定，按各份额净值聚合，避免隐含每日再平衡。
+        duration = max(holding_days, max(len(values) - 1 for values in positions))
+        nav = [sum(v[min(day, len(v) - 1)] for v in positions) / required for day in range(duration + 1)]
+        daily = _daily_changes(nav)
+        portfolio_daily_returns.extend(daily)
+        portfolio_period_daily_returns.append(daily)
+        portfolio_returns.append(nav[-1] - 1)
+        capital *= nav[-1]
+        start += duration
+        period_dates.append({"start": date, "end": dates[start], "holding_days": duration})
+
+    filter_stats = None
+    if two_stage:
+        filter_stats = {
+            "evaluated": filter_evaluated,
+            "rejected": filter_rejected,
+            "top_reasons": [{"reason": k, "count": v} for k, v in filter_reasons.most_common(5)],
+        }
 
     if not portfolio_returns:
-        return {"error": "回测失败，无有效数据"}
+        error = "无法计算收益：无有效调仓期"
+        if filter_stats and filter_evaluated and filter_rejected == filter_evaluated:
+            top = "、".join(f"{r['reason']}({r['count']})" for r in filter_stats["top_reasons"][:3])
+            error += f"：拐点过滤拒绝全部 {filter_evaluated} 个候选" + (f"（{top}）" if top else "")
+        return {"error": error, "filter_stats": filter_stats, **universe_info}
 
     avg_return = sum(portfolio_returns) / len(portfolio_returns) * 100
 
@@ -636,7 +620,14 @@ def simulate_strategy(ctx: SimContext):
         # 因子 IC 评估——IC 需要全截面逐日计算；若只给被选出的 top_n，
         # 因子分与"是否入选"的排序相关性会自我实现（自证循环，P0-4）。
         "all_selections": all_selections,
-        "returns": [round(r * 100, 2) for r in portfolio_returns],
+        "returns": [r * 100 for r in portfolio_returns],
+        "total_trades": len(selection_details),
+        "open_positions": sum(s["exit_reason"] == "unrealized" for s in selection_details),
+        "ranking_disclosure": (
+            "按交易日复用选股截面归一化（不足 3 只用原始分）。历史可交易池、财务可见性、"
+            "硬过滤与实时筛选存在差异，剔除事件因子，不使用当前 IC 校准，排名可能不同。"
+            "市场宽度由当时指数近 20 日上涨占比代理。ST 身份按当前简称近似，历史变更未还原。"
+        ),
         "daily_returns": portfolio_daily_returns,
         "period_daily_returns": portfolio_period_daily_returns,
         "period_dates": period_dates,
@@ -650,10 +641,9 @@ def simulate_strategy(ctx: SimContext):
         "factor_degradation": sorted(degraded_factors),
         # P1-17：回测打分已剔除 event 权重并重新归一化
         "event_excluded_from_scoring": True,
-        # P2：末根陈旧过滤带来的幸存者偏差披露（不改选池逻辑）
-        "survivorship_bias_disclosure": survivorship_bias_disclosure,
-        # P1-15 联动：真实入池股票数（供 multi_stock_backtest 的 n_stocks 闸门使用）
-        "effective_universe_size": len(kline_data),
+        # 两阶段策略的硬过滤统计；非两阶段为 None。
+        "filter_stats": filter_stats,
+        **universe_info,
     }
 
 
@@ -751,73 +741,57 @@ def _calc_return_with_stop_loss(
     else:
         stop_price = entry_price * (1 + stop_loss)
 
-    # 止损/止盈用日内 low/high 判断是否触及（而非收盘价），
-    # 触及后按阈值价成交（保守估计，避免收盘价回升导致乐观偏差）。
-    # day=0 为信号日次日（持仓第 1 天），与 entry_price=bars[start].close 对齐。
-    # 移动止盈例外：用收盘价触发（methodology 止损铁律"收盘确认"），
-    # 避免当日冲高后回落立即触发（日内 high 与 low 的顺序不可知）。
+    take_price = entry_price * (1 + take_profit) if trailing_pct is None else None
     trailing_peak = entry_price
     for day in range(1, holding_days + 1):
         idx = start + day
         if idx >= len(bars):
             break
         bar = bars[idx]
-        # 跌停日卖不出：A 股跌停封死时无法成交，出场必须顺延到下一个
-        # 可交易日（与买入侧"涨停拒单"对称）。否则跌停日会被记为正常平仓，
-        # 系统性高估回测收益。
-        if _is_limit_down(bars, idx, code, is_st):
+        # 开盘可成交的委托先结算，随后的最低价和收盘跌停不能撤销开盘成交。
+        opening = getattr(bar, "open", 0) or 0
+        gap_stop = 0 < opening <= stop_price
+        gap_take = take_price is not None and opening >= take_price
+        if _exit_blocked(bars, idx, code, is_st, at_open=gap_stop or gap_take):
             continue
-        # 移动止盈：更新最高价（收盘确认），回撤超过 trailing_pct 即卖出
-        if trailing_pct is not None:
-            if bar.high > trailing_peak:
-                trailing_peak = bar.high
-            if trailing_peak > entry_price:
-                trail_stop = trailing_peak * (1 - trailing_pct)
-                if bar.close <= trail_stop:
-                    # 按移动止盈价成交（保守估计）
-                    ret = (trail_stop - entry_price) / entry_price
-                    return ret, day, "take_profit"
-        # 日内触及止损（最低价跌破止损线）→ 按**实际可成交价**成交。
-        # v1.22.1 修复：ATR 模式下返回实际止损价收益（stop_price-entry）/entry。
-        # ATR 止损价可宽于固定 -8%，原实现恒返回 stop_loss（-8%）会系统性
-        # 少报亏损、高估回测收益。
-        # v1.27.0 修复：跳空低开时按止损价成交会高估收益——开盘已低于止损价
-        # （A 股跌停/隔夜利空最常见）时，实际只能以开盘价附近成交。
-        # 取 min(stop_price, open) 作为成交价：跳空跌破时按开盘价（更贴近真实），
-        # 盘中触及时按止损价（不变，不影响既有回测结果）。
-        if bar.low <= stop_price:
-            fill_price = stop_price
-            bar_open = getattr(bar, "open", 0) or 0
-            if 0 < bar_open < fill_price:
-                fill_price = bar_open  # 跳空低开：按开盘价成交
-            if atr_multiplier is not None:
-                return (fill_price - entry_price) / entry_price, day, "stop_loss"
-            # 固定模式：盘中触发（未跳空）时保持返回 stop_loss 常量，
-            # 与既有回测结果完全一致（避免浮点误差改变历史数值）
-            if fill_price == stop_price:
-                return stop_loss, day, "stop_loss"
-            return (fill_price - entry_price) / entry_price, day, "stop_loss"
-        # 固定止盈（仅非移动止盈模式）
-        if trailing_pct is None:
-            take_price = entry_price * (1 + take_profit)
-            if bar.high >= take_price:
-                # 跳空高开时实际以开盘价成交（高于止盈价），与止损侧对称处理
-                fill_price = take_price
-                bar_open = getattr(bar, "open", 0) or 0
-                if bar_open > fill_price:
-                    fill_price = bar_open
-                if fill_price == take_price:
-                    return take_profit, day, "take_profit"
-                return (fill_price - entry_price) / entry_price, day, "take_profit"
+        if gap_stop or gap_take:
+            reason = "stop_loss" if gap_stop else "take_profit"
+            return (opening - entry_price) / entry_price, day, reason
+
+        # 缺失的高低价（默认 0）以收盘价判断。盘中双触且顺序未知时优先止损。
+        low = bar.low if bar.low and bar.low > 0 else bar.close
+        high = bar.high if bar.high and bar.high > 0 else bar.close
+        if low <= stop_price:
+            loss = stop_loss if atr_multiplier is None else (stop_price - entry_price) / entry_price
+            return loss, day, "stop_loss"
+        if take_price is not None:
+            if high >= take_price:
+                return take_profit, day, "take_profit"
+        else:
+            # 移动止盈按收盘确认，不能回填此前的阈值价。
+            trailing_peak = max(trailing_peak, high)
+            if trailing_peak > entry_price and bar.close <= trailing_peak * (1 - trailing_pct):
+                return (bar.close - entry_price) / entry_price, day, "take_profit"
 
     # 未触发止损止盈，持有到期，用末日收盘价
     # 若末日跌停无法卖出，顺延到之后第一个可交易日的收盘价
-    exit_idx = min(start + holding_days, len(bars) - 1)
-    while exit_idx < len(bars) - 1 and _is_limit_down(bars, exit_idx, code, is_st):
+    exit_idx = start + holding_days
+    while exit_idx < len(bars) and _exit_blocked(bars, exit_idx, code, is_st):
         exit_idx += 1
-    exit_price = bars[exit_idx].close
-    ret = (exit_price - entry_price) / entry_price
-    return ret, holding_days, "normal"
+    if exit_idx >= len(bars):
+        # 窗口末仍无法成交，只盯市，不虚构卖出或扣卖出费用。
+        return bars[-1].close / entry_price - 1, len(bars) - 1 - start, "unrealized"
+    return (bars[exit_idx].close - entry_price) / entry_price, exit_idx - start, "normal"
+
+
+def _exit_blocked(bars, idx, code, is_st, *, at_open=False):
+    bar = bars[idx]
+    if getattr(bar, "volume", 1) == 0:
+        return True
+    if at_open and not _is_limit_down(bars, idx, code, is_st, price=bar.open):
+        return False
+    # 开盘封跌停后若收盘已开板，沿用按跌停价保守成交的假设。
+    return _is_limit_down(bars, idx, code, is_st)
 
 
 def _calc_rsi(closes: list, period: int = 14) -> float:
@@ -975,22 +949,19 @@ def _limit_price(prev_close: float, ratio: float, up: bool = True) -> float:
     return float((base * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-def _is_limit_down(bars, idx, code="", is_st: bool = False) -> bool:
-    """判断指定日期是否跌停（收盘触及理论跌停价）。
-
-    独立于 _is_limit_or_suspended：出场路径只需要"跌停卖不出"这一个信号，
-    不涉及成交量/停牌判定（部分测试用的 K 线结构没有 volume 字段）。
-    """
+def _is_limit_down(bars, idx, code="", is_st: bool = False, *, price: float | None = None) -> bool:
+    """判断指定成交时点的价格是否触及理论跌停价，默认使用收盘价。"""
     if idx <= 0 or idx >= len(bars):
         return False
-    bar = bars[idx]
     prev = bars[idx - 1]
     prev_close = prev.close if hasattr(prev, "close") else prev.get("close", 0)
-    bar_close = bar.close if hasattr(bar, "close") else bar.get("close", 0)
-    if prev_close <= 0 or bar_close <= 0:
+    if price is None:
+        bar = bars[idx]
+        price = bar.close if hasattr(bar, "close") else bar.get("close", 0)
+    if prev_close <= 0 or price <= 0:
         return False
     limit_down_price = _limit_price(prev_close, _limit_ratio(code, is_st), up=False)
-    return bar_close <= limit_down_price + 1e-6
+    return price <= limit_down_price + 1e-6
 
 
 def _is_limit_or_suspended(bars, idx, code="", is_st: bool = False):

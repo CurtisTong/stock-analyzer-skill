@@ -230,9 +230,6 @@ def get_market_state(breadth: dict) -> dict:
     up_ratio = breadth.get("up_ratio")
     up_count = breadth.get("up_count") or 0
     down_count = breadth.get("down_count") or 0
-    # 涨跌停数据缺失（None）= 降级/不可用；合法的 0（真实跌停 0 家）不算缺失。
-    # 旧实现用 0 占位，下游会把"没取到"读成"今日零涨停"——这类冒充与 VIX 旧值同类。
-    limits_unavailable = limit_up is None or limit_down is None
 
     # 宽度是否真的可用：涨跌家数必须同时有值且非 0/0。上游接口在字段失效时
     # 返回 f104=f105=0（rc 仍为 0），此时 up_ratio 是哨兵而非真实涨跌比——
@@ -258,12 +255,8 @@ def get_market_state(breadth: dict) -> dict:
     # a) 整体拉取失败（涨跌家数不可用）：已在上面短路返回，禁止定性"普跌/普涨"
     # b) 仅涨跌停降级（token 未配置，涨跌家数仍可得）：改用涨跌比定性
     # 另：全零且无降级标记（非交易日空数据路径）同样视为降级，避免误报退潮。
-    # limits_unavailable（缺字段 None）也是降级，不能拿 None 去和 0 比。
-    if (
-        breadth.get("_degraded")
-        or limits_unavailable
-        or (limit_up == 0 and limit_down == 0)
-    ):
+    # 涨跌停数据缺失（None）也是降级，单侧真实的 0 家不算缺失。
+    if breadth.get("_degraded") or limit_up is None or limit_down is None or (limit_up == 0 and limit_down == 0):
         reason = breadth.get("_degraded_reason", "涨跌停数据降级")
         signals.append(f"⚠️ {reason}，按涨跌比定性")
         if up_ratio > 2:

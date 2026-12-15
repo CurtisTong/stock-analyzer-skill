@@ -1,10 +1,4 @@
-# Auto-generated lockfile derived from pyproject.toml [project.dependencies]
-# + [project.optional-dependencies.*] (full set)
-# Generated: 2026-07-28 by docs/audit-2026-07-28.md §D-B Batch 1.5
-# v1.23.1: 运行时收紧为 stdlib + PyYAML（httpx/typing-extensions 移除，
-# requests 转 optional http 组，与 pyproject.toml 声明对齐）
-# Format: pip freeze-compatible
-
+# 完整依赖清单，按 pyproject.toml 的基础和可选依赖合并去重。
 # Core runtime（仅 stdlib + PyYAML）
 PyYAML>=6.0
 
@@ -32,6 +26,7 @@ pytest-xdist>=3.0
 pytest-timeout>=2.0
 pytest-cov>=4.0
 hypothesis>=6.0
-requests>=2.31  # 测试走 requests 增强路径
+httpx
+typing-extensions
 respx>=0.21
-jsonschema>=4.0
+jsonschema>=4.18

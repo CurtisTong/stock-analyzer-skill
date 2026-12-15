@@ -19,9 +19,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from business import StockAnalysisService
+from business.stock_analysis import with_data_quality
+from common import data_quality as dq
 from common.cli_base import create_parser, handle_errors
 from common.formatters import format_footer, format_output, now_str
 from common.exceptions.silent_fallback import log_silent_fallback
+
+
+def _has_score(result: dict) -> bool:
+    quality = result.get("data_quality")
+    if quality is not None and not quality.get("conclusions_allowed"):
+        return False
+    score = (result.get("score") or {}).get("score")
+    return isinstance(score, (int, float)) and dq.finite_number(score) is not None
 
 
 def render_text(result: dict) -> str:
@@ -31,16 +41,19 @@ def render_text(result: dict) -> str:
     但在末尾附加数据时间戳 + 数据源 footer，使每个 skill 输出结构一致。
     """
     lines = []
+    has_score = _has_score(result)
     code = result.get("code", "")
     name = result.get("name", "(未知)")
-    price = result.get("price", 0)
-    change_pct = result.get("change_pct", 0)
+    price = result.get("price")
+    change_pct = result.get("change_pct")
 
     # 标题行
-    trend_icon = "🟢" if change_pct >= 0 else "🔴"
+    trend_icon = "" if not has_score or change_pct is None else "🟢" if change_pct >= 0 else "🔴"
     lines.append(f"{'━' * 40}")
     lines.append(f"{trend_icon} {name}（{code}）")
-    lines.append(f"   现价 {price:.2f}  涨跌 {change_pct:+.2f}%")
+    price_text = f"{price:.2f}" if price is not None else "未覆盖"
+    change_text = f"{change_pct:+.2f}%" if change_pct is not None else "未覆盖"
+    lines.append(f"   现价 {price_text}  涨跌 {change_text}")
     lines.append(f"{'━' * 40}")
 
     # 数据缺失警告
@@ -50,15 +63,15 @@ def render_text(result: dict) -> str:
         lines.append(f"  ⚠ {result['warning']}")
 
     # 1. 行业画像
-    if "profile" in result:
+    if result.get("profile"):
         p = result["profile"]
         lines.append("\n🏷 行业画像")
         lines.append(f"   类型: {p.get('type', '?')}  行业: {p.get('industry', '?')}")
 
     # 2. K 线 + 缠论
-    if "kline_count" in result:
+    if result.get("kline_count") is not None:
         lines.append(f"\n📈 K 线（{result['kline_count']} 根）")
-    if "chan" in result:
+    if result.get("chan") and has_score:
         chan = result["chan"]
         if chan.get("valid"):
             lines.append(
@@ -69,7 +82,7 @@ def render_text(result: dict) -> str:
             lines.append(f"   缠论: {chan.get('error', '数据不足')}")
 
     # 3. 技术面
-    if "technical" in result:
+    if result.get("technical") and has_score:
         t = result["technical"]
         ma_icon = {"多头": "🟢", "空头": "🔴", "交叉": "🟡"}.get(t.get("ma", ""), "⚪")
         lines.append("\n📊 技术面")
@@ -86,7 +99,7 @@ def render_text(result: dict) -> str:
             )
 
     # 4. 财务摘要
-    if "finance" in result:
+    if result.get("finance"):
         f = result["finance"]
         lines.append("\n💰 财务")
 
@@ -116,7 +129,7 @@ def render_text(result: dict) -> str:
             lines.append(f"   {f['warning']}")
 
     # 5. 综合评分
-    if "score" in result:
+    if has_score:
         s = result["score"]
         score_val = s.get("score", 0)
         grade = s.get("grade", "?")
@@ -127,6 +140,8 @@ def render_text(result: dict) -> str:
             lines.append(f"   📌 买入信号: {'; '.join(s['buy_signals'][:3])}")
         if s.get("sell_signals"):
             lines.append(f"   ⚠️ 卖出信号: {'; '.join(s['sell_signals'][:3])}")
+    else:
+        lines.append("\n综合评分不可用，仅展示已核实数据。")
 
     # 6. 回测附加（--with-backtest）
     if "backtest" in result:
@@ -142,11 +157,11 @@ def render_text(result: dict) -> str:
         lines.append(f"\n⚠ 回测失败: {str(result['backtest_error'])[:100]}")
 
     # 统一 footer：数据时间戳 + 数据源（按 12 个 skill 共享约定）。
-    data_time = result.get("data_time") or now_str()
-    sources = result.get("data_sources") or ["行情", "财务", "K线"]
+    data_time = result.get("data_time") or (now_str() if has_score else "未覆盖")
+    sources = result.get("data_sources") or []
     failed = result.get("data_failed") or []
     # 错误模式 footer 加 ⚠️ 警示（数据降级）让 SKILL 渲染层立即识别。
-    degraded = bool(failed or result.get("data_warnings"))
+    degraded = bool(failed or result.get("data_warnings") or not has_score)
     footer = format_footer(
         data_time=data_time,
         sources=sources,
@@ -162,10 +177,14 @@ def render_text(result: dict) -> str:
 
 def render_brief(result: dict) -> str:
     """brief 模式：使用 ``format_output`` 走统一一句话结论模板（<500字）。"""
+    if not _has_score(result):
+        return render_text(result)
     code = result.get("code", "")
     name = result.get("name", "(未知)")
-    price = result.get("price", 0)
-    change_pct = result.get("change_pct", 0)
+    price = result.get("price")
+    change_pct = result.get("change_pct")
+    if price is None or change_pct is None:
+        return render_text(result)
 
     s = result.get("score", {})
     grade = s.get("grade", "?")
@@ -298,7 +317,7 @@ def _check_data_blackout(result: dict, raw_code: str):
     """
     price = result.get("price", 0)
     failed = result.get("data_failed", [])
-    if price not in (None, 0) or len(failed) < 2:
+    if dq.usable_price(price) or not {"行情", "K线", "财务"}.issubset(failed):
         return None
     if not _known_code(raw_code):
         return (
@@ -316,32 +335,14 @@ def _check_data_blackout(result: dict, raw_code: str):
 
 
 def _with_data_quality(result: dict, code: str) -> dict:
-    """P0-4a 数据完整性信封：缺失域字段置 None（不许 0 占位），critical 域降级时清结论字段。"""
-    from common import data_quality as dq
-
-    failed = [
-        domain
-        for domain, label in (("quote", "行情"), ("kline", "K线"), ("finance", "财务"))
-        if label in (result.get("data_failed") or [])
-    ]
-    return dq.envelope(
-        result,
-        required=("quote", "kline", "finance"),
-        field_map={
-            "quote": ("price", "change_pct"),
-            "kline": ("kline",),
-            "finance": ("finance",),
-        },
-        conclusion_keys=("score", "advice", "buy_signals", "sell_signals", "position_advice"),
-        failed=failed,
-        code=code,
-    )
+    """复用评分时的质量快照，兼容尚未携带信封的旧业务结果。"""
+    if not result.get("data_quality"):
+        result = with_data_quality(result, code)
+    return {"score": None, **result}
 
 
 def dq_header(result: dict) -> str:
     """数据完整性首行：固定在任何标题与结论之前。"""
-    from common import data_quality as dq
-
     return dq.render_header(result.get("data_quality"))
 
 
@@ -392,7 +393,7 @@ def main():
     if args.with_backtest:
         _attach_backtest(result, args.code)
 
-    enriched = _with_data_quality(result, args.code)
+    enriched = _with_data_quality(result, result.get("code") or args.code)
     if args.json_output:
         print(json.dumps(enriched, ensure_ascii=False, indent=2, default=str))
     elif args.brief:

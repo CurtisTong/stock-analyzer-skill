@@ -219,7 +219,7 @@ class TestRenderHeader:
         )
         assert header.startswith("> ⚠️ 数据完整性：partial 1/2")
         assert "finance（缺失）" in header
-        assert "结论仅供参考" in header
+        assert "暂停方向与仓位判断" in header
 
     def test_header_never_empty(self):
         assert dq.render_header({}).startswith("> 数据完整性")
@@ -269,9 +269,7 @@ class TestScreenerJsonEnvelope:
         """rows 里 price 全为 None → quote 域 failed，观察不出"ok"。"""
         import screener
 
-        screener._emit_json_with_validation(
-            [{"price": None}, {"price": None}], "balanced", envelope=True
-        )
+        screener._emit_json_with_validation([{"price": None}, {"price": None}], "balanced", envelope=True)
         payload = json.loads(capsys.readouterr().out)
         d = payload["data_quality"]
         assert d["status"] == "failed"
@@ -284,9 +282,7 @@ class TestScreenerJsonEnvelope:
     def test_partial_rows_without_price_is_degraded(self, capsys):
         import screener
 
-        screener._emit_json_with_validation(
-            [{"price": None}, {"price": 12.5}], "balanced", envelope=True
-        )
+        screener._emit_json_with_validation([{"price": None}, {"price": 12.5}], "balanced", envelope=True)
         d = json.loads(capsys.readouterr().out)["data_quality"]
         assert d["status"] == "degraded"
         assert d["degraded_domains"] == ["quote"]

@@ -46,6 +46,57 @@ def technical_cli():
     return mod
 
 
+@pytest.mark.parametrize("price, broken", [(100.01, False), (100.0, True), (99.99, True)])
+def test_cli_support_boundary(technical_cli, monkeypatch, capsys, price, broken):
+    import json
+    import sys
+    from technical.factions import _status_for_level
+
+    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
+    monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: generate_sideways(60))
+    monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
+    monkeypatch.setattr(technical_cli, "stale_trading_days", lambda day: 0)
+    sr = {"nearest_support": 100, "supports": [{"level": 98, "source": "前低", "strength": "强"}]}
+    monkeypatch.setattr(technical_cli, "_compute_all", lambda inp: {"support_resistance": sr})
+    args = ["technical.py", "sh600000"]
+    monkeypatch.setattr(sys, "argv", args + ["-j"])
+    technical_cli.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["features"]["breakdown"] is broken
+    assert (_status_for_level(100, price) == "已跌破") is broken
+    for flags in ([], ["--quick"]):
+        monkeypatch.setattr(sys, "argv", args + flags)
+        technical_cli.main()
+        text = capsys.readouterr().out
+        assert ("已破位" in text) is broken
+        assert "--0.0%" not in text
+        if broken and not flags:
+            assert "下一支撑" in text and "止损位: 100" not in text
+
+
+@pytest.mark.parametrize("price, stale", [(0, 0), (100, 4)])
+def test_technical_degraded_output(technical_cli, monkeypatch, capsys, price, stale):
+    import json
+    import sys
+
+    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
+    monkeypatch.setattr(technical_cli, "fetch_kline", lambda *a: generate_sideways(60))
+    monkeypatch.setattr(technical_cli, "fetch_batch", lambda *a: [{"price": price}])
+    monkeypatch.setattr(technical_cli, "stale_trading_days", lambda day: stale)
+    monkeypatch.setattr(technical_cli, "_compute_all", lambda inp: _neutral_features())
+    for flags in (["-j"], [], ["--quick"]):
+        monkeypatch.setattr(sys, "argv", ["technical.py", "sh600000", *flags])
+        technical_cli.main()
+        text = capsys.readouterr().out
+        if flags == ["-j"]:
+            out = json.loads(text)
+            assert not out["data_quality"]["conclusions_allowed"]
+            assert out["score"] is None and not out["features"]
+        else:
+            assert "数据完整性" in text.splitlines()[0] and "暂停技术判断" in text
+            assert "评分:" not in text and "买入" not in text
+
+
 def _neutral_features():
     """全中性指标特征（无任何买卖信号）。"""
     return {

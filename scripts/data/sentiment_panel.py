@@ -159,9 +159,9 @@ def refresh_panel(date: str = "") -> Optional[dict]:
         # 最后一次写入都已超过 TTL → 所有条目必然过期，先清空（兼容旧 _cache_ts 语义）
         if _cache_ts and now - _cache_ts >= _CACHE_TTL:
             _cache.clear()
-        entry = _cache.get(date)
-        if entry is not None and (now - entry[1]) < _CACHE_TTL:
-            return entry[0]
+        cached = _cache.get(date)
+        if cached is not None and (now - cached[1]) < _CACHE_TTL:
+            return cached[0]
 
     limit_pool = _fetch_pool("getTopicZTPool", date)
     broken_pool = _fetch_pool("getTopicZBPool", date)

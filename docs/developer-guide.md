@@ -8,7 +8,8 @@
 stock-analyzer-skill/
 ├── README.md                       # 项目说明
 ├── CONTRIBUTING.md                 # 贡献规范
-├── CLAUDE.md                       # Claude Code 上下文
+├── AGENTS.md                       # 共享项目指引和验证入口
+├── CLAUDE.md                       # 引入 AGENTS.md 并补充脚本与模块索引
 ├── workflow.md                     # 12 个 skill 的协作流程
 ├── methodology.md                  # 完整投资方法论
 ├── install.sh                      # 一键注册到 ~/.claude/skills/、~/.codex/skills/、.dsh/skills/
@@ -124,11 +125,15 @@ stock-analyzer-skill/
 │   │       ├── wechat.py          # 企业微信（v1.3.1）
 │   │       └── dingtalk.py        # 钉钉（v1.3.1）
 │   ├── portfolio/                  # 持仓管理（v1.16.0 部分拆分：analytics.py + rebalance.py）
-│   │   ├── manager.py              # PortfolioManager facade（v1.16.0: 848→711 LOC，5 个方法 thin wrapper）
+│   │   ├── manager.py              # 账户读写、并发校验和撤销
 │   │   ├── analytics.py            # to_dict / summary / risk_summary / attribution_report
 │   │   ├── rebalance.py            # advisory_rebalance
 │   │   ├── oplog.py                # OpLog 快照管理（undo 支持）
-│   │   ├── brinson.py              # Brinson 归因
+│   │   ├── brinson.py              # Brinson 归因（缺真实基准时拒绝计算）
+│   │   ├── daily.py                # 同一份行情下的体检、归因和压力测试
+│   │   ├── review_data.py          # 单次复盘的日线复用、复权与报价校验
+│   │   ├── attribution.py          # 当前权重下的区间收益贡献与基准对照
+│   │   ├── stress.py               # 指数/行业/相关性情景压力测试
 │   │   └── web/                    # portfolio_web Flask 服务 :8765
 │   ├── quote.py                   # 腾讯实时行情
 │   ├── finance.py                 # 东财财务数据
@@ -404,13 +409,13 @@ def fetch_with_fallback(fetchers: list[BaseFetcher], *args, **kwargs):
 |------|:----:|------|
 | `name` | ✅ | 技能名称，须与目录名一致 |
 | `description` | ✅ | 触发条件和用途，≤ 250 字符 |
-| `version` | - | 与 `package.json` 主版本一致（当前 1.33.1，由 `scripts/dev/sync_version.py` 自动同步） |
-| `model` | - | `haiku`/`sonnet`/`opus`/`glm-5.2` 之一 |
-| `allowed-tools` | - | 工具白名单，**相对路径**（`./scripts/...`），禁止绝对路径 |
-| `disable-model-invocation` | - | 仅命令式 skill（`backtest`）设为 `true`：DSH 中从模型目录隐藏，仍可用 `/backtest` 显式调用 |
-| `whenToUse` | - | DSH 额外的路由提示（可选）；Claude Code / Codex 忽略 |
+| `version` | ✅ | 与 `package.json` 版本同步，由 `scripts/dev/sync_version.py` 管理 |
+| `allowed-tools` | 按需 | 列举实际使用的脚本和仓库相对路径，保持最小授权 |
+| `whenToUse` | - | DSH 的可选路由提示 |
 
-frontmatter 校验由 `tests/contracts/test_skill_metadata_sync.py`（121 项）和 pre-commit hook `check-skill-allowed-tools` 共同把关。DSH 侧另由 `tests/contracts/test_dsh_skill_support.py` 校验 kebab-case 名称、必填描述、严格布尔值与旧键拒绝；DSH 会忽略 `model` / `allowed-tools` / `version` 等其它字段，因此三种运行时共用同一份 `SKILL.md` 不需要分叉。
+项目技能省略 `model`，由宿主会话选择模型。保留模型按意图发现和用户直接调用两种入口，不设置 `disable-model-invocation: true` 或 `user-invocable: false`。`description` 说明适合的任务和易混淆入口的边界；执行条件、数据质量与变更确认写在正文。技能可被发现不代表用户授权修改数据。
+
+`tests/contracts/test_skill_metadata_sync.py` 校验元数据和调用方式，`tests/contracts/test_dsh_skill_support.py` 校验相对链接、名称、描述和布尔字段，`check-allowed-tools` 检查命令和路径。DSH 忽略 `allowed-tools` 等客户端专有字段，仍需遵守实际运行环境的权限设置。
 
 ## 扩展开发指南
 
@@ -505,6 +510,8 @@ description: 我的新技能 /my-new-skill
 ## 测试与验证
 
 ### 单元测试
+
+在仓库根目录的虚拟环境中执行 `python3 -m pip install '.[test]'` 安装测试依赖。`pyproject.toml` 只提供依赖元数据，脚本仍从源码目录运行。CI 直接从同一文件读取基础和测试依赖。
 
 ```bash
 python3 -m pytest tests/ -x -q

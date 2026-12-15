@@ -10,13 +10,8 @@
   INCREASET / YEAREARLIER / FORECASTCONTENT 等（非早期猜测的 FORECAST_TYPE / PROFIT_MIN）。
 """
 
-import json
-import logging
-
 from common import BaseFetcher, http_get, to_float, strip_prefix
-from common.exceptions.silent_fallback import log_silent_fallback
-
-logger = logging.getLogger(__name__)
+from .eastmoney_event import _fetch_all_pages
 
 # 单次抓取最大页数（防失控，pageSize=10，理论上限 200 条记录）
 MAX_PAGES = 20
@@ -33,44 +28,6 @@ FORECAST_URL = (
     "FORECASTJZ,FORECASTQK,YEAREARLIER,FORECASTCONTENT,CHANGEREASONDSCRPT,ISLATEST"
     "&filter=(SECURITY_CODE={code})"
 )
-
-
-def _fetch_all_pages(build_url, timeout: int, retry: int):
-    """分页抓取东财 datacenter API，累积所有页的 result.data。
-
-    Args:
-        build_url: 接收页码 page(int)、返回完整请求 URL 的回调。
-        timeout / retry: 透传给 http_get。
-
-    Returns:
-        (all_records, truncated): all_records 为累积的原始记录列表；
-        truncated 表示实际总页数超过 MAX_PAGES 而被截断。
-
-    Note:
-        网络/解析等任意异常向上抛出（由调用方统一捕获并降级）；
-        仅 json.JSONDecodeError 会中断循环并保留已累积记录。
-    """
-    all_records = []
-    page = 1
-    total_pages = 1
-    while page <= total_pages and page <= MAX_PAGES:
-        raw = http_get(build_url(page), timeout=timeout, max_retries=retry)
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            break
-        if not data or "result" not in data:
-            break
-        result = data["result"] or {}
-        if page == 1:
-            # eastmoney datacenter 返回 result.pages；缺失时默认只取第一页
-            total_pages = result.get("pages", 1) or 1
-        records = result.get("data", []) or []
-        if not records:
-            break
-        all_records.extend(records)
-        page += 1
-    return all_records, total_pages > MAX_PAGES
 
 
 # 预告类型映射（东财 FORECASTTYPE 值 -> 英文枚举）
@@ -108,22 +65,10 @@ class PerformanceForecastFetcher(BaseFetcher):
         pure_code = strip_prefix(code)
 
         url = FORECAST_URL.format(code=pure_code, page="{page}")
-        try:
-            result_data, truncated = _fetch_all_pages(
-                lambda p: url.format(page=p),
-                timeout=self.timeout,
-                retry=self.retry,
-            )
-        except Exception as e:
-            log_silent_fallback("performance_forecast.fetch", e)
-            logger.debug("业绩预告获取失败 %s: %s", code, e)
-            return None
-
-        if not result_data:
-            return None
+        pages = _fetch_all_pages(url, self.timeout, self.retry, get=http_get, max_pages=MAX_PAGES, forecast=True)
 
         items = []
-        for row in result_data:
+        for row in pages.records:
             forecast_type_raw = row.get("FORECASTTYPE", "") or ""
             forecast_type = FORECAST_TYPE_MAP.get(forecast_type_raw, forecast_type_raw)
             # FORECASTQK 是东财预提供的英文枚举，缺失时回退到本地映射
@@ -155,7 +100,4 @@ class PerformanceForecastFetcher(BaseFetcher):
                 }
             )
 
-        if not items:
-            return None
-
-        return {"type": "forecast", "items": items, "truncated": truncated}
+        return pages.result("forecast", items, kwargs.get("include_empty", False))

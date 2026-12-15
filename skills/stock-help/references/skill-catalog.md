@@ -4,15 +4,17 @@
 
 ## 1. 单股分析 - `/stock`
 
-快速分析个股，支持三种模式：
+默认给快评。正式圆桌在数据允许时会记录预测。仅想体验时可说“请试算 sh600519 的专家圆桌，不记录预测”。
 
 ```text
 /stock <股票名称或代码>              # 快速分析（默认）
-/stock <股票名称或代码> quick        # 3 分钟快评
+/stock <股票名称或代码> quick        # 单股快评
 /stock <股票名称或代码> full         # 五层完整分析
 /stock <股票名称或代码> debate       # 8 人专家圆桌辩论（5 长线 + 3 短线）
 /stock <股票名称或代码> debate 长线  # 仅长线 5 人专家
 /stock <股票名称或代码> debate 短线  # 仅短线 3 人专家
+/stock <股票代码> history          # 只读研究记录、失效条件和各期限验证结果
+/stock <股票代码> history --due-only # 已到复核日或仍待结算的到期项
 /stock <股票代码> technical        # 技术分析（原 /technical）
 /stock <股票代码> technical quick  # 快速技术扫描
 /stock <股票代码> technical full   # 完整报告+缠论+战法
@@ -23,7 +25,8 @@
 ## 2. 大盘复盘 - `/market`
 
 ```text
-/market              # 完整复盘（默认）
+/market              # 快评（默认）
+/market full         # 完整复盘
 /market quick        # 3 分钟快评
 /market intraday     # 分时复盘
 ```
@@ -33,10 +36,10 @@
 ```text
 /sector <板块名称>              # 板块全景
 /sector <板块名称> compare      # 核心标的对比
-/sector <板块名称> stock        # 板块内个股筛选
+/sector <板块名称> stock <个股>  # 深入分析指定个股并与同业比较
 ```
 
-**示例**：`/sector 半导体` / `/sector 新能源 compare`
+例如 `/sector 医药 stock 恒瑞医药` 分析指定个股。想按条件筛候选时用 `/screener --sector 医药`。
 
 ## 4. 选股策略 - `/screener`
 
@@ -47,6 +50,7 @@
 /screener --strategy growth_momentum  # 成长动量
 /screener --strategy defensive   # 防守低波
 /screener --strategy turning_point  # 拐点修复
+/screener --strategy ma_volume_momentum  # 量价动量
 /screener --sector 资源          # 指定板块筛选
 /screener init                   # 初始化股票池（原 /stock-init）
 /screener init force             # 强制重新初始化
@@ -60,7 +64,7 @@
 /portfolio              # 健康检查（默认）
 /portfolio health       # 健康检查
 /portfolio rebalance    # 调仓建议
-/portfolio compare      # 持仓对比
+/portfolio health --full  # 持仓明细；标的比较用 stock 或 sector
 ```
 
 ## 6. 深度研究 - `/research`
@@ -96,9 +100,9 @@
 ## 9. Web 录入 - `/portfolio-web`
 
 ```text
-/portfolio-web                     # 启动 Web 服务（默认 127.0.0.1:8765）
-/portfolio-web --port 9000         # 指定端口
-/portfolio-web --virtual           # 虚拟持仓模式
+/portfolio-web                       # 默认实盘持仓，监听 127.0.0.1:8765
+/portfolio-web --port 9000           # 指定端口
+/portfolio-web --virtual --no-notify # 模拟盘练习，关闭通知
 ```
 
 API 需 Bearer token（`~/.config/stock-analyzer/portfolio_web.token`），详见其 SKILL.md。
@@ -119,6 +123,10 @@ NL → `/portfolio` 标准命令映射；执行仍由 `/portfolio` 完成。
 /learn valuation                   # 估值方法
 /learn technical                   # 技术指标（MA/MACD/KDJ）
 ```
+
+## 12. 功能索引 - `/stock-help`
+
+按使用目标查入口、参数与组合示例，不执行分析。
 
 ## 进阶场景对照
 
@@ -142,11 +150,11 @@ NL → `/portfolio` 标准命令映射；执行仍由 `/portfolio` 完成。
 
 1. `/market quick` — 了解隔夜消息和市场预期
 2. `/portfolio health` — 检查持仓健康状态
-3. `/portfolio web` — 启动 Web 录入服务（持仓 CRUD + 推送通道）
+3. `/portfolio-web` — 启动 Web 录入服务（持仓 CRUD + 推送通道）
 
 ### 盘后（收盘后）
 
-1. `/market` — 完整复盘
+1. `/market full` — 完整复盘
 2. `/portfolio health` — 检查弱势持仓
 3. `/stock <弱势持仓> technical` — 技术面复查
 4. `/screener` — 寻找替代候选

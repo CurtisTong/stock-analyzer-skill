@@ -8,7 +8,7 @@
 
 ## 1. 提交信息规范（Commit Message）
 
-采用 [Conventional Commits](https://www.conventionalcommits.org/) 1.0.0 的结构，但**标题与正文均使用中文**。结构如下：
+采用 [Conventional Commits](https://www.conventionalcommits.org/) 1.0.0 的结构。人工提交的中文示例如下；代理代拟提交信息按 `AGENTS.md` 使用英文。
 
 ```
 <type>(<scope>): <中文标题>
@@ -291,34 +291,11 @@ git branch -d feat/<short-desc>
 
 ## 8. Claude Code Skill 开发规范
 
-本项目的 skill 位于 `.claude/skills/<name>/SKILL.md`，供 Claude Code 使用。以下是开发规范：
+项目技能的唯一源文件是 `skills/<name>/SKILL.md`。维护者指引见 [AGENTS.md](AGENTS.md)，客户端入口和链接见 [开发者指南](docs/developer-guide.md)。
 
 ### 8.1 路径规范
 
-**核心原则**：Claude Code 运行 Bash 时，工作目录**自动是项目根目录**，不是 skill 文件所在目录。
-
-```bash
-# ❌ 错误：使用相对路径 cd ../../..
-cd ../../..
-python3 scripts/quote.py sh600989
-
-# ✅ 正确：直接运行脚本
-python3 scripts/quote.py sh600989
-python3 scripts/finance.py SH600989
-python3 scripts/kline.py sh600989 240 30
-```
-
-如果 SKILL.md 中需要说明项目根目录，使用通用描述而非硬编码路径：
-
-```markdown
-# ❌ 错误：硬编码用户路径
-
-项目根目录为 `/Users/curtis/Documents/curtis/stock-analyzer-skill`
-
-# ✅ 正确：通用描述
-
-Claude Code 运行时工作目录即为项目根目录
-```
+脚本示例以仓库根目录为基准，如 `python3 scripts/quote.py sh600989`。从其他工作目录调用时，先核实包含 `scripts/` 和 `skills/` 的实际包根目录。不要写死开发机路径或按固定层数回退。
 
 ### 8.2 避免循环导入
 
@@ -370,15 +347,7 @@ def _dict_to_quote(d: dict) -> Quote:
 
 ### 8.4 测试验证
 
-修改 SKILL.md 或权限配置后，必须验证：
-
-```bash
-# 1. 脚本直接运行正常
-python3 scripts/quote.py sh600989
-
-# 2. 测试套件通过
-python3 -m pytest tests/ -x -q
-```
+修改技能先跑 §8.8 的离线检查；涉及脚本行为时补相应单测和集成测试。数据源联调另行使用可联网环境，不把未执行的网络测试算作通过。
 
 ### 8.5 本地调试
 
@@ -390,37 +359,20 @@ python3 -m pytest tests/ -x -q
 
 ### 8.6 SKILL.md frontmatter 规范
 
-每个 SKILL.md **必须**含以下 frontmatter 字段（CI 强制校验）：
+示例（版本与 `package.json` 同步）：
 
 ```yaml
 ---
-name: <skill-name> # 必填，与目录名一致
-description: <能力 + 触发场景> # 必填，≤ 250 字符
-version: 1.3.x # 与 package.json 对齐
-model: haiku | sonnet | opus # 按复杂度分配
-allowed-tools: Bash(python3 scripts/*) Read(<paths>)
-disable-model-invocation: true # 仅命令式 skill
+name: stock-technical
+description: 用于具体标的的 K 线和技术信号分析；综合估值与基本面用 stock。
+version: 1.33.1
+allowed-tools: Bash(python3 scripts/technical.py *) Bash(python3 scripts/kline.py *) Read(./skills/_shared/references/*.md)
 ---
 ```
 
-**description 写作要求**：
-
-- 第三人称（"用于 / 提供 / 包含"），不写"我"
-- 描述**能力 + 触发场景**，不硬编码命令字面量（`/X 时触发`）
-- cross-reference 允许（"参考 `/screener`"），但禁止"输入 `/X` 时触发"这种触发句
-- 长度 ≤ 250 字符（社区最佳实践 80-150）
-
-**model 分配参考**：
-
-- `opus`：深度分析（stock full / financial-analyst / investment-researcher）
-- `sonnet`：实时分析（market / sector / portfolio / screener / technical）
-- `haiku`：命令式（backtest / stock-init / help）
-
-**allowed-tools 模式**：
-
-- 优先用通配符 `Bash(python3 scripts/*)` 而非逐个列举
-- `Read(<path>)` 路径必须用绝对路径
-- 命令式 skill 可省略（除脚本白名单外）
+- `name` 与目录名一致。`description` 不超过 250 字符，用意图和能力区分相邻技能，不把某个命令字面量当成唯一触发条件。
+- 沿用会话模型，省略 `model`。保留自然语言和命令入口，写入确认、鉴权和数据质量规则独立执行。
+- 调用脚本的技能逐项列出需要的 `allowed-tools`，只对参数使用通配符。`Read` 使用仓库相对路径。纯教学或索引无需脚本授权。
 
 ### 8.7 共享 references 规范
 
@@ -442,27 +394,8 @@ skill 内部的子文件（如 `skills/stock/reports/full-template.md`）按需�
 
 ### 8.8 元数据与一致性测试
 
-修改 SKILL.md 后**必须**跑：
+运行 [AGENTS.md 的技能检查](AGENTS.md#维护与验证)，覆盖元数据、入口发现、脚本授权、数量和版本。修改安装逻辑时，在隔离环境验证 `tests/integration/test_install.sh`，避免覆盖日常使用的全局链接。
 
-```bash
-# 172 个元数据 + 一致性测试
-python3 -m pytest tests/test_skill_metadata.py tests/test_skill_consistency.py -q
+新增技能时同步 `tests/contracts/test_skill_metadata_sync.py` 的 `EXPECTED_SKILLS`、`tests/contracts/test_dsh_skill_support.py` 的 `SKILLS`、`install.sh` 的 `SKILLS` 数组、各运行时入口及文档索引。
 
-# install.sh 集成测试
-bash tests/integration/test_install.sh
-```
-
-测试覆盖：
-
-- frontmatter 必填字段、name 匹配目录、description 长度与触发句
-- model 复杂度匹配、章节别名兼容
-- SKILL.md 引用的 `scripts/*.py` / `data/*.json` 真实存在（含运行时生成白名单）
-- install.sh 12 个 skill 数组完整性、软链化、清理调用
-
-新增 skill 时，把对应名称加入：
-
-- `tests/test_skill_metadata.py::EXPECTED_SKILLS`
-- `install.sh::SKILLS` 数组
-- `tests/test_skill_consistency.py::DESCRIPTION_KEYWORDS`（核心能力词）
-
-CI 会在 PR 中自动跑这些测试，**全部通过**才允许合并。
+提交前核对本地验证结果和 CI 检查。

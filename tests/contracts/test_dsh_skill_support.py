@@ -93,7 +93,8 @@ class TestDshSkillLinks(unittest.TestCase):
             skill_md = link / "SKILL.md"
             self.assertTrue(skill_md.is_file(), f"{name}: SKILL.md 不可解析")
             self.assertEqual(
-                skill_md.resolve(), ROOT / "skills" / name / "SKILL.md",
+                skill_md.resolve(),
+                ROOT / "skills" / name / "SKILL.md",
                 f"{name}: 链接必须指向 skills/ 权威源",
             )
 
@@ -122,7 +123,8 @@ class TestDshPackaging(unittest.TestCase):
         script = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn('DSH_LOCAL="$PKG_ROOT/.dsh/skills"', script)
         self.assertIn("创建项目级 .dsh/skills/ 链接", script)
-        self.assertIn('ln -s "../../skills/$s" "$DST"', script)
+        # 实际链接目标和冲突保护由 test_skill_onboarding.py 在隔离副本中验证。
+        self.assertIn('install_links "$DSH_LOCAL" ../../skills', script)
         self.assertIn('check_links "$DSH_LOCAL"', script)
         self.assertIn("[3/7]", script)
         self.assertIn("[4/7]", script)

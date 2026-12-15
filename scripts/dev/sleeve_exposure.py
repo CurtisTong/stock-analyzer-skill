@@ -20,10 +20,10 @@ sleeve 定义（ Chief / 操盘 11-23 定案）：只含「宽基 + 黄金」—
   口径，必须报区间/稳健 β，不能用假精确点估计。
 - 缺失字段一律 None（不填 0）；任一 sleeve 标的缺 β 或缺持仓 → E₀ 为 None、不可启用。
 """
+
 from __future__ import annotations
 
 from datetime import date
-
 
 # sleeve 默认成员（宽基 + 黄金）；可传入自定义，但必须符合"处分腿同口径"
 DEFAULT_SLEEVE = ("sz159845", "sh588080", "sz159934")  # 中证1000 / 科创50 / 黄金
@@ -80,8 +80,7 @@ def compute_exposure(
     }
 
     def unavailable(reason: str) -> dict:
-        return {**meta, "e0": None, "available": False, "date_aligned": False, "reason": reason,
-                "detail": []}
+        return {**meta, "e0": None, "available": False, "date_aligned": False, "reason": reason, "detail": []}
 
     if not total_assets or total_assets <= 0:
         return unavailable("总资产缺失或非正")
@@ -104,10 +103,17 @@ def compute_exposure(
         weight = mv / total_assets
         contribution = weight * beta
         e0 += contribution
-        detail.append({
-            "code": code, "qty": qty, "px": px, "market_value": round(mv, 2),
-            "weight": round(weight, 6), "beta": beta, "contribution": round(contribution, 6),
-        })
+        detail.append(
+            {
+                "code": code,
+                "qty": qty,
+                "px": px,
+                "market_value": round(mv, 2),
+                "weight": round(weight, 6),
+                "beta": beta,
+                "contribution": round(contribution, 6),
+            }
+        )
 
     return {
         **meta,
@@ -130,10 +136,14 @@ if __name__ == "__main__":
     }
     # β 来源：研判 2026-11-23 23:5x 实取（sina 日 K，共同窗 2026-08-21~11-23，n=60，
     # 指数与标的末根同为 11-23）；E₀ 基准由 Chief 11-23 拍板 0.7621。
-    betas = {"sz159845": 2.2285, "sh588080": 2.7289, "sz159934": 0.6484}
+    betas: dict[str, float | None] = {"sz159845": 2.2285, "sh588080": 2.7289, "sz159934": 0.6484}
     r = compute_exposure(
-        holdings, 707359.92, betas,
-        benchmark="sh000001", last_bar_date="2026-11-23", price_date="2026-11-23",
+        holdings,
+        707359.92,
+        betas,
+        benchmark="sh000001",
+        last_bar_date="2026-11-23",
+        price_date="2026-11-23",
         beta_method="sina_60d_sh000001",
     )
     print(json.dumps(r, ensure_ascii=False, indent=1))

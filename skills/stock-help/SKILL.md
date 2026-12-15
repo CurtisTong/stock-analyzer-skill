@@ -1,9 +1,7 @@
 ---
 name: stock-help
-description: Stock Analyzer 帮助索引。触发词：新手、第一次用、怎么用、有哪些功能、能干嘛、使用说明、命令清单、技能列表、怎么开始。显示所有 12 个 skills 和使用说明。
+description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查找功能、参数和组合用法。投资概念教学用 learn。
 version: 1.33.1
-model: glm-5.2
-disable-model-invocation: false
 ---
 
 # /stock-help · Stock Analyzer 帮助
@@ -11,11 +9,6 @@ disable-model-invocation: false
 > **你不需要全看——告诉我你想做什么就行**。本指南是"我大概看一下"就够了，命令清单在底部。
 >
 > ⚠️ **风险提示**：所有分析仅供参考，不构成投资建议。
-
-<!-- 识别指令（给 Claude Agent 看）：
-- 如果用户说"我是新手 / 第一次用 / 怎么开始 / 怎么用 / 能干嘛 / 有哪些功能 / 使用说明 / 命令清单 / 技能列表"，先 Read ../_shared/references/welcome.md 输出欢迎卡，再根据目标给出下方"按目标选入口"段
-- 如果用户没说要"开始"但也没指定 skill，直接给"按目标选入口"表
--->
 
 ## 🎯 按目标选入口
 
@@ -32,7 +25,8 @@ disable-model-invocation: false
 | 你的目标                  | 命令               | 会得到什么                              |
 | ------------------------- | ------------------ | --------------------------------------- |
 | 💼 看看我的持仓           | `/portfolio`       | 涨跌 + 板块集中度 + 风险预警 + 调仓建议 |
-| 🌐 某个板块怎么样         | `/sector <板块>`   | 板块全景 + 核心标的对比 + 板块内筛选    |
+| 🌐 某个板块怎么样         | `/sector <板块>`   | 板块全景，区分行业景气与交易强弱 |
+| 在板块内筛选候选股        | `/screener --sector 医药` | 按策略筛选指定板块的候选股 |
 | 🔬 深度研究一只股票       | `/research <任务>` | 财务建模 + 排雷 + DCF + 投资建议        |
 | 🧪 验证选股策略的历史表现 | `/backtest`        | 胜率 + 收益 + 夏普 + 回撤 + 基准对比    |
 
@@ -44,13 +38,11 @@ disable-model-invocation: false
 
 ## 🚀 第一次使用
 
-3 步走：
+1. `/stock sh600519` 默认给快评，`/stock sh600519 full` 展开五层分析。
+2. `/market quick` 看今天的市场。
+3. `/screener` 找候选股。股票池未就绪时，可用 `/screener init default` 加载离线预置数据。
 
-1. `/stock sh600519 quick` — 分析一只股票（3 分钟跑通，自动初始化股票池）
-2. `/market quick` — 看今天市场
-3. `/screener` — 找几只值得买的股票
-
-> 跳步不会出错——系统会在需要时自动初始化股票池。新手进阶：`/stock 贵州茅台 debate`（专家圆桌）→ `/learn`（系统化学习）。
+想先体验圆桌，可说“请试算 sh600519 的专家圆桌，不记录预测”。正式 `/stock sh600519 debate` 在数据允许时会记录预测供后续校准。学习投资概念用 `/learn`。
 
 ## 12 个 Skill 一句话速查
 
@@ -58,9 +50,9 @@ disable-model-invocation: false
 
 | Skill        | 命令                                             | 用途                                  |
 | ------------ | ------------------------------------------------ | ------------------------------------- |
-| `/stock`     | `<代码或名称> [quick\|full\|debate\|technical]`  | 单股 5 层分析 / 8 人圆桌辩论（16 份人设中 8 active = 5 长线 + 3 短线） |
+| `/stock`     | `<代码或名称> [quick\|full\|debate\|technical]`  | 默认快评 / 完整五层分析 / 专家圆桌 / 技术面 |
 | `/market`    | `[full\|quick\|intraday]`                        | 大盘复盘（指数/板块/风格/资金）       |
-| `/sector`    | `<板块> [overview\|compare\|stock]`              | 板块全景 / 标的对比 / 板块内筛选      |
+| `/sector`    | `<板块> [overview\|compare\|stock <个股>]`        | 板块全景 / 标的对比 / 深入分析指定个股 |
 | `/portfolio` | `[health\|rebalance]`                            | 持仓健康 / 调仓（compare 未实现，web 见 /portfolio-web） |
 | `/screener`  | `[--sector 板块] [--strategy 策略]`              | 6 策略 × 9 因子批量选股 + 股票池 init |
 | `/research`  | `[financial\|report] <任务>`                     | 财务建模 / 全维度研究报告             |
@@ -76,7 +68,7 @@ disable-model-invocation: false
 | `/portfolio-natural` | `<自然语言>`                | 自然语言 → 命令映射               |
 | `/stock-help`        |                             | 本帮助页（meta 索引）             |
 
-> 📌 股票代码格式：`sh600519`（沪）/ `sz000858`（深）/ `bj920001`（北交所）/ `600519`（自动推断）/ `600519.SH`（后缀容错）。名称写法（"贵州茅台"）暂不支持直接入参。
+> 📌 股票代码格式：`sh600519`（沪）/ `sz000858`（深）/ `bj920001`（北交所）/ `600519`（自动推断）/ `600519.SH`（后缀容错）。对话里可用名称，核实代码和市场后再传给 CLI。
 
 ## 4 个组合使用流程
 
@@ -132,13 +124,13 @@ disable-model-invocation: false
 
 ## 当用户触发此 skill 时
 
-`/stock-help` 是 meta 索引 skill（已被恢复为可被 Claude 主动调用），本身不执行分析。
+`/stock-help` 是只读索引。用户可以直接描述任务，例如“回测均衡策略最近 60 天”或“让长短线专家讨论 sh600519”。请求用法说明时只展示示例，不执行分析。
 触发后流程：
 
-1. 识别用户意图：是想开始 / 想看命令清单 / 想知道怎么学。
-2. 新手 → 引用 `../_shared/references/welcome.md` 输出欢迎卡 + 给出"按目标选入口"表。
-3. 老手 → 直接给下方 12 个 skill 命令清单表。
-4. 路径不明的提问 → 给出"按目标选入口"段。
+1. 第一次使用或询问如何开始时，展示[欢迎卡](../_shared/references/welcome.md)，不重复列出整张命令表。
+2. 需要完整清单时展示 12 个技能速查表，查询参数时只摘录[命令清单](references/skill-catalog.md)中的相关示例。
+3. “怎么用回测命令”在此展示用法，“什么是回测”用 `learn` 解释，明确要求“回测均衡策略近 60 天”才交给 `backtest`。
+4. 询问板块内指定个股时举例 `/sector 医药 stock 恒瑞医药`，按条件找候选股时举例 `/screener --sector 医药`。
 
 不修改任何持仓/数据；不调用任何 `scripts/*.py`；不向外部 API 发送请求。
 

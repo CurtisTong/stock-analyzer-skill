@@ -1,8 +1,7 @@
 ---
 name: sector
-description: 板块分析。触发词：XX板块怎么样、行业分析、板块对比、XX行业谁是龙头、板块轮动、看看半导体/新能源/消费/医药板块、这个板块还能不能买、板块内哪些股票好。用于行业全景/核心标的对比/板块内筛选/轮动配置建议。
+description: 行业和主题板块分析。用于查看行业景气、板块轮动与相对强度、识别龙头或对比同业标的。按量化条件筛出候选时联用 screener。
 version: 1.33.1
-model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./skills/_shared/references/*.md)
 ---
 
@@ -35,7 +34,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 
 使用中文，重点突出对比和结论。先判断板块状态和首选标的，再解释数据依据。板块名称不在内置库时，先说明需要自行识别核心标的，不要编造代码。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
 ## Workflow Coordination
 
@@ -46,13 +45,13 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 - 下游到 `stock`：用户指定板块内个股或需要深挖首选标的时，传递同业比较结论。
 - 下游到 `portfolio`：用户问配置比例时，传递板块仓位上限、替代板块和退潮信号。
 
-输出必须包含 `sector_view`（启动/主升/高潮/退潮/弱势）和首选/次选/回避名单。
+行业概览区分景气和交易强弱；轮动证据充分时给 `sector_view`。需要筛选或比较时再列候选与风险，证据不足时说明缺口。
 
 ### Step 1: 获取板块数据
 
 先查 `scripts/data/sector_stocks.json` 和 `scripts/data/sector_etf.csv`，再按 `../_shared/references/script-catalog.md` 获取核心标的行情+财务+K 线（脚本支持 `-j` JSON 排序）。
 
-**数据完整性字段（P0-4b）**：`sector.py -j` 的板块明细顶层带 `data_quality`（`status/missing/degraded/degraded_fields/sources/conclusions_allowed`）；成分股报价全缺 → `failed`、部分缺 → `degraded`，此时 `conclusions_allowed=false`，不得据此给仓位建议或"可以买/加仓"类结论。`technical.py -j` 同理：K 线/特征不可用时 `kline` 域降级。缺失字段一律 `null`，不得用 0 占位。
+`sector.py -j` 按查询范围去重成分，顶层 `data_quality` 报告总覆盖率，按代码查询时各板块另有自己的 `data_quality`。核对 `missing_codes` 和 `row_counts`。报价全缺为 `failed`，部分缺为 `degraded`。`conclusions_allowed=false` 时只报告事实、影响与待核项。报价完整仍需单独检查财务覆盖率。`technical.py -j` 的 K 线或特征缺失时按其完整性标记降级，缺失字段不得用 0 占位。
 
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 
@@ -79,17 +78,17 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 | 标的B | 45  | 8%   | +20% | 28%    | -1%  | B  |
 ```
 
-输出：最优标的+理由+买入区间
+输出：可比口径、关键差异、相对优势及失效条件。
 
 **stock模式：** 调用 `/stock` 的五层分析框架
 
 如果用户要求板块内指定个股，直接复用 stock skill 的五层框架，但增加“与板块内其他核心标的比较”。
 
-### Step 3: 配置建议
+### Step 3: 配置分析（用户要求时）
 
 - 板块占组合建议比例
 - 首选/次选/回避标的
-- 买入时机+止损位
+- 观察条件与风险边界
 
 **回避名单分类**：回避理由需按证据等级区分，不得把"未深度分析"当成"基本面走坏"：
 

@@ -1,9 +1,8 @@
 ---
 name: portfolio
-description: 持仓管理。触发词：我的持仓怎么样、帮我看看持仓、我买了XX、加仓XX、减仓XX、清仓XX、持仓健康检查、帮我调仓、自选股、持仓对比、仓位分析。支持买入/加仓/减仓/清仓CRUD、自选股管理、组合涨跌/集中度/风险预警/调仓再平衡。⚠️ AI 辅助生成，仅供参考，不构成投资建议。
+description: 持仓和自选股管理。用于查询持仓盈亏、组合健康、集中度、风险预警和再平衡，或按确认的交易信息记账。调仓分析与实际持仓变更分开。AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.33.1
-model: glm-5.2
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/portfolio_web.py *) Bash(python3 scripts/portfolio_review.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./skills/_shared/references/*.md)
 ---
 
 # Portfolio Management
@@ -61,6 +60,8 @@ CRUD 操作在 `scripts/portfolio/crud.py`，`PortfolioManager` 仅作 facade。
 | --- | --- |
 | `health`（默认） | 持仓健康检查：**单屏摘要**（结论 + 需要处理 + 下一步，≤40 行） |
 | `health --full` | 全量明细：持仓表 + 自选股 + 保护机制 + 数据护栏 |
+| `daily` | 组合日报，合并体检、收益归因、压力测试与待核清单，支持 `--virtual` |
+| `attribution`、`stress`、`profile` | 单独查看收益贡献、情景损失或专家画像 |
 | `rebalance` | 调仓建议（**按 `workflow.md` §3 联动 `market` → `technical` → `screener` → `stock`**，不是单点输出） |
 | `compare` | 未实现——标的对比由 `/stock` 多股对比或 `/sector` 覆盖 |
 
@@ -76,15 +77,15 @@ nohup python3 scripts/portfolio_web.py --virtual >/tmp/portfolio_web.log 2>&1 &
 
 ## Instructions
 
-使用中文，输出用表格+红绿标记。先给组合状态和最需要处理的风险，再给逐项数据。不要假设用户的真实持仓，除非 `scripts/data/portfolio.json` 或用户消息提供了持仓。
+使用中文。查询时先说组合状态和最需要处理的风险，明细按用户需要展开。讨论调仓方案不等于要求记账；自然语言写入先按 `portfolio-natural` 核实参数并确认。不要假设用户的真实持仓，除非 `scripts/data/portfolio.json` 或用户消息提供了持仓。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
 Web 服务相关命令见 [`/portfolio-web`](../portfolio-web/SKILL.md)，**不要阻塞当前会话等 `serve_forever()` 结束**。
 
 ### 持仓数据读取
 
-Claude Code 运行时工作目录即为项目根目录。先读取 `scripts/data/portfolio.json`；不存在时使用 `scripts/data/portfolio_example.json`，并在输出中标注"示例持仓"。
+从项目根目录定位数据，核实用户选择的实盘或模拟盘。实盘文件 `scripts/data/portfolio.json` 不存在时，说明尚无实盘数据。若管理器回退到 `scripts/data/portfolio_example.json`，按 `portfolio_type` 标注“示例持仓”，不作用户实盘分析。
 
 v2 数据模型包含 `positions`（持仓）和 `watchlist`（自选）两个列表，自动兼容 v1 格式（仅 `codes` 列表）。
 
@@ -114,9 +115,28 @@ from portfolio import PortfolioManager
 pm = PortfolioManager()
 print(pm.undo())                                            # 撤销最近一次操作（最多保留 50 条）
 print(pm.risk_summary(quotes={'sh600519': 1900}))           # 1 日 VaR/CVaR + 风险贡献 Top5
-print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（配置/选择/交互效应）
 "
 ```
+
+### 组合日报、绩效归因与压力测试
+
+用户想一次复盘组合时使用 `daily`。按同一批报价和日线核对结果，保留首行数据状态。先列 `checks` 和触发的风险，再说明已覆盖的历史回看和假设情景。日报以顶层 `conclusions_allowed` 为准。默认实盘，加 `--virtual` 查看模拟盘。
+
+```bash
+python3 scripts/portfolio_review.py daily                              # 体检、归因、压力测试与待核清单
+python3 scripts/portfolio_review.py daily --virtual --days 20 --risk-days 120 -j
+python3 scripts/portfolio_review.py attribution --days 20          # 各持仓区间收益、贡献与沪深300对照
+python3 scripts/portfolio_review.py attribution --days 60 -j       # 机器可读，含缺口与覆盖率
+python3 scripts/portfolio_review.py stress --days 120              # 指数下跌、行业回调、相关性冲击
+python3 scripts/portfolio_review.py stress --market-shock -8 --sector 医药 --sector-shock -20 --label 医药回调
+python3 scripts/portfolio_review.py profile --min-samples 10       # 专家分期限命中画像
+```
+
+- 归因按当前权重回看前复权日线，未还原历史交易和现金流。只比较起止日一致的完整窗口。缺有效报价时成本只用于估计组合基数。被排除的持仓列入 `missing`，覆盖率不足时禁止方向结论。没有真实行业基准时不计算配置/选择效应，不拿常数假设充当结果。
+- 压力测试披露 beta、波动、相关性和行业映射假设。缺少基准日收益时跳过指数冲击。基准可用但共同样本不足时，披露 beta=1 的替代假设。波动样本不足则不计算相关性冲击，缺行情持仓不计入损失。损失为线性近似，不是损失预测。
+- 历史 VaR 单股相加未计相关性，`口径` 行会说明；缺历史波动的标的按 20% 估算并点名。
+- 画像只统计已结算的真实窗口；样本不足不展示命中率。校准库来自回测初始化时明确标注。
+- 这些输出都是研究测算，不构成投资建议，也不自动写入持仓、预测或决策日志。
 
 ### 数据获取
 
@@ -135,7 +155,9 @@ print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（�
 - 下游到 `screener`：组合需要补行业、降集中度或替换弱势股时，生成候选池。
 - 下游到 `stock`：对拟买入或拟替换标的做最终五层确认。
 
-输出必须包含仓位计划（`position_plan` 语义：方向 + 仓位比例，按 `score.score/grade` 推导，见 `../_shared/references/five-layer.md`）、行业集中度、需要处理的持仓、替代候选需求。
+先核对账户类型、报价覆盖和行业集中度。只有用户要求且数据允许时才讨论仓位情景与替代候选，不能从单股评分直接推导账户仓位。`conclusions_allowed=false` 时只列事实、影响和待核项。
+
+权益回撤从 `initial_capital` 起算，计入已实现盈亏和有效报价对应的浮盈亏金额。旧账户以 `total_assets` 作为兼容估算，缺少资金依据时不报权益回撤。区分当前回撤与历史最大回撤，说明交易记录无法还原盘中峰值和外部出入金。模拟账户独立记录交易、撤销和保护状态，历史共享日志不会自动拆分。
 
 ## Output Format
 
@@ -150,7 +172,7 @@ print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（�
 
 `portfolio.json` 顶层可配置 `total_assets`（账户总资产），health_report 输出 `position_ratio`（持仓成本 ÷ 总资产 %）。未配置时不报错，仅提示无法计算实际总仓位；选股报告给新标的仓位建议时，须结合 `position_ratio` 校验实际组合仓位不超限。
 
-### 持仓一览（默认输出）
+### 持仓一览（明细示例）
 
 ```
 📊 我的持仓 (2025-06-08 14:30)
@@ -201,7 +223,7 @@ print(pm.attribution_report(quotes={'sh600519': 1900}))     # Brinson 归因（�
 
 摘要只回答三个问题：**有没有问题 / 要处理什么 / 下一步点哪**。详细表格不默认铺开。
 
-`--full` 时才展开全量模板：
+用户指定 `--full` 或明确要完整持仓明细时，直接展开：
 
 ```
 持仓健康检查 | 时间: YYYY-MM-DD HH:MM
@@ -254,7 +276,7 @@ sh600989      22.36    20.7    79.3     4.2   49.3  筹码在脚下
 > 当对持仓批量做技术分析（如逐只跑 `technical.py`）时，必须对每只股票的止损位与现价交叉校验，防止"止损价高于现价"被误读为正常止损。详见 `../_shared/references/guardrails.md` §四止损位置约束。
 
 1. `止损价 < 现价`（`breakdown=false`）：正常，按止损位执行风控。
-2. `止损价 ≥ 现价`（`breakdown=true`）：标记"已破位"，该只**不得输出"持有/观察"**，必须输出"破位减仓/离场"，并在汇总表用 ⚠️ 标记。
+2. `止损价 ≥ 现价`（`breakdown=true`）：标记"已破位"，汇总表用 ⚠️ 标出破位风险、原支撑和复核条件。风险提示不等同于交易指令，数据降级时遵循结论限制。
 3. 汇总段必须单独列出"已破位标的"清单。
 
 > 校验方式：`technical.py -j` 输出的 `features.breakdown` 布尔字段为权威信号，`features.stop_loss_pct` 为负值即破位。
@@ -263,7 +285,7 @@ sh600989      22.36    20.7    79.3     4.2   49.3  筹码在脚下
 
 - 自动兼容 v1 格式，首次使用时引导用户补充成本价和数量。
 - 加仓时自动计算加权平均成本，减仓时保持成本价不变。
-- 清仓时确认后移除，不保留历史记录（简化设计）。
+- 清仓前二次确认，确认后从当前持仓移除。`remove_position` 会记录交易日志，不能承诺抹除历史。
 - 未知成本价时，不计算真实盈亏，只做当日涨跌、估值和风险状态。
 - 止损只对**有成本价的持仓**生效；自选股（未持仓）不判止损。持仓 -8% 与「单笔风险预算 ≤ 总资产 1%」属操盘口径，health 报告只做展示与提示，不得据此生成仓位建议。
 - 数据完整性（P0-4a）：`health_report()` 输出与 Markdown 报告都带 `data_quality`（`status/missing/degraded/degraded_fields/sources/conclusions_allowed`）。`status != ok`（如行情缺失）时 `conclusions_allowed=false`，此时**禁止**输出仓位建议或"可以买/加仓"类结论，只保留事实与待确认项；Markdown 首行固定为数据完整性行，位于标题之前。`degraded_fields` 是旧键名（不可信字段路径列表），`missing` 表示整域缺失、`degraded` 表示走了降级源。有行级事实时（持仓报价）条目带 `missing_rows`/`total_rows`，首行按「缺 N/M 只」渲染，例如 9 只持仓缺 2 只 → `degraded 7/9 只报价`。

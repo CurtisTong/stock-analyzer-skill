@@ -320,11 +320,39 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 
 | 字段 | 含义 |
 | :--- | :--- |
-| `_validation_status` | `in_sample` / `oos_verified`；单池一律 `in_sample`，≥2 池且全部达标才升级 |
+| `_validation_status` | 当前多股票回测保持 `in_sample`。`get_validation()` 的 `cross_pool_verified` 单独表示跨池检验结果，不能替代时间样本外证据 |
 | `_validation_note` | 状态说明（样本数、达标情况等） |
 | `win_rate_pct` / `n_stocks` | 胜率与真实入池股票数（修复后取引擎回传的有效样本数，非请求数） |
 
 > 定位口径：策略外样本全部未达标时对外表述必须保留 `in_sample` 事实（见 `docs/positioning.md` §六依据），不得把样本内胜率当作收益承诺。
+
+## 个股研究复盘
+
+`python3 scripts/calibration.py history --stock sh600519 -j` 返回 `stock`、`predictions` 和 `decisions`。按日期或追加顺序从新到旧展示。`--limit` 分别限制两个列表，`--due-only` 保留已到复核日的记录、其关联预测以及有到期未结算专家的预测。只查询本地文件，不自动取价或写入。
+
+`window_results` 按计划到期日分组，保留实际收益率（百分数）、实际方向、总体命中和各专家当时的评分、方向、命中。`pending_experts` 包含尚未结算者，`due_experts` 是其中已到期者。核对每段表现时以窗口明细为准，旧记录的顶层收益只代表原有摘要，`actual_window_end` 缺失时不能推断对应期限。验证使用窗口内首末交易日收盘价，缺少端点时保留待验证状态。查询没有记录会返回空列表，文件损坏则报错。
+
+仅在明确需要追加本地研究记录时使用下方示例。使用同一股票的正式预测 ID 可额外传 `--pred-id`。保存研究记录不会新建预测或改变持仓。
+
+```bash
+python3 scripts/calibration.py decision --stock sh600519 --reason '经营现金流改善' --invalidation '连续两个报告期经营现金流为负' --review-date 2027-04-30 -j
+```
+
+每次执行都会在 `data/decision_journal.jsonl` 追加新记录。文件使用 `0600` 权限及 `fcntl` 文件锁，适用于 macOS 和 Linux。计划复核日按本地日期计算，`due=true` 仅表示已到期。记录由本机保管，不随预测库同步。研究材料含有个人判断，不要在命令参数中写入账户凭据。
+
+## 组合绩效与压力测试
+
+`python3 scripts/portfolio_review.py` 提供四个只读子命令。账户分析默认读取实盘，`--virtual` 读取模拟盘。`profile` 单独读取专家校准记录。
+
+`daily --days 20 --risk-days 120 --benchmark sh000300 -j` 返回 `account`、`health`、`attribution`、`stress` 和 `checks`。`quote_times` 给出报价抓取时间，`history` 逐证券记录来源、复权标记、根数、末日与失败原因。每个代码在本次复盘中仅获取一次日线，按各模块需要截取末尾窗口。以顶层 `data_quality` 和 `conclusions_allowed` 判断能否形成综合结论。示例账户、缺失必要数据或采用替代假设时只披露事实与待核项。
+
+`attribution --days 20 --benchmark sh000300 -j` 返回 `period_days/start/end`、`benchmark`（`code/return_pct/status`）、`portfolio`（`return_pct/value/covered_value/coverage_pct`）、逐持仓 `weight/return_pct/contribution_pct/status`、`excess_return_pct`、`missing` 与 `conclusions_allowed`。按当前市值权重回看前复权日线首末收盘价，未计历史交易和现金流。20 根日线对应 19 个收益间隔。短窗口、错期和无有效报价的持仓单列，成本仅可估计基数。覆盖率低于 80% 或存在无法估值的持仓时禁止方向结论。基准不可得时超额为 `null` 且禁止方向结论。`contribution_pct` 为对组合收益的百分点贡献，不是相对基准的选择效应。
+
+`stress --days 120 -j` 返回 `base_value/covered_value/coverage_pct`、`scenarios[]` 与 `missing`。每个情景含 `loss_pct/loss_amount/status/drivers/assumptions/missing`，损失为正数表示占已覆盖市值的比例。内建情景为指数下跌、权重最大行业回调、相关系数升至 1 的单日冲击；`--market-shock/--sector/--sector-shock/--label` 追加自定义情景。每个收益日以相邻交易日期对匹配，120 个收益日需 121 根日线。基准无日收益时不测算指数冲击。有基准数据但共同收益日少于 40 个时，beta 按 1.0 假设并写入 `assumptions`，禁止方向结论。相关性样本不足、最大行业无法确认时，相应情景返回 `status=insufficient` 和空损失值。
+
+`profile --min-samples 10 -j` 返回 `synthetic/min_samples/experts`。每位专家含 `overall`、`by_horizon`（short ≤30 天、mid 31–90 天、long >90 天）与 `by_direction`，结构为 `events/correct/hit_rate_pct/status`。只统计 `window_results` 中真实结算的窗口；样本低于门槛时 `hit_rate_pct=null`、`status=insufficient`。校准库为回测初始化时 `synthetic=true`，不能当真实预测表现。
+
+历史 VaR 摘要（`PortfolioManager.risk_summary`）为单股 VaR 加权相加，未计相关性，输出 `note` 说明上限近似及缺失波动估算的标的。Brinson 库函数在缺真实行业收益或权重时拒绝输出效应数字，只提示改用真实归因命令。
 
 ## 错误码与常见问题
 

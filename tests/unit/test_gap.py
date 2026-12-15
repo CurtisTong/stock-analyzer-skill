@@ -11,7 +11,7 @@ def _series(pairs):
     """由 (high, low) 序列构造对齐的 opens/highs/lows/closes。"""
     highs = [p[0] for p in pairs]
     lows = [p[1] for p in pairs]
-    opens = [(h + l) / 2 for h, l in pairs]
+    opens = [(high + low) / 2 for high, low in pairs]
     closes = list(opens)
     return opens, highs, lows, closes
 
@@ -113,9 +113,9 @@ class TestGapSupportResistance:
     def test_direction_by_relation_not_gap_type(self):
         """支撑/阻力按区间与现价关系判定：上方即使 up 缺口也算阻力。"""
         gaps = [
-            _gap("up", 11.0, 10.0, date_index=1),     # 现价下方
-            _gap("down", 3.0, 2.0, date_index=5),     # 现价下方（更低）
-            _gap("up", 31.0, 30.0, date_index=9),     # 现价上方
+            _gap("up", 11.0, 10.0, date_index=1),  # 现价下方
+            _gap("down", 3.0, 2.0, date_index=5),  # 现价下方（更低）
+            _gap("up", 31.0, 30.0, date_index=9),  # 现价上方
         ]
         res = gap_support_resistance(gaps, price=20.0)
         # 支撑 = 下方缺口中 top 最大者（11.0 的 up 缺口）

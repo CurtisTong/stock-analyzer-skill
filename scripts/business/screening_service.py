@@ -193,9 +193,12 @@ class ScreeningService:
         # 用 normalize_quote_code 做反向映射，保证 lookup 命中
         quote_map = {normalize_quote_code(q.code): q for q in quotes}
 
-        # 预获取财务数据和K线数据（并行）
-        fin_cache = self._prefetch_finance(normalized_codes)
-        kline_cache = self._prefetch_kline(normalized_codes)
+        # 没有报价的标的无法参与筛选，无需再为它们请求财务和 K 线。
+        with_quotes = [c for c in normalized_codes if c in quote_map]
+        if not with_quotes:
+            return []
+        fin_cache = self._prefetch_finance(with_quotes)
+        kline_cache = self._prefetch_kline(with_quotes)
 
         # 分析每只股票
         results = []

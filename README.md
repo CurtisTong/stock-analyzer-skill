@@ -9,11 +9,11 @@
 
 ## 装进 Claude Code，用 `/portfolio` 等 12 个斜杠命令，每天 10 分钟做完 A 股持仓体检与复盘
 
-**每日持仓体检** · **盘前盘后复盘** · **8 位活跃专家圆桌** · **37 个 fetcher 类故障转移**
+**面向 A 股个人投资者的 AI 投资研究与组合风控工作台。** 10 分钟是日常复盘的设计目标。
 
-> ✅ **适合你吗？** 已在用 AI 编码代理、每天看盘 5–10 分钟、愿意复核数据来源 → 直接看下面的「30 秒上手」。❌ 想要点开即用的荐股 App 或保证收益 → [本包不适合你](#-这是什么)，别浪费时间。
+> 已有持仓，先用 `/portfolio health` 排查账户风险。没有持仓，从 `/market quick` 看市场和行业变化。需要核实某家公司时用 `/stock`，验证筛选逻辑时用 `/backtest`。
 
-> 定位口径见 [`docs/positioning.md`](docs/positioning.md)：本包不荐股、不承诺收益，卖的是可复核的分析流水线与纪律约束。
+> 研究结果应说明数据覆盖、判断依据和失效条件。历史回测只供研究，不荐股、不承诺收益。详见[项目定位](docs/positioning.md)。
 
 > "16 份人设"是历史合并底料（8 legacy + 8 active），`/stock debate` 实际跑 8 位 active 专家各 1 票（5 长线 + 3 短线）。详见 `experts/registry.py`。
 > 核心 8 命令（quote/kline/finance/technical/stock/portfolio/screener/backtest）只需 stdlib + PyYAML；扩展功能（`/research` DCF、`/screener init full-market`、美股 yfinance、`/market full` 美股参考）按需 `pip install yfinance akshare efinance pytdx`。
@@ -57,9 +57,9 @@
 
 一个把 A 股分析能力封装成 12 条 `/xxx` 斜杠命令的插件包，支持 **Claude Code / Codex / DeepSeek Harness**。日常只用两条命令：`/portfolio health` 体检、`/market quick` 复盘。
 
-> DeepSeek Harness 用户无需额外安装：项目根 `.dsh/skills/` 随仓库追踪，打开本项目即在会话中发现 11 个模型可调用技能（`/backtest` 沿用 `disable-model-invocation: true`，需显式输入）。契约见 `tests/contracts/test_dsh_skill_support.py`。
+> 12 个技能沿用当前会话模型，支持直接描述需求或使用命令。比如“回测均衡策略近 60 天，对比沪深 300”，或“请长短线专家讨论 sh600519 的多空分歧”。DeepSeek Harness 可从仓库内的 `.dsh/skills/` 发现全部技能，无需额外安装。
 
-> `/stock <代码>` 跑 5 层分析。具体耗时取决于数据源响应；网络差或 watchdog 超时（默认 1800s）会延后，部分字段可能降级。
+> `/stock <代码>` 默认给快评；要看五层证据可以直接要求完整分析。数据不全时会提示缺口。选股脚本 `screener.py` 的整体超时默认 1800 秒，触发后不会返回部分名单。
 
 <table>
 <tr>
@@ -104,6 +104,8 @@
 | --- | --- | --- |
 | `/portfolio health` | 每天开盘前 / 收盘后，看持仓有没有事 | 单屏摘要：结论 + 需要处理（≤3）+ 下一步 |
 | `/market quick` | 盘前定情绪、盘后做复盘 | 指数 / 板块 / 宽度 / 资金偏好 |
+
+收盘后想同时看持仓风险、近期收益贡献和压力情景，可以用 `/portfolio daily`。加 `--virtual` 查看模拟盘。日报会列出数据缺口，按当前持仓权重回看收益，不还原历史交易。
 
 想看某只股票为什么涨跌：`/stock <代码> quick`（单屏研判）→ 需要论证再加 `full` 或 `debate`。
 
@@ -241,7 +243,7 @@ $ python3 scripts/strategy_performance.py report              # 10. 月度报告
 | 新能力                              | 怎么用                                                                                               | 价值                                             |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | 🎯 **专家圆桌决策引擎**             | `/stock sh600989 debate` 自动跑 8 位专家 → 加权投票 → 方向 + 信心 + 仓位                             | 把"LLM 推理的模糊判断"转成"可解释、可复盘的决策" |
-| 🧠 **专家自校准**                   | debate 完成后自动写 `data/expert_calibration.json`，下轮信心指数自动校准                             | 用历史准确率反推"该不该信这一次"                 |
+| 🧠 **专家自校准**                   | 正式圆桌可写入预测供后续校准，自然语言试算默认不记录                             | 用历史准确率反推"该不该信这一次"                 |
 | 🌎 **美股参考板块**                 | `/market full` 自动拉 `us:^gspc` / `us:^ixic` / `us:spy` 等收盘数据（**需 `pip install yfinance`**） | 隔夜美股 + VIX 提前一天判断 A 股开盘情绪         |
 | 📈 **全市场股票池（~5000 只）**     | `/screener init full-market` 一次性拉全 A 股，按板块预筛后进 screener                                | 真正"全市场扫描"，不再被默认 20 只限死           |
 | 🛰️ **通达信局域网数据源（v1.7.1）** | `pip install pytdx` + 本地通达信客户端开启 7709 端口后，行情/K 线自动走 pytdx（v1.24.0 起优先级降至 quote=4/kline=5，公开服务器行情命令 2026-09 已失效；局域网用户可手动调回） | 局域网直连，速度快、无限频，适合盘中频繁查询     |
@@ -613,7 +615,7 @@ claude skills list | grep stock     # 看到 12 个 skill 即成功
 python3 -m unittest tests.contracts.test_dsh_skill_support -v  # DSH: 12 条入口 + frontmatter 契约
 ```
 
-DeepSeek Harness 无需命令验证：打开本仓库后 `/` 菜单出现 `stock` / `market` / `portfolio` 等即可；`/backtest` 也是有效命令，只是不进入模型自动选择的目录。
+DeepSeek Harness 可在 `/` 菜单检查 `stock`、`market`、`portfolio`、`backtest` 等入口。自然语言触发需要客户端已加载相应技能。
 
 ---
 
@@ -795,7 +797,7 @@ python3 scripts/monitor.py --cleanup
 - 实时数据依赖外部 API 稳定性，端点变更时改 `scripts/fetchers/` 即可
 - 预置股票池为静态快照，全市场最新数据需联网刷新
 - 多因子权重基于经验设定，回测模块（v1.5.0+）支持卡玛/盈亏比/夏普等 11 项指标验证，但未做大规模参数寻优
-- 回测财务数据存在前瞻偏差防护：quality 因子按 report_date + 90 天披露延迟过滤，仅使用交易日已公开披露的财报。valuation/liquidity 因子基于历史 K 线价格，严格无前瞻
+- 回测质量因子按法定披露截止日筛选多期财报，非标准报告期回退到 90 天延迟。缺失或无法解析报告期仍可能引入前瞻偏差。
 - 资金面数据（融资融券 / 股东户数）每日更新，受交易所披露节奏限制
 - 美股数据依赖 `yfinance` 包（可选），未安装时自动跳过
 - 校准数据同步依赖 `gh` CLI，未配置 GitHub 认证时 `--auto` 模式不可用

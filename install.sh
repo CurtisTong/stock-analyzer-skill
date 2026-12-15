@@ -8,6 +8,7 @@
 # 技能源目录: skills/ (最新版本)
 
 set -e
+: "${HOME:?请先设置 HOME}"
 
 PKG_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
@@ -28,73 +29,67 @@ DSH_LOCAL="$PKG_ROOT/.dsh/skills"
 # 12 个 skill（v1.17.0 移除 monitor，v1.20.0 起稳定）
 SKILLS=(stock stock-technical market sector portfolio portfolio-web portfolio-natural screener backtest research learn stock-help)
 
-echo "==> [1/7] 创建项目级 .claude/skills/ 链接 (Claude 项目级技能)"
-mkdir -p "$CLAUDE_LOCAL"
-for s in "${SKILLS[@]}"; do
-  SRC="$SRC_SKILLS/$s"
-  DST="$CLAUDE_LOCAL/$s"
-  if [ -d "$SRC" ]; then
-    rm -f "$DST"
-    ln -s "../../skills/$s" "$DST"
-    echo "  ✓ $s -> skills/$s"
+conflicts=0
+
+# 用末尾标记保留目标名中的换行，避免命令替换后误判。
+link_matches() {
+  [ -L "$1" ] && [ "$(readlink -n "$1" && printf .)" = "$2." ]
+}
+
+# 只补空位。悬空链接也可能属于其他项目，不能用 -e 单独判断。
+install_links() {
+  local dir="$1" target_root="$2" s dst target
+  if [ -L "${dir%/*}" ] || [ -L "$dir" ] || ! mkdir -p "$dir"; then
+    echo "  跳过 $dir（父路径是链接或目录无法创建）" >&2
+    conflicts=$((conflicts + 1))
+    return
   fi
-done
+  for s in "${SKILLS[@]}"; do
+    dst="$dir/$s"
+    target="$target_root/$s"
+    if [ ! -f "$SRC_SKILLS/$s/SKILL.md" ]; then
+      echo "  跳过 $s（缺少 $SRC_SKILLS/$s/SKILL.md）" >&2
+      conflicts=$((conflicts + 1))
+      continue
+    fi
+    if link_matches "$dst" "$target"; then
+      continue
+    fi
+    if [ -L "$dst" ] || [ -e "$dst" ]; then
+      echo "  冲突，已保留并跳过 $dst" >&2
+      conflicts=$((conflicts + 1))
+      continue
+    fi
+    ln -s "$target" "$dst"
+    echo "  ✓ $s -> $target"
+  done
+}
+
+echo "==> [1/7] 创建项目级 .claude/skills/ 链接 (Claude 项目级技能)"
+install_links "$CLAUDE_LOCAL" ../../skills
 
 echo
 echo "==> [2/7] 创建项目级 .codex/skills/ 链接 (Codex 项目级技能)"
-mkdir -p "$CODEX_LOCAL"
-for s in "${SKILLS[@]}"; do
-  SRC="$SRC_SKILLS/$s"
-  DST="$CODEX_LOCAL/$s"
-  if [ -d "$SRC" ]; then
-    rm -f "$DST"
-    ln -s "../../skills/$s" "$DST"
-    echo "  ✓ $s -> skills/$s"
-  fi
-done
+install_links "$CODEX_LOCAL" ../../skills
 
 echo
 echo "==> [3/7] 创建项目级 .dsh/skills/ 链接 (DeepSeek Harness 项目级技能)"
-mkdir -p "$DSH_LOCAL"
-for s in "${SKILLS[@]}"; do
-  SRC="$SRC_SKILLS/$s"
-  DST="$DSH_LOCAL/$s"
-  if [ -d "$SRC" ]; then
-    rm -f "$DST"
-    ln -s "../../skills/$s" "$DST"
-    echo "  ✓ $s -> skills/$s"
-  fi
-done
+install_links "$DSH_LOCAL" ../../skills
 
 echo
 echo "==> [4/7] 校验项目级链接完整性（12 个有效链接、无悬空）"
 check_links() {
   local dir="$1"
-  local missing=0 dangling=0
+  local s valid=0
+  if [ -L "${dir%/*}" ] || [ -L "$dir" ]; then
+    return
+  fi
   for s in "${SKILLS[@]}"; do
-    if [ ! -L "$dir/$s" ]; then
-      echo "  ⚠ 缺失链接: $dir/$s"
-      missing=$((missing + 1))
-    elif [ ! -e "$dir/$s" ]; then
-      echo "  ⚠ 悬空链接: $dir/$s（目标不存在）"
-      dangling=$((dangling + 1))
+    if link_matches "$dir/$s" "../../skills/$s" && [ -f "$dir/$s/SKILL.md" ]; then
+      valid=$((valid + 1))
     fi
   done
-  # 清理目录中的残留链接（旧 skill 如 monitor 移除后留下的悬空项）
-  for entry in "$dir"/*; do
-    [ -L "$entry" ] || continue
-    base=$(basename "$entry")
-    case " ${SKILLS[*]} " in
-      *" $base "*) ;;
-      *) echo "  🧹 清理残留链接: $entry"
-         rm -f "$entry" ;;
-    esac
-  done
-  if [ "$missing" -eq 0 ] && [ "$dangling" -eq 0 ]; then
-    echo "  ✓ $dir: ${#SKILLS[@]} 个链接全部有效"
-  else
-    echo "  ⚠ $dir: 缺失 $missing / 悬空 $dangling —— 请重跑 install.sh 或检查 skills/ 源目录"
-  fi
+  echo "  $dir 有效项目链接 $valid/${#SKILLS[@]}"
 }
 check_links "$CLAUDE_LOCAL"
 check_links "$CODEX_LOCAL"
@@ -102,29 +97,11 @@ check_links "$DSH_LOCAL"
 
 echo
 echo "==> [5/7] 同步到 Claude 全局 skills: $CLAUDE_GLOBAL"
-mkdir -p "$CLAUDE_GLOBAL"
-for s in "${SKILLS[@]}"; do
-  SRC="$SRC_SKILLS/$s"
-  DST="$CLAUDE_GLOBAL/$s"
-  if [ -d "$SRC" ]; then
-    rm -rf "$DST"
-    ln -s "$SRC" "$DST"
-    echo "  ✓ linked $s"
-  fi
-done
+install_links "$CLAUDE_GLOBAL" "$SRC_SKILLS"
 
 echo
 echo "==> [6/7] 同步到 Codex 全局 skills: $CODEX_GLOBAL"
-mkdir -p "$CODEX_GLOBAL"
-for s in "${SKILLS[@]}"; do
-  SRC="$SRC_SKILLS/$s"
-  DST="$CODEX_GLOBAL/$s"
-  if [ -d "$SRC" ]; then
-    rm -rf "$DST"
-    ln -s "$SRC" "$DST"
-    echo "  ✓ linked $s"
-  fi
-done
+install_links "$CODEX_GLOBAL" "$SRC_SKILLS"
 
 echo
 echo "==> [7/7] 初始化股票池"
@@ -146,15 +123,19 @@ else
 fi
 
 echo
-echo "✓ 安装完成！"
+if [ "$conflicts" -gt 0 ]; then
+  echo "部分安装完成，已跳过 $conflicts 处。请核对上方路径，确认技能来源后再使用。" >&2
+else
+  echo "✓ 安装完成！"
+fi
 echo ""
-echo "技能列表:"
+echo "本包提供的技能:"
 for s in "${SKILLS[@]}"; do
   echo "  /$s"
 done
 echo ""
 echo "Claude Code / Codex 重启后生效；DeepSeek Harness 打开本项目即自动发现 .dsh/skills/。"
-echo "（DSH 的 /backtest 沿用源 frontmatter 的 disable-model-invocation: true，需用户显式输入 /backtest 调用。）"
+echo "可直接描述任务，例如“回测均衡策略近 60 天”，也可输入 /backtest。"
 echo ""
 echo "🚀 3 步快速上手："
 echo ""

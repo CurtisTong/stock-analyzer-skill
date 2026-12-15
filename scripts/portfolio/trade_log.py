@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from common.validators import normalize_code
+from portfolio._validation import validate_price, validate_quantity
 from portfolio._file_utils import (
     atomic_write,
     data_dir,
@@ -52,24 +53,28 @@ class TradeLog:
     数据文件格式向后兼容，自动处理缺失字段。
     """
 
-    def __init__(self, path: Optional[str] = None):
+    def __init__(self, path: str | Path | None = None):
         """初始化交易日志。
 
         Args:
             path: 自定义日志文件路径，默认 scripts/data/trade_log.json
         """
         self._path = Path(path) if path else _trade_log_path()
+        self._pending: list[dict] = []
         self._data = self._load()
 
-    def _load(self) -> dict:
-        """加载日志文件，处理向后兼容。"""
-        if not self._path.exists():
-            return {"version": 1, "records": []}
-
+    def _load(self, *, strict: bool = False) -> dict:
+        """查询兼容损坏的旧日志，追加时禁止将读取失败当作空日志。"""
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except FileNotFoundError:
             return {"version": 1, "records": []}
+        except (json.JSONDecodeError, OSError):
+            if strict:
+                raise
+            return {"version": 1, "records": []}
+        if not isinstance(data, dict) or not isinstance(data.get("records", []), list):
+            raise ValueError("交易日志格式错误")
 
         # 向后兼容：如果没有 version 字段，视为 v1
         if "version" not in data:
@@ -91,13 +96,25 @@ class TradeLog:
 
         return data
 
+    def _append(self, record: Optional[dict] = None) -> None:
+        with _file_lock(self._path, timeout=5.0):
+            latest = self._load(strict=True)
+            latest["records"].extend(self._pending)
+            if record is not None:
+                latest["records"].append(record)
+            _raw_write(self._path, latest)
+            self._data = latest
+            self._pending.clear()
+
     def save(self) -> None:
-        """持久化到文件。"""
-        _atomic_write(self._path, self._data)
+        """仅追加本实例尚未提交的流水，保留其他实例已追加的记录。"""
+        if self._pending:
+            self._append()
 
     def reload(self) -> None:
-        """重新从磁盘加载数据。"""
+        """重新从磁盘加载数据，丢弃未提交的流水。"""
         self._data = self._load()
+        self._pending.clear()
 
     def record(
         self,
@@ -133,23 +150,16 @@ class TradeLog:
         code = normalize_code(code)
         sell_date = sell_date or _today()
 
-        # review P1-26：数值入口统一拒绝 NaN/Infinity——非有限数会让盈亏变成
-        # NaN 并写出非法 JSON（float('nan') < 0 恒 False 还会绕过熔断）
-        def _finite(value, default=0.0) -> float:
-            try:
-                number = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return default
-            return number if math.isfinite(number) else default
-
-        sell_price = _finite(sell_price)
-        cost = _finite(cost)
-        quantity = int(_finite(quantity))
+        validate_price(sell_price, "sell_price")
+        validate_price(cost, "cost")
+        validate_quantity(quantity, allow_zero=True)
 
         # 计算盈亏
         if sell_price > 0 and cost > 0 and quantity > 0:
             profit = round((sell_price - cost) * quantity, 2)
             profit_pct = round((sell_price / cost - 1) * 100, 2)
+            if not math.isfinite(profit) or not math.isfinite(profit_pct):
+                raise ValueError("交易盈亏超出可记录范围")
         else:
             profit = 0.0
             profit_pct = 0.0
@@ -169,15 +179,11 @@ class TradeLog:
             "sell_price_source": sell_price_source or "unknown",
         }
 
-        self._data.setdefault("records", []).append(record)
-
         if auto_save:
-            # 在锁内重读磁盘+追加+写回，避免并发 record() 后写者覆盖前者
-            with _file_lock(self._path, timeout=5.0):
-                latest = self._load()
-                latest.setdefault("records", []).append(record)
-                _raw_write(self._path, latest)
-            self._data = latest
+            self._append(record)
+        else:
+            self._pending.append(record)
+            self._data["records"].append(record)
 
         return record
 
@@ -186,7 +192,7 @@ class TradeLog:
         code: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        limit: int = 100,
+        limit: Optional[int] = 100,
     ) -> list:
         """查询历史交易记录。
 
@@ -194,7 +200,7 @@ class TradeLog:
             code: 按股票代码过滤
             start_date: 按卖出日期范围过滤（起始，含）
             end_date: 按卖出日期范围过滤（结束，含）
-            limit: 返回记录数上限
+            limit: 返回记录数上限，风控取 None 使用完整历史
 
         Returns:
             交易记录列表（按卖出日期降序）
@@ -213,7 +219,8 @@ class TradeLog:
             records = [r for r in records if r.get("sell_date", "") <= end_date]
 
         # 按卖出日期降序排序
-        records.sort(key=lambda r: r.get("sell_date", ""), reverse=True)
+        # 同日交易以日志追加顺序为准，不重排内存中的原始流水。
+        records = sorted(reversed(records), key=lambda r: r.get("sell_date", ""), reverse=True)
 
         return records[:limit]
 

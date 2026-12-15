@@ -48,14 +48,15 @@ def test_holiday_is_not_trading_day():
     assert is_trading_day(date(2026, 10, 1)) is False  # 国庆
 
 
-def test_is_trading_day_is_not_is_trading_hours():
-    """回归：盘前盘后时刻 is_trading_hours() 为 False，is_trading_day() 必须为 True。"""
+@pytest.mark.parametrize("hour,minute,open_now", [(8, 45, False), (10, 0, True), (12, 0, False), (15, 5, False)])
+def test_is_trading_day_is_not_is_trading_hours(monkeypatch, hour, minute, open_now):
+    """同一交易日内，盘前、午休和收盘后都不在交易时段。"""
     from data.config import is_trading_hours
 
-    day = date(2026, 11, 20)
-    assert is_trading_day(day) is True
-    # is_trading_hours() 按「此刻」判，夜里必然 False——这正是不能拿它当前置的原因
-    assert is_trading_hours() is False
+    now = _at("2026-11-20", hour, minute)
+    monkeypatch.setattr("dev.clock.now", lambda: now)
+    assert is_trading_day(now.date()) is True
+    assert is_trading_hours() is open_now
 
 
 # ---------- 幂等键与状态 ----------
@@ -105,9 +106,7 @@ def test_lock_released_after_use(tmp_path: Path):
 
 def test_decide_skips_on_non_trading_day():
     task = _task()
-    assert st.decide(task, _at("2026-11-21", 15, 10), {}, trading=False) == (
-        "skip_not_trading_day"
-    )
+    assert st.decide(task, _at("2026-11-21", 15, 10), {}, trading=False) == ("skip_not_trading_day")
 
 
 def test_decide_skips_before_slot():
@@ -161,9 +160,7 @@ def test_dry_run_does_not_mark_done(tmp_path: Path):
 def test_data_not_ready_does_not_mark_done(tmp_path: Path, monkeypatch):
     task = _task(require_data_date=True, canaries=("sh601857",))
     now = _at("2026-11-20", 18, 0)
-    monkeypatch.setattr(
-        st, "probe_data_date", lambda codes: {c: "2026-11-19" for c in codes}
-    )
+    monkeypatch.setattr(st, "probe_data_date", lambda codes: {c: "2026-11-19" for c in codes})
 
     assert st.run_task(task, now, tmp_path) == st.EXIT_DATA_NOT_READY
     state = st.read_state(tmp_path, st.task_key(now.date(), task))
@@ -178,9 +175,7 @@ def test_data_ready_runs_command(tmp_path: Path, monkeypatch):
         command=("true",),
     )
     now = _at("2026-11-20", 18, 0)
-    monkeypatch.setattr(
-        st, "probe_data_date", lambda codes: {c: "2026-11-20" for c in codes}
-    )
+    monkeypatch.setattr(st, "probe_data_date", lambda codes: {c: "2026-11-20" for c in codes})
 
     assert st.run_task(task, now, tmp_path) == st.EXIT_OK
     assert st.is_done(st.read_state(tmp_path, st.task_key(now.date(), task)))
@@ -305,9 +300,7 @@ def test_kline_no_cache_flag_reaches_fetch(monkeypatch):
         return []
 
     monkeypatch.setattr(kline, "fetch", _fake_fetch)
-    monkeypatch.setattr(
-        "sys.argv", ["kline.py", "sh601857", "--no-cache", "-j"]
-    )
+    monkeypatch.setattr("sys.argv", ["kline.py", "sh601857", "--no-cache", "-j"])
     kline.main()
 
     assert seen["use_cache"] is False
@@ -323,7 +316,7 @@ def test_premarket_slot_is_registered():
     task = st.TASKS[0]
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
-    assert Path(task.command[0]).is_absolute() or Path("/usr/bin") , "解释器应为绝对路径或 PATH 可解析"
+    assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
     assert task.backfill_at is None, "盘前探针不做次日兜底"
     assert task.name.endswith("_probe"), "内容权在 DSH，runner 侧只能是探针"
 

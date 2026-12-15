@@ -83,7 +83,7 @@ class TestCheckProtections:
             _trade("A", 100, 5.0, "2026-10-01"),
             _trade("B", 50, 2.0, "2026-10-05"),
         ]
-        r = check_protections(trades)
+        r = check_protections(trades, initial_capital=10000)
         assert r["all_clear"] is True
         assert "全部正常" in r["summary"]
 
@@ -156,8 +156,8 @@ class TestDrawdownOnEquityBasis:
         r = check_protections(trades, initial_capital=1000.0)
         dd = r["drawdown"]
         assert dd is not None
-        # 权益 1000 → 900 → 700 → 400：峰值 900，谷值 400 → 回撤 55.56%
-        assert dd["drawdown_pct"] == pytest.approx(55.56, abs=0.01)
+        # 首笔亏损也属于回撤，权益峰值为期初的 1000。
+        assert dd["drawdown_pct"] == pytest.approx(60.0)
         assert dd["triggered"] is True
 
     def test_loss_account_without_capital_still_detects_drawdown(self):

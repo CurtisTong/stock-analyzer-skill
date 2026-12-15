@@ -171,12 +171,13 @@ def detect_market_state(
         # 冰点信号（上涨家数极低 + 跌停大量）永远无法触发。
         advance_ratio = breadth_data.get("advance_ratio", 0.5)
         high_low_ratio = breadth_data.get("new_high_low_ratio", 1.0)
-        limit_down = breadth_data.get("limit_down_count", 0)
+        limit_down = breadth_data.get("limit_down_count")
         margin_ratio = breadth_data.get("margin_ratio", 0)
         pe_percentile = (index_quote or {}).get("pe_percentile", 50)
 
         if (
             advance_ratio < _MARKET_ICE_ADVANCE_RATIO
+            and limit_down is not None
             and limit_down > _MARKET_ICE_LIMIT_DOWN
             and high_low_ratio < _MARKET_ICE_HIGH_LOW_RATIO
         ):
@@ -227,12 +228,13 @@ def detect_market_state(
         else:
             advance_ratio = breadth_data.get("advance_ratio", 0.5)
             high_low_ratio = breadth_data.get("new_high_low_ratio", 1.0)
-            limit_down = breadth_data.get("limit_down_count", 0)
+            limit_down = breadth_data.get("limit_down_count")
             margin_ratio = breadth_data.get("margin_ratio", 0)
             pe_percentile = index_quote.get("pe_percentile", 50)
 
             if (
                 advance_ratio < _MARKET_ICE_ADVANCE_RATIO
+                and limit_down is not None
                 and limit_down > _MARKET_ICE_LIMIT_DOWN
                 and high_low_ratio < _MARKET_ICE_HIGH_LOW_RATIO
             ):
@@ -270,7 +272,7 @@ def detect_market_state(
     if fallback_change_pct is not None:
         reason = f"涨跌幅简易判定（缺K线/宽度数据，当日{fallback_change_pct:+.1f}%）"
     elif degraded_no_breadth:
-        reason = f"MA20/量比退化判定（无宽度数据）：{_market_state_reason(state)}"
+        reason = "MA20/量比退化判定（无宽度数据），无法确认市场涨跌分布"
     else:
         reason = _market_state_reason(state)
     return {

@@ -139,6 +139,10 @@ def _print_validation_line(report: dict) -> None:
 
 def _print_factor_disclosure(report: dict) -> None:
     """P1-14 / P2：文本模式披露因子降维与幸存者偏差（JSON 已含同名字段）。"""
+    if report.get("ranking_disclosure"):
+        print(report["ranking_disclosure"])
+    if report.get("open_positions"):
+        print(f"期末仍有 {report['open_positions']} 个持仓无法卖出，按最后可用收盘价估值，未扣卖出费用。")
     degraded = report.get("factor_degradation") or []
     if degraded:
         print(f"⚠️  因子降维: {', '.join(degraded)} 无法从回测数据可靠推导，相关因子按缺失口径参与打分")
@@ -366,19 +370,24 @@ def _print_report_meta(meta: dict | None):
 def _with_data_quality(payload):
     """P0-4b：回测结果加 data_quality（K 线域）。
 
-    回测的输入只有 K 线：拿不到 total_return_pct 或返回 error 视为 kline failed，
-    其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
+    回测的输入只有 K 线：拿不到单次或滚动 OOS 收益，或返回 error，视为 kline
+    failed；其余视为 ok。列表型输出（多策略对比）保持裸数组，不在此包装。
     """
     if not isinstance(payload, dict):
         return payload
     from common import data_quality as dq
 
-    failed = bool(payload.get("error")) or payload.get("total_return_pct") is None
+    # walk-forward 用 oos_total_return_pct 汇报 OOS 结果，不能按单次回测键名判失败。
+    has_result = payload.get("total_return_pct") is not None or payload.get("oos_total_return_pct") is not None
+    failed = bool(payload.get("error")) or not has_result
+    # 滚动验证部分窗口失败时仍有 OOS 汇总，但只能算降级证据。
+    partial = has_result and bool(payload.get("errors"))
     return dq.envelope(
         payload,
         required=("kline",),
         field_map={"kline": ()},
         failed=("kline",) if failed else (),
+        degraded=("kline",) if partial else (),
     )
 
 
@@ -659,6 +668,9 @@ def main():
                         )
                         line += f" {scenario_str[:30]:>30}"
                     print(line)
+            disclosure = next((r["ranking_disclosure"] for r in results.values() if r.get("ranking_disclosure")), None)
+            if disclosure:
+                print(disclosure)
             # 基准对比行（多基准每个一行）
             if benchmarks:
                 print("-" * (len(header) + 10))

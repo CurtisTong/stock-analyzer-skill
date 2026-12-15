@@ -38,7 +38,16 @@ def today() -> str:
 
 
 def lock_path(path: Path) -> Path:
-    """返回与数据文件对应的锁文件路径。"""
+    """返回与数据文件对应的锁文件路径。
+
+    默认与数据文件同目录；STOCK_LOCK_DIR 可把锁文件改到另一可写目录，
+    用于数据文件所在目录不可写（只读挂载、沙箱限制写代码仓）的场景。
+    """
+    override = os.environ.get("STOCK_LOCK_DIR")
+    if override:
+        d = Path(override).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        return d / f".{path.stem}.lock"
     return path.parent / f".{path.stem}.lock"
 
 
@@ -113,7 +122,7 @@ def raw_write(path: Path, data: dict) -> None:
     fd, tmp = tempfile.mkstemp(suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
             # review P3：fsync 后再 replace，断电不会留下空/截断的 portfolio.json
             f.flush()
             os.fsync(f.fileno())

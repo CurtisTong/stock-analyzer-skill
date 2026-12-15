@@ -13,32 +13,39 @@
 #       ./uninstall.sh --all      （完整模式：+ npm / plugin / 缓存，逐项确认）
 
 set -e
+: "${HOME:?请先设置 HOME}"
 PKG_ROOT="$(cd "$(dirname "$0")" && pwd)"
 MODE="${1:-normal}"
 
 SKILLS=(stock stock-technical stock-help market sector portfolio portfolio-web portfolio-natural screener backtest research learn)
 
-echo "==> 1/4 清理全局 skill 软链"
-GLOBAL_DIRS=("$HOME/.claude/skills" "$HOME/.codex/skills")
-for dir in "${GLOBAL_DIRS[@]}"; do
-  [ -d "$dir" ] || { echo "  跳过 $dir（不存在）"; continue; }
+# 只认 install.sh 在对应位置创建的链接，保留其他仓库或用户维护的条目。
+remove_links() {
+  local dir="$1" target_root="$2" s dst
+  if [ -L "${dir%/*}" ] || [ -L "$dir" ]; then
+    echo "  跳过 $dir（父路径是链接）" >&2
+    return
+  fi
   for s in "${SKILLS[@]}"; do
-    if [ -L "$dir/$s" ]; then
-      rm -f "$dir/$s"
-      echo "  ✓ 删除 $dir/$s"
+    dst="$dir/$s"
+    # 用末尾标记保留目标名中的换行，避免命令替换截掉换行后误删别人的链接。
+    if [ -L "$dst" ] && [ "$(readlink -n "$dst" && printf .)" = "$target_root/$s." ]; then
+      unlink "$dst"
+      echo "  ✓ 删除 $dst"
+    elif [ -L "$dst" ] || [ -e "$dst" ]; then
+      echo "  保留非本项目条目 $dst" >&2
     fi
   done
-  echo "  ✓ $dir 清理完成"
-done
+}
+
+echo "==> 1/4 清理全局 skill 软链"
+remove_links "$HOME/.claude/skills" "$PKG_ROOT/skills"
+remove_links "$HOME/.codex/skills" "$PKG_ROOT/skills"
 
 echo
 echo "==> 2/4 清理项目级软链（.claude/.codex 目录内；.dsh/skills 随仓库保留）"
-for local_dir in "$PKG_ROOT/.claude/skills" "$PKG_ROOT/.codex/skills"; do
-  if [ -d "$local_dir" ]; then
-    rm -rf "$local_dir"
-    echo "  ✓ 删除 $local_dir"
-  fi
-done
+remove_links "$PKG_ROOT/.claude/skills" ../../skills
+remove_links "$PKG_ROOT/.codex/skills" ../../skills
 
 echo
 echo "==> 3/4 清理 Claude plugin marketplace 注册"

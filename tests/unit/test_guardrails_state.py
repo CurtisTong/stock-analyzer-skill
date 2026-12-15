@@ -42,7 +42,7 @@ class TestBreakerState:
         assert load_state()["breakers"][0]["message"] == "回撤超限"
 
     def test_expired_breaker_inactive(self, state_file):
-        """冷却期过期的熔断不再生效，并被自动清理。"""
+        """冷却期过期的熔断不再生效，只有下次记录熔断才清理。"""
         from portfolio.guardrails import _active_breakers, clear_breakers, load_state, record_breaker
 
         clear_breakers()
@@ -54,8 +54,11 @@ class TestBreakerState:
 
         save_state(state)
 
-        assert _active_breakers(load_state()) == []
-        assert load_state()["breakers"] == []
+        assert _active_breakers(state) == []
+        assert len(state["breakers"]) == 1
+        assert load_state() == state
+        record_breaker("manual", "新熔断")
+        assert [entry["kind"] for entry in load_state()["breakers"]] == ["manual"]
 
     def test_clear_by_kind(self, state_file):
         from portfolio.guardrails import clear_breakers, load_state, record_breaker

@@ -70,8 +70,8 @@ def infer_exchange(code: str) -> str:
         return "sh"
     if plain.startswith(("30", "15", "16", "18")):
         return "sz"
-    if plain.startswith(("002", "003")):
-        return "sz"  # 深市主板（原中小板），非指数号段，强制纠正误冠 sh
+    if plain.startswith(("001", "002", "003")):
+        return "sz"  # 深市主板号段（001 为新增段），非指数号段，强制纠正误冠 sh
     if plain.startswith(("43", "83", "87", "88", "92")):
         return "bj"
     # 000xxx 沪深二义（上证指数 000xxx 与深市主板 000xxx 重合）

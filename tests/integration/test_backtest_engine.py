@@ -8,6 +8,14 @@ import pytest
 from data.types import Quote, KlineBar, FinanceRecord
 
 
+@pytest.fixture(autouse=True)
+def _offline_stock_inputs(monkeypatch):
+    """合成行情回测不查询实时证券简称、行业或股东户数。"""
+    monkeypatch.setattr("data.get_quote", lambda code: _make_quote_obj(code))
+    monkeypatch.setattr("backtest.engine.infer_industry", lambda *args: "manufacturing")
+    monkeypatch.setattr("backtest.engine._chip_score", lambda code, trade_day=None: 50.0)
+
+
 def _make_quote_obj(code="sh600519", name="贵州茅台", price=1800.0, **kwargs):
     """构造 Quote dataclass。"""
     defaults = dict(
@@ -467,7 +475,7 @@ class TestMultiBenchmark:
         from data.types import KlineBar
 
         finance_obj = _make_finance_obj()
-        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: [finance_obj])
+        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: ([finance_obj], None))
         today = datetime.now()
 
         def _mock_kline(code, scale=240, datalen=140):
@@ -488,6 +496,7 @@ class TestMultiBenchmark:
             return bars
 
         monkeypatch.setattr(backtest.engine, "get_kline", _mock_kline)
+        monkeypatch.setattr("data.get_kline", _mock_kline)
 
         result = backtest.run_backtest(
             "balanced",
@@ -516,7 +525,7 @@ class TestMultiBenchmark:
         from data.types import KlineBar
 
         finance_obj = _make_finance_obj()
-        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: [finance_obj])
+        monkeypatch.setattr(backtest.engine, "get_finance", lambda code: ([finance_obj], None))
         today = datetime.now()
 
         def _mock_kline(code, scale=240, datalen=140):
@@ -537,6 +546,7 @@ class TestMultiBenchmark:
             return bars
 
         monkeypatch.setattr(backtest.engine, "get_kline", _mock_kline)
+        monkeypatch.setattr("data.get_kline", _mock_kline)
 
         result = backtest.run_backtest(
             "balanced",

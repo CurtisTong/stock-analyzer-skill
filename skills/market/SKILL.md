@@ -1,14 +1,13 @@
 ---
 name: market
-description: 大盘复盘。触发词：今天大盘怎么样、市场今天如何、行情怎么样、今天涨跌、大盘分析、市场复盘、今日行情、美股昨晚怎么样。用于市场快评/完整复盘/盘中分时、指数/板块ETF/风格轮动/资金偏好判断、美股收盘参考。
+description: 大盘快评、完整复盘和盘中分时分析。用于解释今日行情、指数和板块 ETF 表现、市场宽度、风格轮动、资金流向和隔夜美股影响。指定行业的深入比较用 sector。
 version: 1.33.1
-model: glm-5.2
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/market_breadth.py *) Read(./scripts/data/sector_*) Read(./methodology.md) Read(./skills/_shared/references/*.md)
 ---
 
 # Market Review
 
-每日大盘复盘--指数+板块+风格+资金+预判。
+大盘复盘：指数、板块、风格、资金与后续观察条件。
 
 ## Usage
 
@@ -17,7 +16,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ```
 
 - `quick`（默认）：3分钟快评，涨跌+最强最弱板块+一句话结论
-- `full`：完整复盘，指数+板块+风格+持仓影响+明日预判
+- `full`：完整复盘，指数、板块、风格、持仓影响与后续观察条件
 - `intraday`：分时复盘，大盘+关键标的5分钟走势分析
 
 > **职责边界（去重）**：`market` 负责市场面（指数/资金/板块/风格），`portfolio-web` 负责持仓面（盈亏/关键价位/风控 + 推送）。
@@ -31,7 +30,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 使用中文，输出简洁有结构。先给市场状态和操作倾向，再展开指数、板块、风格证据。涉及”今天、盘中、最新”时必须取实时数据。
 
-输出遵循统一模板：首行为一句话结论，尾行为数据时间戳 + 数据源。详见 `../_shared/references/output-template.md`。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
 
 ## Workflow Coordination
 
@@ -45,7 +44,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 ### Step 1: 获取大盘数据 + 板块 ETF + 美股参考
 
-**full 模式推荐拉取顺序**（一次完成，避免重复拉取）：
+**full 模式证据**：按以下来源核对，已有同一时点的有效结果可复用，互不依赖的查询可并行。
 
 1. `python3 scripts/market_anchor.py -j --no-portfolio` —— 锚定结论：regime/市场宽度/板块 ETF 强度/宏观/情绪周期/多时间框架（**内部已含** sh000300 行情与 K 线、宽度涨跌家数与 market_state，**无需再单独跑 `market_breadth.py`**）。耗时较长（多源串行），先启动。
 2. `python3 scripts/quote.py -j sh000001,sz399001,sz399006,sh000300,sh000016,sh000905` —— 大盘全景表（anchor 只拉 sh000300，其余指数由此补齐）。
@@ -87,26 +86,19 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ## 持仓影响
 | 持仓 | 今日 | 板块 | 匹配度 |
 
-## 明日预判
-- 方向判断
-- 关注板块
-- 操作建议
+## 后续观察
+- 哪些变化支持或推翻当前判断
+- 关注板块与风险触发条件
 - 数据日期/时间
 ```
 
-**quick模式：** 只输出指数+最强最弱板块+一句话
+**quick 模式：** 突出指数、强弱板块和市场判断，保留数据缺口与风险提示。
 
 **intraday模式：** 额外获取关键标的5分钟K线做分时分析
 
 ### Step 3: 风格信号库
 
-| 信号               | 含义                    | 历史胜率           |
-| ------------------ | ----------------------- | ------------------ |
-| 上证50涨+中证500跌 | 大小盘分化，防御为主    | 高                 |
-| 半导体/光伏暴跌    | 成长板块杀跌            | 短期超跌反弹概率大 |
-| 医药/白酒/银行齐涨 | 防御行情确立            | 持续2-3天          |
-| 券商+黄金同涨      | 市场方向不明，博弈+避险 | 震荡延续           |
-| 创业板单日+3%以上  | 超跌暴力反弹            | 需观察次日是否延续 |
+用上证 50 与中证 500 比较大小盘，用行业 ETF 与市场宽度区分局部轮动和普遍修复。板块背离、避险资产走强等可有多种解释，列出能区分它们的证据。只有实际回测覆盖相同条件时才给出历史胜率或持续期。
 
 ## Guardrails
 
@@ -159,7 +151,7 @@ full 模式的"持仓影响"段必须覆盖**全部持仓**，不得只分析部
 "市场风格"判断须区分**价格信号**与**资金流信号**：
 
 - **价格信号**（可观察）：板块 ETF 涨跌、大小盘分化、行业轮动 -> 可作为风格判断依据。
-- **资金流信号**（硬数据）：北向已下线、两融只有总额无方向 -> 当前**不可得**。
+- **资金流信号**（硬数据）：只引用来源、方向和时点可核实的实测值。北向数据不可用或两融仅有总额时标明方向未确认。
 - 输出格式：`风格：成长修复（价格信号：半导体+4%、医药+1.6%；资金流数据未确认）`。
 - **禁止**从价格涨幅反推资金意图（如"资金从防御切向成长"）而无资金流硬数据支撑。改为"价格信号指向成长占优，资金流数据未确认"。
 
