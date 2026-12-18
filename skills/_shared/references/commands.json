@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-18T15:37:42Z",
+    "generated_at": "2026-12-18T15:45:18Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 54,
+    "count": 55,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2119,6 +2119,40 @@
           "required": false,
           "action": "store_true",
           "help": "JSON 输出"
+        }
+      ]
+    },
+    {
+      "name": "mcp_server",
+      "path": "scripts/mcp_server.py",
+      "description": "只读 MCP 服务与 JSON 接口（行情 / K线 / 财务 / 估值 / 研究运行记录）",
+      "cli": true,
+      "flags": [
+        "--version",
+        "--args",
+        "--args-file"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--version"
+          ],
+          "required": false,
+          "action": "version"
+        },
+        {
+          "flags": [
+            "--args"
+          ],
+          "required": false,
+          "help": "工具参数 JSON 字符串"
+        },
+        {
+          "flags": [
+            "--args-file"
+          ],
+          "required": false,
+          "help": "工具参数 JSON 文件路径，- 表示 stdin"
         }
       ]
     },

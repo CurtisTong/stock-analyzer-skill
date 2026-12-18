@@ -282,6 +282,7 @@ class TestStepTwoReviewRegressions:
             verify = verify_run(run_id, runs_dir=runs_dir)
             assert verify["ok"] is False
             assert any("不可读" in str(c.get("detail")) for c in verify["checks"])
+            assert str(tmp_path) not in json.dumps(verify, ensure_ascii=False)
         finally:
             snapshot.chmod(0o600)
 

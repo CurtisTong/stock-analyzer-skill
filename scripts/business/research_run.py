@@ -190,7 +190,7 @@ def load_manifest(run_id: str, runs_dir: str | Path | None = None) -> dict:
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
-        raise BusinessError(f"运行记录损坏或不可读: {run_id}: {exc}") from exc
+        raise BusinessError(f"运行记录损坏或不可读: {run_id}（{type(exc).__name__}）") from exc
     if not isinstance(manifest, dict):
         raise BusinessError(f"运行记录格式错误（非 JSON 对象）: {run_id}")
     return manifest
@@ -538,7 +538,7 @@ def _verify_artifact(run_dir: Path, step: dict, stream: str, errors: list[str], 
     try:
         data = path.read_bytes()
     except OSError as exc:
-        errors.append(f"步骤 {index} {stream} 快照不可读: {exc}")
+        errors.append(f"步骤 {index} {stream} 快照不可读（{type(exc).__name__}）")
         return
     if _sha256_bytes(data) != step.get(f"{stream}_sha256"):
         errors.append(f"步骤 {index} {stream} sha256 不匹配")
@@ -623,7 +623,7 @@ def verify_run(run_id: str, runs_dir: str | Path | None = None) -> dict:
                     try:
                         current_hash = _sha256_file(candidate)
                     except OSError as exc:
-                        artifact_errors.append(f"步骤 {expected_index} 脚本不可读: {exc}")
+                        artifact_errors.append(f"步骤 {expected_index} 脚本不可读（{type(exc).__name__}）")
                     else:
                         if isinstance(script_sha, str) and current_hash != script_sha:
                             script_drifts.append(f"步骤 {expected_index} 脚本已变更: {script}")

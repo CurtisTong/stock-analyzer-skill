@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 54 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 55 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -59,6 +59,7 @@ done
 | `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | -j、--json、--sources、--no-cache、--debug |
 | `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | -j、--no-sector、--no-portfolio、--no-rotation、--no-northbound |
 | `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | -j、--json |
+| `python3 scripts/mcp_server.py` | 只读 MCP 服务与 JSON 接口（行情 / K线 / 财务 / 估值 / 研究运行记录） | --version、--args、--args-file |
 | `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | -j、--cache、--sources、--probe、--cleanup |
 | `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
