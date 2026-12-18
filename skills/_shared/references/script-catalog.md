@@ -30,7 +30,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 52 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 53 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -86,6 +86,7 @@ done
 | `python3 scripts/stock.py` | 个股五层分析（v1.3.2 接入 business/StockAnalysisService） | -j、--no-finance、--no-technical、--no-chan、--with-backtest |
 | `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--json |
 | `python3 scripts/technical.py` | 兼容入口：import technical 包后转发 CLI | -s、-q、-j、--scale、--quick |
+| `python3 scripts/valuation.py` | 确定性估值计算与校验（DCF / 三情景 / 敏感性 / 杜邦） | -j、--input、--code、--periods、--period-index |
 <!-- END GENERATED -->
 
 ## JSON 输出

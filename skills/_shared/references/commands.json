@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-15T08:15:33Z",
+    "generated_at": "2026-12-18T15:23:56Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 52,
+    "count": 53,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -4591,6 +4591,177 @@
           "required": false,
           "action": "store_true",
           "help": "JSON 输出"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 格式输出"
+        },
+        {
+          "flags": [
+            "--sources"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "显示可用数据源"
+        },
+        {
+          "flags": [
+            "--no-cache"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "禁用缓存，强制实时获取"
+        },
+        {
+          "flags": [
+            "--debug"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
+        }
+      ]
+    },
+    {
+      "name": "valuation",
+      "path": "scripts/valuation.py",
+      "description": "确定性估值计算与校验（DCF / 三情景 / 敏感性 / 杜邦）",
+      "cli": true,
+      "flags": [
+        "--input",
+        "--code",
+        "--periods",
+        "--period-index",
+        "--price",
+        "--industry",
+        "--cycle-position",
+        "--growth-rate-pct",
+        "--discount-rate-pct",
+        "--terminal-growth-pct",
+        "--years-high",
+        "--years-transition",
+        "--strict",
+        "-j",
+        "--json",
+        "--sources",
+        "--no-cache",
+        "--debug"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--input"
+          ],
+          "required": false,
+          "help": "输入 JSON 路径，- 表示 stdin（与位置代码二选一）"
+        },
+        {
+          "flags": [
+            "--code"
+          ],
+          "required": false,
+          "help": "输入含多个代码时指定目标代码"
+        },
+        {
+          "flags": [
+            "--periods"
+          ],
+          "required": false,
+          "default": 4,
+          "type": "int",
+          "help": "实时模式请求财务期数（默认 4）"
+        },
+        {
+          "flags": [
+            "--period-index"
+          ],
+          "required": false,
+          "default": 0,
+          "type": "int",
+          "help": "财务记录数组中的记录下标（默认 0=最新）"
+        },
+        {
+          "flags": [
+            "--price"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "当前股价（覆盖输入中的 price）"
+        },
+        {
+          "flags": [
+            "--industry"
+          ],
+          "required": false,
+          "help": "行业类型（默认 默认）"
+        },
+        {
+          "flags": [
+            "--cycle-position"
+          ],
+          "required": false,
+          "choices": [
+            "high",
+            "mid",
+            "low",
+            "unknown"
+          ],
+          "help": "周期位置（默认 unknown）"
+        },
+        {
+          "flags": [
+            "--growth-rate-pct"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "高增长期增速（%%）"
+        },
+        {
+          "flags": [
+            "--discount-rate-pct"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "折现率（%%）"
+        },
+        {
+          "flags": [
+            "--terminal-growth-pct"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "永续增长率（%%，默认 3）"
+        },
+        {
+          "flags": [
+            "--years-high"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int",
+          "help": "高增长期年数（默认 5）"
+        },
+        {
+          "flags": [
+            "--years-transition"
+          ],
+          "required": false,
+          "default": 5,
+          "type": "int",
+          "help": "过渡期年数（默认 5）"
+        },
+        {
+          "flags": [
+            "--strict"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "校验未通过时以退出码 1 结束"
         },
         {
           "flags": [

@@ -2,7 +2,7 @@
 name: research
 description: 深度研究、财务排雷、杜邦分解、DCF 估值与敏感性分析。用于评估盈利质量、长期投资价值、跨公司对比或撰写完整研究报告。日常单股快评与专家圆桌用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
 # 深度研究
@@ -117,16 +117,20 @@ ROE = 净利率 × 资产周转率 × 权益乘数
 ROEJQ 是加权平均口径）。编程入口：`strategies/factors/dupont.py:dupont_analysis(fin)`
 （含 total_assets/net_assets 回推与 2pp 对账，单测锁定）。优先用年报期数据。
 
-#### DCF 简化估值
+#### DCF 估值与敏感性（必须脚本计算）
 
-下表仅示意情景设计。按标的实际历史区间、行业特性和可验证假设确定参数，给出变化对估值的影响。缺少可靠现金流时说明为何不能给出估值。
+DCF、三情景、WACC × 永续增长率敏感性、杜邦分解必须由 `scripts/valuation.py` 计算并校验，不得在回答中手算或编造结果：
 
-| 假设 | 基准 | 乐观 | 悲观 |
-| --- | --- | --- | --- |
-| 营收增速 | 近3年均值 | +5% | -5% |
-| 利润率 | 近3年均值 | +2% | -2% |
-| WACC | 8-10%（行业风险因子调整） | -1% | +1% |
-| 终值增长率 | 3% | 4% | 2% |
+```bash
+python3 scripts/valuation.py <代码> -j
+python3 scripts/valuation.py <代码> --discount-rate-pct 9 --terminal-growth-pct 2.5 --cycle-position mid -j
+```
+
+返回 `base`（内在价值/安全边际/采用的增速与折现率来源）、`scenarios`（悲观/中性/乐观加权）、`sensitivity`（敏感性矩阵，行列与单元格均以 `_pct` 后缀标注百分数）、`dupont`（杜邦与 ROE 对账）、`source_data`（来源/时点/降级）与 `validation`（公式/情景加权/中心格/单调性/杜邦对账/输入 data_quality 门禁）。
+
+- 引用 `base` / `scenarios` / `sensitivity` 的数值时必须同时列出关键假设（增速、折现率及来源、永续增长率、周期位置）；`source_data` 标明行情/财务来源与时间。
+- `validation.ok=false` 时**不得把估值作为结论依据**，只报告可核实项与 `validation.issues`（如缺现金流、对账偏差、永续增长率不低于折现率、杜邦异常）。
+- 缺少可靠现金流时明确说明无法估值；三情景权重按周期位置自动应用，不要另造手工假设表。
 
 ---
 
