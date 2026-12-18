@@ -76,6 +76,28 @@ def _finite(v) -> bool:
         return False
 
 
+def _clist_rows(diff) -> list:
+    """东财 clist 的 diff 归一化。
+
+    2026-11 起 push2 clist 的 `data.diff` 由 list 改为 {"0": {...}, ...}
+    字典（按序号键），旧代码 `rows[:top]` 在字典上抛
+    `TypeError: unhashable type: 'slice'`，导致东财备选路径整条不可用。
+    这里统一成按序号排序的 list；无法识别的结构返回空 list。
+    """
+    if isinstance(diff, list):
+        return diff
+    if isinstance(diff, dict):
+
+        def _key(k):
+            try:
+                return int(k)
+            except (TypeError, ValueError):
+                return 1 << 60
+
+        return [diff[k] for k in sorted(diff, key=_key)]
+    return []
+
+
 def _normalize_eastmoney_row(rank: int, item: dict) -> dict:
     """东方财富 push2 行 → 统一 schema."""
     return {
@@ -143,8 +165,8 @@ def fetch_eastmoney_summary(top: int = 30) -> dict:
         raw = resp.read().decode("utf-8", errors="replace")
     data = json.loads(raw)
     diff = data.get("data") or {}
-    rows = diff if isinstance(diff, list) else diff.get("diff", [])
-    items = [_normalize_eastmoney_row(i + 1, r) for i, r in enumerate(rows[:top])]
+    rows = _clist_rows(diff if isinstance(diff, list) else diff.get("diff", []))
+    items = [_normalize_eastmoney_row(i + 1, r) for i, r in enumerate(rows[:top]) if isinstance(r, dict)]
     return {
         "as_of": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "source": "eastmoney",

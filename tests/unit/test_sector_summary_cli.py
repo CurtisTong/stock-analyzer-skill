@@ -140,3 +140,20 @@ class TestEastmoneyCaliber:
         src = open("scripts/sector_summary.py", encoding="utf-8").read()
         assert "fltt=2" in src, "东财请求必须带 fltt=2"
         assert "invt=2" in src
+
+
+class TestEastmoneyDiffNormalization:
+    """东财 push2 clist 的 data.diff 兼容 list 与按序号键的 dict。"""
+
+    def test_dict_diff_is_sorted_to_list(self):
+        diff = {"2": {"f14": "C"}, "0": {"f14": "A"}, "1": {"f14": "B"}}
+        rows = sector_summary._clist_rows(diff)
+        assert [r["f14"] for r in rows] == ["A", "B", "C"]
+
+    def test_list_diff_passthrough(self):
+        diff = [{"f14": "A"}, {"f14": "B"}]
+        assert sector_summary._clist_rows(diff) == diff
+
+    def test_unknown_diff_returns_empty_list(self):
+        assert sector_summary._clist_rows(None) == []
+        assert sector_summary._clist_rows("bad") == []
