@@ -197,6 +197,7 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
     rsi_trend_pullback = False
     rsi_volatility_bucket = None
     rsi_quality = None
+    features: dict = {}
     if isinstance(tech, dict) and not tech.get("error"):
         features = tech.get("features") or {}
         ma_sys = features.get("ma_system") or {}
@@ -301,6 +302,10 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
             "rsi_volatility_bucket": rsi_volatility_bucket,
             "rsi_quality": rsi_quality,
         },
+        # technical.py -j 的完整原始特征（ma_system/macd/rsi/volume/patterns/
+        # breakout/limit_analysis 等）。专家技术面维度统一从此快照取数，不再
+        # 各自简化或依赖 experts_cli 未提供的原始 K 线数组。
+        "technical_features": features if isinstance(features, dict) else {},
         "market_features": {
             "limit_up_count": breadth.get("limit_up_count"),
             "limit_down_count": breadth.get("limit_down_count"),

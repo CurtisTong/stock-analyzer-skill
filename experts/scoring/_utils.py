@@ -291,7 +291,11 @@ def _score_valuation(quote: dict, fin: dict, industry: str = "默认") -> float:
 
 
 def _score_technical(kline_features: dict) -> float:
-    """技术面维度：趋势 + RSI + MACD。"""
+    """legacy 技术面启发式：趋势 + RSI + MACD（仅消费 kline_features）。
+
+    新代码请优先使用 ``_technical.technical_dimension_score(stock_data)``：
+    有 ``technical_features`` 时复用 technical 模块原始特征，缺失时回退到本函数。
+    """
     if not kline_features:
         return 50.0
     score = 50

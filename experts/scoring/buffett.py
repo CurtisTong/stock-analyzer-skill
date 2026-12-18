@@ -8,6 +8,7 @@
 from typing import Dict
 
 from ._utils import _safe_float, _get_clamp, debt_ratio_score, is_financial_industry
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -59,8 +60,9 @@ def score(stock_data: dict) -> Dict[str, float]:
     elif pe_percentile > 80:
         val = _get_clamp()(val - 20)
 
-    # 技术面：简单趋势
-    trend = _safe_float(kline.get("trend"))
+    # 技术面：简单趋势（有 technical 原始特征时复用均线排列）
+    snap = technical_snapshot(stock_data)
+    trend = snap["trend"] if snap.get("available") else _safe_float(kline.get("trend"))
     tech = 60 if trend > 0 else (40 if trend == 0 else 20)
 
     # 情绪：逆向--"别人恐惧我贪婪"

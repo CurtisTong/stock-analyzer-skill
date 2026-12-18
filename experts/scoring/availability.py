@@ -80,7 +80,11 @@ def available_signals(stock_data: Dict) -> Set[str]:
 
     # 价量：K 线特征或原始 K 线任一可得即可
     kline_data = stock_data.get("kline_data")
-    if _section_present(stock_data, "kline_features"):
+    if _section_present(stock_data, "technical_features"):
+        features = stock_data["technical_features"]
+        if any(isinstance(features.get(k), (dict, list)) for k in ("ma_system", "macd", "rsi", "volume")):
+            signals.add(SIGNAL_PRICE_VOLUME)
+    if SIGNAL_PRICE_VOLUME not in signals and _section_present(stock_data, "kline_features"):
         feature = stock_data["kline_features"]
         if any(_has_number(feature.get(k)) for k in ("trend", "rsi", "macd_signal")):
             signals.add(SIGNAL_PRICE_VOLUME)

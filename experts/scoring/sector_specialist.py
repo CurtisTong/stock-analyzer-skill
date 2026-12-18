@@ -115,11 +115,11 @@ def score(stock_data: dict) -> Dict[str, float]:
     维度：基本面（行业景气）+ 估值（行业 PE 分位）+ 风险（竞争格局）。
     不同行业使用不同的 ROE/PE 分位/增速阈值，体现行业特征差异。
     """
-    from ._utils import _score_technical, _score_sentiment
+    from ._utils import _score_sentiment
+    from ._technical import technical_dimension_score
 
     fin = stock_data.get("finance") or {}
     quote = stock_data.get("quote") or {}
-    kline_features = stock_data.get("kline_features") or {}
     market_features = stock_data.get("market_features") or {}
 
     # 获取行业分类
@@ -182,7 +182,7 @@ def score(stock_data: dict) -> Dict[str, float]:
         sector_valuation = 20 if pe > 100 else 30
 
     # ── 技术面：行业趋势 ──
-    sector_tech = _score_technical(kline_features)
+    sector_tech = technical_dimension_score(stock_data)
 
     # ── 情绪：行业情绪 ──
     sector_sentiment = max(0.0, min(100.0, _score_sentiment(market_features)))

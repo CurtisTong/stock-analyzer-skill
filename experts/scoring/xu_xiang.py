@@ -8,6 +8,7 @@
 from typing import Dict
 
 from ._utils import _safe_float
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -44,6 +45,12 @@ def score(stock_data: dict) -> Dict[str, float]:
     # topic_leader 技术面被 veto 到 0.0（zhao_laoge 本会给 80）。
     # 数据不可得时给中性 50，不做隐性惩罚。
     limit_up_30d = market.get("limit_up_30d_count")
+    snap = technical_snapshot(stock_data)
+    if (limit_up_30d is None or limit_up_30d == 0) and snap.get("available"):
+        # 复用 technical.limit_analysis 的同口径近 30 日涨停次数
+        raw_count = snap.get("limit_up_30d_count")
+        if raw_count is not None:
+            limit_up_30d = int(raw_count)
     if limit_up_30d is None or limit_up_30d == 0:
         # 从 K 线数据估算
         closes = kline_data.get("closes") or []

@@ -9,6 +9,7 @@ import statistics
 from typing import Dict
 
 from ._utils import _safe_float, _get_clamp
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -47,27 +48,47 @@ def score(stock_data: dict) -> Dict[str, float]:
         val = _get_clamp()(val * 0.3)
 
     # 技术面：K线反转形态 + 缩量程度
+    # 优先复用 technical 原始特征子项（patterns 形态库 + volume 缩量信号），
+    # 无 technical_features 时保留旧 kline_data 路径。
     closes = kline_data.get("closes") or []
     volumes = kline_data.get("volumes") or []
-    if len(closes) >= 10 and len(volumes) >= 10:
-        peak_vol = max(volumes[-10:]) if volumes else 1
-        recent_vol = statistics.mean(volumes[-3:]) if len(volumes) >= 3 else 1
-        vol_ratio = recent_vol / peak_vol if peak_vol > 0 else 1
-
-        last3 = closes[-3:]
-        # 锤子线：下跌后下影线长、实体小、收在高点附近（简化：收阳且高于前低）
-        is_hammer = len(last3) == 3 and last3[-2] < last3[-3] and last3[-1] > last3[-2]
-        # 吞没形态：阳包阴（收阳且实体覆盖前一根阴线）
-        is_engulfing = len(last3) == 3 and last3[-1] > last3[-2] and last3[-2] < last3[-3] and last3[-1] > last3[-3]
-
-        if vol_ratio <= 0.5 and (is_hammer or is_engulfing):
-            tech = 100
-        elif vol_ratio <= 0.5:
-            tech = 60
+    snap = technical_snapshot(stock_data)
+    if snap.get("available"):
+        has_volume = bool(snap.get("volume_available")) or snap.get("volume_ratio") is not None
+        if not has_volume:
+            # 量能不可得 → 中性 40，不把缺数据当"未缩量"惩罚
+            tech = 40
         else:
-            tech = 20
+            shrink = snap.get("shrink_signal", 0) > 0 or (
+                snap.get("volume_ratio") is not None and snap["volume_ratio"] <= 0.5
+            )
+            reversal = bool(snap.get("has_bullish_reversal_pattern")) or bool(snap.get("local_bullish"))
+            if shrink and reversal:
+                tech = 100
+            elif shrink:
+                tech = 60
+            else:
+                tech = 20
     else:
-        tech = 40
+        if len(closes) >= 10 and len(volumes) >= 10:
+            peak_vol = max(volumes[-10:]) if volumes else 1
+            recent_vol = statistics.mean(volumes[-3:]) if len(volumes) >= 3 else 1
+            vol_ratio = recent_vol / peak_vol if peak_vol > 0 else 1
+
+            last3 = closes[-3:]
+            # 锤子线：下跌后下影线长、实体小、收在高点附近（简化：收阳且高于前低）
+            is_hammer = len(last3) == 3 and last3[-2] < last3[-3] and last3[-1] > last3[-2]
+            # 吞没形态：阳包阴（收阳且实体覆盖前一根阴线）
+            is_engulfing = len(last3) == 3 and last3[-1] > last3[-2] and last3[-2] < last3[-3] and last3[-1] > last3[-3]
+
+            if vol_ratio <= 0.5 and (is_hammer or is_engulfing):
+                tech = 100
+            elif vol_ratio <= 0.5:
+                tech = 60
+            else:
+                tech = 20
+        else:
+            tech = 40
 
     # 情绪：调整阶段
     if len(closes) >= 10:

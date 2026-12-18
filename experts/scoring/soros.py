@@ -12,6 +12,7 @@
 from typing import Dict
 
 from ._utils import _safe_float, _get_scoring_config
+from ._technical import technical_snapshot
 
 # 索罗斯流动性阈值默认值（向后兼容；对齐 soros.md §九 的 7000 亿）
 _SOROS_LIQUIDITY_FLOOR_DEFAULT = 7000
@@ -41,20 +42,36 @@ def score(stock_data: dict) -> Dict[str, float]:
         val = 50
 
     # 技术面：趋势强度 + 量能
-    kline_data = stock_data.get("kline_data") or {}
-    closes = kline_data.get("closes") or []
-    if len(closes) >= 10:
-        recent = closes[-10:]
-        up_count = sum(1 for i in range(len(recent) - 1) if recent[i] < recent[i + 1])
-        if up_count >= 9:
-            tech = 100
-        elif up_count <= 1:
-            tech = 0
-        else:
-            tech = 40
-    else:
-        trend = _safe_float(kline.get("trend"))
+    snap = technical_snapshot(stock_data)
+    if snap.get("available"):
+        # 复用 technical 原始特征子项：ma_system.alignment / macd 柱体 / volume 量价
+        trend = snap.get("trend", 0)
         tech = 80 if trend > 0 else (40 if trend == 0 else 10)
+        macd_sig = snap.get("macd_signal", 0)
+        if macd_sig > 0:
+            tech = min(100, tech + 10)
+        elif macd_sig < 0:
+            tech = max(0, tech - 10)
+        vol_sig = snap.get("volume_signal", 0)
+        if vol_sig > 0:
+            tech = min(100, tech + 10)
+        elif vol_sig < 0:
+            tech = max(0, tech - 10)
+    else:
+        kline_data = stock_data.get("kline_data") or {}
+        closes = kline_data.get("closes") or []
+        if len(closes) >= 10:
+            recent = closes[-10:]
+            up_count = sum(1 for i in range(len(recent) - 1) if recent[i] < recent[i + 1])
+            if up_count >= 9:
+                tech = 100
+            elif up_count <= 1:
+                tech = 0
+            else:
+                tech = 40
+        else:
+            trend = _safe_float(kline.get("trend"))
+            tech = 80 if trend > 0 else (40 if trend == 0 else 10)
 
     # 情绪/反身性：逆向——极度悲观=机会，高度一致看多=风险
     limit_up = _safe_float(market.get("limit_up_count"))

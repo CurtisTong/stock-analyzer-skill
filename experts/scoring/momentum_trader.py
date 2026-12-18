@@ -18,6 +18,7 @@
 from typing import Dict
 
 from ._utils import _safe_float
+from ._technical import technical_snapshot
 
 
 def _ma(values, n: int) -> float:
@@ -116,44 +117,77 @@ def score(stock_data: dict) -> Dict[str, float]:
         valuation = 50  # 数据缺失
 
     # ── 技术面：趋势强度 + 关键转折点 + 量价（动量派核心）──
-    tech_score = 50  # 默认
+    snap = technical_snapshot(stock_data)
+    if snap.get("available"):
+        # 复用 technical 模块原始特征子项：ma_system / breakout / volume
+        tech_score = 50
+        ma = snap.get("ma") or {}
+        ma20, ma60, ma120 = ma.get("ma20"), ma.get("ma60"), ma.get("ma120")
+        price = snap.get("price")
+        if price is not None and None not in (ma20, ma60, ma120):
+            if price > ma20 > ma60 > ma120:
+                tech_score = 100
+            elif price > ma20 > ma60:
+                tech_score = 80
+            elif price > ma20:
+                tech_score = 60
+            elif price < ma20 < ma60 < ma120:
+                tech_score = 0
+            elif price < ma20 < ma60:
+                tech_score = 20
+            else:
+                tech_score = 40
+        # 关键转折点：technical breakout 状态（突破确认/维持最强）
+        breakout_status = snap.get("breakout_status") or ""
+        if "突破确认" in breakout_status or "突破维持" in breakout_status:
+            tech_score = min(100, tech_score + 15)
+        elif "回踩确认" in breakout_status or "突破待确认" in breakout_status:
+            tech_score = min(100, tech_score + 8)
+        # 量价确认：technical volume 子项（放量信号 + 量比 ≥1.2）
+        volume_ratio = snap.get("volume_ratio")
+        if snap.get("volume_signal", 0) > 0 and volume_ratio is not None and volume_ratio >= 1.2:
+            tech_score = min(100, tech_score + 10)
+        # 趋势补充（与旧逻辑同口径）
+        if snap.get("trend", 0) > 0 and tech_score < 70:
+            tech_score = min(100, tech_score + 5)
+    else:
+        tech_score = 50  # 默认
+        if len(closes) >= 120:
+            ma20 = _ma(closes, 20)
+            ma60 = _ma(closes, 60)
+            ma120 = _ma(closes, 120)
+            price = closes[-1]
 
-    if len(closes) >= 120:
-        ma20 = _ma(closes, 20)
-        ma60 = _ma(closes, 60)
-        ma120 = _ma(closes, 120)
-        price = closes[-1]
+            # 多头排列：MA20 > MA60 > MA120 且价格 > MA20
+            if price > ma20 > ma60 > ma120:
+                tech_score = 100
+            elif price > ma20 > ma60:
+                tech_score = 80
+            elif price > ma20:
+                tech_score = 60
+            elif price < ma20 < ma60 < ma120:
+                tech_score = 0
+            elif price < ma20 < ma60:
+                tech_score = 20
+            else:
+                tech_score = 40
 
-        # 多头排列：MA20 > MA60 > MA120 且价格 > MA20
-        if price > ma20 > ma60 > ma120:
-            tech_score = 100
-        elif price > ma20 > ma60:
-            tech_score = 80
-        elif price > ma20:
-            tech_score = 60
-        elif price < ma20 < ma60 < ma120:
-            tech_score = 0
-        elif price < ma20 < ma60:
-            tech_score = 20
-        else:
-            tech_score = 40
+        # 关键转折点加分：突破 60 日高点
+        if len(closes) >= 60 and highs:
+            high_60 = max(highs[-60:])
+            if closes[-1] >= high_60 * 0.98:
+                tech_score = min(100, tech_score + 15)  # 突破关键转折点加分
 
-    # 关键转折点加分：突破 60 日高点
-    if len(closes) >= 60 and highs:
-        high_60 = max(highs[-60:])
-        if closes[-1] >= high_60 * 0.98:
-            tech_score = min(100, tech_score + 15)  # 突破关键转折点加分
+        # 量价确认：突破日量能 ≥ 5 日均量 × 2
+        if len(volumes) >= 5:
+            vol_ma5 = _ma(volumes, 5)
+            if vol_ma5 > 0 and volumes[-1] >= vol_ma5 * 2.0:
+                tech_score = min(100, tech_score + 10)  # 放量确认加分
 
-    # 量价确认：突破日量能 ≥ 5 日均量 × 2
-    if len(volumes) >= 5:
-        vol_ma5 = _ma(volumes, 5)
-        if vol_ma5 > 0 and volumes[-1] >= vol_ma5 * 2.0:
-            tech_score = min(100, tech_score + 10)  # 放量确认加分
-
-    # 辅助：kline_features 趋势补充（数据不足时用）
-    trend_kf = _safe_float(kline.get("trend"))
-    if trend_kf > 0 and tech_score < 70:
-        tech_score = min(100, tech_score + 5)
+        # 辅助：kline_features 趋势补充（数据不足时用）
+        trend_kf = _safe_float(kline.get("trend"))
+        if trend_kf > 0 and tech_score < 70:
+            tech_score = min(100, tech_score + 5)
 
     # ── 情绪/资金：板块共振 + 量能 + 涨停家数 ──
     sentiment = 50

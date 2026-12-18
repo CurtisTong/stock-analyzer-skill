@@ -20,6 +20,7 @@ experts/
 ├── decide.py / decide.md # 对外主入口：run_debate(stock_code, expert_results, market_state, ...)
 ├── vote_engine.py       # aggregate_votes(expert_results, ...)——5 长 + 3 短投票
 ├── scoring/             # 各专家独立 score() 函数 + weighted_merge 合并
+│   └── _technical.py    # 技术面适配层：technical features → 专家技术面快照（统一口径）
 ├── calibration.py       # 专家历史准确率自校准（calibration_factor ∈ [-1,1]，贡献 ±10 分）
 ├── market_detector.py   # 市场环境指数（regime）→ 长短线权重
 ├── veto_evaluator.py    # 否决条件评估器

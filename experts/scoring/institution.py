@@ -16,6 +16,7 @@ v2.1.2：实现"长期主义 + 深度尽调代理"完整版
 from typing import Dict
 
 from ._utils import _safe_float, is_financial_industry
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -89,8 +90,12 @@ def score(stock_data: dict) -> Dict[str, float]:
         institution_valuation = 25
 
     # ── 技术面：趋势方向（institution.md §九：上升->60，下降->0）──
-    kline_features = stock_data.get("kline_features") or {}
-    trend = _safe_float(kline_features.get("trend"))
+    snap = technical_snapshot(stock_data)
+    if snap.get("available"):
+        trend = snap["trend"]
+    else:
+        kline_features = stock_data.get("kline_features") or {}
+        trend = _safe_float(kline_features.get("trend"))
     if trend > 0:
         institution_tech = 60
     elif trend < 0:

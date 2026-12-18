@@ -12,6 +12,7 @@
 from typing import Dict
 
 from ._utils import _safe_float
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -48,8 +49,9 @@ def score(stock_data: dict) -> Dict[str, float]:
     else:
         val = 30
 
-    # 技术面：趋势
-    trend = _safe_float(kline.get("trend"))
+    # 技术面：趋势（有 technical 原始特征时复用均线排列，否则兼容旧 kline_features）
+    snap = technical_snapshot(stock_data)
+    trend = snap["trend"] if snap.get("available") else _safe_float(kline.get("trend"))
     if trend > 0:
         tech = 80
     elif trend == 0:

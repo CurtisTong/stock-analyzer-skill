@@ -43,9 +43,9 @@ from ._utils import (
     format_generic_reasoning,
     _score_fundamentals,
     _score_valuation,
-    _score_technical,
     _score_sentiment,
 )
+from ._technical import technical_dimension_score
 
 # 导入各专家评分函数
 from . import buffett, lynch, soros, duan_yongping
@@ -78,7 +78,6 @@ def score_expert(
     """
     quote = stock_data.get("quote") or {}
     fin = stock_data.get("finance") or {}
-    kline_features = stock_data.get("kline_features") or {}
     market_features = stock_data.get("market_features") or {}
 
     dim_scores: Dict[str, float] = {}
@@ -88,7 +87,7 @@ def score_expert(
         elif dim in ("估值", "valuation"):
             dim_scores[dim] = _score_valuation(quote, fin)
         elif dim in ("技术面", "technical"):
-            dim_scores[dim] = _score_technical(kline_features)
+            dim_scores[dim] = technical_dimension_score(stock_data)
         elif dim in ("情绪", "情绪/题材", "情绪/反身性", "情绪/资金", "sentiment"):
             dim_scores[dim] = _score_sentiment(market_features)
         elif dim in ("安全边际", "margin_of_safety", "margin"):

@@ -23,11 +23,11 @@ def score(stock_data: dict) -> Dict[str, float]:
 
     维度：风险（最高权重）+ 估值倒数（PE 越高越警示）+ 情绪倒数。
     """
-    from ._utils import _score_fundamentals, _score_technical, _score_sentiment
+    from ._utils import _score_fundamentals, _score_sentiment
+    from ._technical import technical_dimension_score
 
     fin = stock_data.get("finance") or {}
     quote = stock_data.get("quote") or {}
-    kline_features = stock_data.get("kline_features") or {}
     market_features = stock_data.get("market_features") or {}
 
     # ── 基本面：低权重（风险管理专注风险，基本面只作辅助）──
@@ -51,7 +51,7 @@ def score(stock_data: dict) -> Dict[str, float]:
         risk_valuation = 85  # 低估=风险低
 
     # ── 技术：作为"风险预警"——跌破均线 = 技术风险 ──
-    risk_tech = _score_technical(kline_features)
+    risk_tech = technical_dimension_score(stock_data)
 
     # ── 情绪：逆向二阶思维（Howard Marks）──
     # 极度恐慌=机会（100），极度亢奋=风险（0），正常=50

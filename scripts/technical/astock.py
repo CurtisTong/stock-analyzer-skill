@@ -88,6 +88,8 @@ def limit_analysis(records, board, quote):
     # 连板检测
     streak = _count_limit_streak(records, streak_threshold)
     result["limit_streak"] = streak
+    # 近 30 日涨停次数（含今日，按同一板限阈值；供专家侧复用 technical 原始特征口径）
+    result["limit_up_30d_count"] = _count_recent_limit_ups(records, streak_threshold, days=30)
 
     if streak > 0:
         if streak == 1:
@@ -143,4 +145,20 @@ def _count_limit_streak(records, limit_ratio):
             count += 1
         else:
             break
+    return count
+
+
+def _count_recent_limit_ups(records, limit_ratio, days=30):
+    """近 days 根 K 线（含最后一根）的涨停次数，口径与 ``_count_limit_streak`` 一致。"""
+    if not records:
+        return 0
+    start = max(1, len(records) - days)
+    count = 0
+    for i in range(start, len(records)):
+        close = to_float(records[i].get("close"))
+        prev_close = to_float(records[i - 1].get("close"))
+        if prev_close <= 0:
+            continue
+        if (close / prev_close - 1) * 100 >= limit_ratio:
+            count += 1
     return count

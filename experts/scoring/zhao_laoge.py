@@ -19,6 +19,7 @@ import statistics
 from typing import Dict
 
 from ._utils import _safe_float
+from ._technical import technical_snapshot
 
 
 def score(stock_data: dict) -> Dict[str, float]:
@@ -60,23 +61,40 @@ def score(stock_data: dict) -> Dict[str, float]:
         val = 50
 
     # 技术面：均线系统
+    # 优先复用 technical 模块 ma_system（ma5/10/20 收盘均线，同口径），
+    # 无 technical_features 时保留旧 kline_data / kline_features 路径。
     closes = kline_data.get("closes") or []
-    if len(closes) >= 20:
-        ma5 = statistics.mean(closes[-5:])
-        ma10 = statistics.mean(closes[-10:])
-        ma20 = statistics.mean(closes[-20:])
-        if ma5 > ma10 > ma20:
-            tech = 100
-        elif ma5 < ma10 < ma20:
-            tech = 0
+    volumes = kline_data.get("volumes") or []
+    snap = technical_snapshot(stock_data)
+    if snap.get("available"):
+        ma = snap.get("ma") or {}
+        ma5, ma10, ma20 = ma.get("ma5"), ma.get("ma10"), ma.get("ma20")
+        if None not in (ma5, ma10, ma20):
+            if ma5 > ma10 > ma20:
+                tech = 100
+            elif ma5 < ma10 < ma20:
+                tech = 0
+            else:
+                tech = 70
         else:
-            tech = 70
+            trend = snap.get("trend", 0)
+            tech = 80 if trend > 0 else (40 if trend == 0 else 10)
     else:
-        trend = _safe_float(kline.get("trend"))
-        tech = 80 if trend > 0 else (40 if trend == 0 else 10)
+        if len(closes) >= 20:
+            ma5 = statistics.mean(closes[-5:])
+            ma10 = statistics.mean(closes[-10:])
+            ma20 = statistics.mean(closes[-20:])
+            if ma5 > ma10 > ma20:
+                tech = 100
+            elif ma5 < ma10 < ma20:
+                tech = 0
+            else:
+                tech = 70
+        else:
+            trend = _safe_float(kline.get("trend"))
+            tech = 80 if trend > 0 else (40 if trend == 0 else 10)
 
     # 情绪/题材：量价配合
-    volumes = kline_data.get("volumes") or []
     if len(closes) >= 10 and len(volumes) >= 10:
         recent_vol = statistics.mean(volumes[-5:])
         prev_vol = statistics.mean(volumes[-10:-5])
