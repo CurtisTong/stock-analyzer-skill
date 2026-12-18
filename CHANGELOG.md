@@ -58,6 +58,15 @@
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 
+## [Unreleased] - 2026-12-18
+
+### Added
+- **experts**: unify technical dimension with technical module features
+
+### Fixed
+- **sector**: handle dict-shaped eastmoney diff in sector summary
+- **dev**: allow gitignored runtime files in allowed-tools audit
+
 ## [1.38.0] - 2026-12-15（研究复盘、组合风险分析与历史回测）
 
 ### Added
