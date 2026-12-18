@@ -70,6 +70,29 @@ class TestMatchCommandToAllow:
         assert not chk.match_command_to_allow("python3 scripts/unknown.py -j", ["Bash(python3 scripts/quote.py *)"])
 
 
+class TestPathCheckRuntimeFiles:
+    def test_gitignored_missing_runtime_file_is_allowed(self, tmp_path, monkeypatch):
+        """干净 checkout 缺失 gitignored 用户文件（portfolio.json）不得误报。"""
+        (tmp_path / "scripts" / "data").mkdir(parents=True)
+        monkeypatch.setattr(chk, "PKG_ROOT", tmp_path)
+        monkeypatch.setattr(chk, "_is_gitignored", lambda path: path.name == "portfolio.json")
+
+        assert chk.check_path_exists("./scripts/data/portfolio.json", tmp_path / "skills" / "portfolio")
+
+    def test_missing_non_ignored_path_still_fails(self, tmp_path, monkeypatch):
+        (tmp_path / "scripts" / "data").mkdir(parents=True)
+        monkeypatch.setattr(chk, "PKG_ROOT", tmp_path)
+        monkeypatch.setattr(chk, "_is_gitignored", lambda path: False)
+
+        assert not chk.check_path_exists("./scripts/data/portfolio_typo.json", tmp_path / "skills" / "portfolio")
+
+    def test_gitignored_path_with_missing_parent_still_fails(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chk, "PKG_ROOT", tmp_path)
+        monkeypatch.setattr(chk, "_is_gitignored", lambda path: True)
+
+        assert not chk.check_path_exists("./missing-dir/portfolio.json", tmp_path / "skills" / "portfolio")
+
+
 class TestFrontmatterPatterns:
     def test_returns_bash_wrapped_patterns(self):
         """契约：与 load_settings 同格式（Bash(...) 包裹），否则 match 恒 False。"""

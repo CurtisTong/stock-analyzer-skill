@@ -20,6 +20,7 @@ import argparse
 import fnmatch
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,12 +117,33 @@ def match_command_to_allow(cmd, allow_patterns):
     return False
 
 
+def _is_gitignored(path: Path) -> bool:
+    """路径是否被 .gitignore 管理（如用户运行时的 scripts/data/portfolio.json）。"""
+    try:
+        rel = path.resolve().relative_to(PKG_ROOT.resolve())
+    except ValueError:
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(PKG_ROOT), "check-ignore", "-q", "--", str(rel)],
+            capture_output=True,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def check_path_exists(path_str, skill_dir):
     """检查 Read(...) 路径是否实际存在。
 
     路径格式可能是：
       //<user>/...  (绝对路径)
       ../_shared/...     (相对路径)
+
+    例外：被 .gitignore 管理且父目录存在的运行时文件（如用户私有
+    ``scripts/data/portfolio.json``）在干净 checkout 中本就不存在，视为有效路径，
+    避免把“运行时生成”误报成 allowed-tools 缺失；普通缺失路径仍报错。
     """
     if path_str.startswith("//"):
         # 双斜杠开头的绝对路径，去掉一个 /
@@ -135,7 +157,9 @@ def check_path_exists(path_str, skill_dir):
     # 通配符路径（如 skills/**）不做检查
     if "*" in str(p) or "**" in str(p):
         return True
-    return p.exists()
+    if p.exists():
+        return True
+    return p.parent.exists() and _is_gitignored(p)
 
 
 def main():
