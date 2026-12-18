@@ -2,7 +2,7 @@
 name: research
 description: 深度研究、财务排雷、杜邦分解、DCF 估值与敏感性分析。用于评估盈利质量、长期投资价值、跨公司对比或撰写完整研究报告。日常单股快评与专家圆桌用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/run_record.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
 ---
 
 # 深度研究
@@ -29,6 +29,28 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 使用中文。明确研究对象、期限和要检验的假设。完整报告当次给出核心判断、支持与反对证据、敏感性和失效条件；简报压缩展示，不跳过核验。
 
 按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+
+### 可重放运行记录
+
+`financial` / `report` 等多步研究用 `scripts/run_record.py` 记录取证过程（单次查询可省略），便于复核与回放：
+
+1. 初始化并记住返回的 `run_id`（记录在本地 `.local-research/runs/`，不改持仓、校准库或配置）：
+   ```bash
+   python3 scripts/run_record.py init --skill research --topic "<主题>" --code <代码> -j
+   ```
+2. 需要复现的证据步骤用 `run` 包装（只允许 `scripts/` 下的 Python 脚本；stdout/stderr/退出码原样透传）：
+   ```bash
+   python3 scripts/run_record.py run --run-id <id> --name finance -- python3 scripts/finance.py <代码> --periods 8 -j --json-envelope
+   python3 scripts/run_record.py run --run-id <id> --name valuation -- python3 scripts/valuation.py <代码> -j
+   ```
+3. 完成全部步骤后结束并校验；`data_quality` / `validation` 异常时按对应护栏降级：
+   ```bash
+   python3 scripts/run_record.py finish --run-id <id> -j
+   python3 scripts/run_record.py verify --run-id <id> -j
+   ```
+4. 报告页脚标注 `run_id` 与 `verify` 结果；引用脚本数值时仍需同时列来源、时点与假设。需要复现时用 `replay --run-id <id> -j` 查看计划，或 `replay --run-id <id> --execute -j` 新建 `replayed_from` 记录并比对输出哈希。
+
+记录只保存命令与输出快照，不构成写入持仓/预测/配置的授权；`run` 的 `--` 后只放 `scripts/` 下的脚本路径及参数，不要传 shell 管道、重定向或 `-c`。
 
 ### 新旧财报对比
 

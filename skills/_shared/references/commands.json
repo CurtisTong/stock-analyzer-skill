@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-18T15:23:56Z",
+    "generated_at": "2026-12-18T15:37:42Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 53,
+    "count": 54,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -3560,6 +3560,119 @@
           "required": false,
           "default": "",
           "help": "JSON 输出路径"
+        }
+      ]
+    },
+    {
+      "name": "run_record",
+      "path": "scripts/run_record.py",
+      "description": "多步研究可重放运行记录（init / run / finish / show / list / verify / replay）",
+      "cli": true,
+      "flags": [
+        "--skill",
+        "--topic",
+        "--code",
+        "--note",
+        "-j",
+        "--json",
+        "--run-id",
+        "--name",
+        "--timeout",
+        "--status",
+        "--limit",
+        "--execute"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--skill"
+          ],
+          "required": false,
+          "default": "research",
+          "help": "技能名称（默认 research）"
+        },
+        {
+          "flags": [
+            "--topic"
+          ],
+          "required": false,
+          "default": "",
+          "help": "研究主题"
+        },
+        {
+          "flags": [
+            "--code"
+          ],
+          "required": false,
+          "default": [],
+          "action": "append",
+          "help": "研究标的代码（可重复）"
+        },
+        {
+          "flags": [
+            "--note"
+          ],
+          "required": false,
+          "default": "",
+          "help": "备注"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出"
+        },
+        {
+          "flags": [
+            "--run-id"
+          ],
+          "required": true
+        },
+        {
+          "flags": [
+            "--name"
+          ],
+          "required": false,
+          "help": "步骤名称（默认取脚本名）"
+        },
+        {
+          "flags": [
+            "--timeout"
+          ],
+          "required": false,
+          "default": 300.0,
+          "type": "float",
+          "help": "超时秒数（默认 300）"
+        },
+        {
+          "flags": [
+            "--status"
+          ],
+          "required": false,
+          "default": "completed",
+          "choices": [
+            "completed",
+            "aborted"
+          ]
+        },
+        {
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "default": 20,
+          "type": "int"
+        },
+        {
+          "flags": [
+            "--execute"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "实际重跑（默认只输出命令计划）"
         }
       ]
     },

@@ -5,6 +5,7 @@
       "Bash(npm run dev*)",
       "Bash(bash tests/smoke_test.sh)",
       "Bash(python3 scripts/stock.py *)",
+      "Bash(python3 scripts/run_record.py *)",
       "Bash(python3 scripts/valuation.py *)",
       "Bash(python3 scripts/screener.py *)",
       "Bash(python3 scripts/backtest.py *)",
