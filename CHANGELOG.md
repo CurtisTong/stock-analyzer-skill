@@ -77,6 +77,7 @@
 - **experts**: harden calibration scoring, statistics, and sync merge
 - **screener**: harden data quality and factor scoring
 - **screener**: close review findings and restore CI gates
+- **skills**: align orchestration contracts and trim skill dispatch
 
 ### Changed
 - remove notification push module
