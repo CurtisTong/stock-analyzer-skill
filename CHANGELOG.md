@@ -62,10 +62,14 @@
 
 ### Added
 - **experts**: unify technical dimension with technical module features
+- **mcp**: 增加只读 MCP 与 JSON 调用接口
+- **research**: 增加多步研究可重放运行记录
+- **valuation**: 增加确定性估值计算与校验脚本
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
 - **dev**: allow gitignored runtime files in allowed-tools audit
+- **data**: unify fetch failover guards and clean up fetch design
 
 ## [1.38.0] - 2026-12-15（研究复盘、组合风险分析与历史回测）
 
