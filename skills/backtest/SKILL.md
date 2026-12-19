@@ -2,10 +2,12 @@
 name: backtest
 description: 策略回测。用于验证选股策略的历史表现、比较策略与基准、分析收益和最大回撤、优化权重或做滚动样本外验证。仅问回测概念或指标含义时用 learn；日常选股筛选用 screener。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/backtest.py *) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./experts/*.md) Read(./skills/_shared/contracts/*.json)
+allowed-tools: Bash(python3 scripts/backtest.py *) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./experts/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/backtest.py *)
 ---
 
 # 策略回测
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 运行 `scripts/backtest.py` 进行多因子选股策略的历史回测。
 

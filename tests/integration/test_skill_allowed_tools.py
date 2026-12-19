@@ -212,3 +212,19 @@ class TestCrossSkillPermissions:
     def test_meta_and_parser_skills_have_no_bash_preapproval(self, skill_name):
         tools = self._frontmatter_tools(skill_name)
         assert "Bash(" not in tools, f"{skill_name}: 只读/解析 skill 不应预授权 Bash"
+
+
+class TestLauncherPreapproval:
+    """每个脚本预授权都必须有 stock-analyzer launcher 等价项，保证非包根 cwd 可调用。"""
+
+    def test_bash_script_patterns_have_launcher_equivalent(self):
+        for skill_md in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+            content = skill_md.read_text(encoding="utf-8")
+            match = re.search(r"^allowed-tools:\s*(.+)$", content, re.MULTILINE)
+            if not match:
+                continue
+            tools = match.group(1)
+            for script in re.findall(r"Bash\(python3 (scripts/[\w./-]+\.py) \*\)", tools):
+                assert (
+                    f"Bash(stock-analyzer {script} *)" in tools
+                ), f"{skill_md.parent.name}: 缺 launcher 预授权 {script}"

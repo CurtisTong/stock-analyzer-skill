@@ -1,6 +1,6 @@
-# 定时任务调度设计（P0）
+# 定时任务调度设计
 
-> 版本：v0.1（P0 基础设施）｜建立日期：2026-11-20｜复核：2026-11-22（产品专家：脚本接线状态与缓存注记）
+> 版本：v0.2（P0 基础设施 + P3 槽位配置化）｜建立日期：2026-11-20｜复核：2026-12-19（槽位单一事实源与交互 skill 边界）
 
 ## 1. 为什么是「launchd 一条心跳 + runner 判槽」
 
@@ -109,18 +109,21 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 
 ## 6. 槽位表（P1 接入计划，一个槽一个 commit）
 
+<!-- BEGIN GENERATED: slots -->
 | 时点 | 任务 | 谁 | 槽位 | 备注 |
 |---|---|---|---|---|
-| 07:20 | 隔夜外盘 | 宏观 | 3min | 美股指数当前 degraded |
+| 07:20 | 隔夜外盘 | 宏观 | 3min | 美股指数当前 degraded；内容权未定前 runner 不接 |
 | 08:00 | 上一交易日兜底 | runner | 5min | 必须早于 08:45 |
-| 08:45 | 盘前风偏 | 宏观 | 5min | |
+| 08:45 | 盘前策略卡 | 宏观 | 5min | 内容权在 DSH，runner 只跑取数探针，不推送 |
 | 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | quote 带不出宽度，需单独调 `market_breadth.py` |
-| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min | |
-| 15:05 | **收盘快照（合并 job）** | 宏观+研判 | 5min | 指数+宽度+ETF ≈1.9s，一次取数两方消费 |
+| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min |  |
+| 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF ≈1.9s，一次取数两方消费 |
 | 15:10 | 止损复核 | 操盘 | 10min | 与条件单判定分开，口径不同 |
-| 16:00→19:00 | 探测式选股 | 策略 | 35min | 末根日期齐才跑 |
-| 17:00 / 17:30 | OOS 回测 / 因子 IC | 策略 | 15 / 5min | 落文件不推送 |
-| 18:30 | 盘后复盘 | 宏观 | 10min | |
+| 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口，幂等键以 16:30 首槽为准；末根日期齐才跑 |
+| 17:00 | OOS 回测 | 策略 | 15min | 落文件不推送 |
+| 17:30 | 因子 IC | 策略 | 5min | 落文件不推送 |
+| 18:30 | 盘后复盘 | 宏观 | 10min |  |
+<!-- END GENERATED: slots -->
 
 ## 7. 槽位归属表（一个槽只允许一个内容 owner）
 
@@ -133,16 +136,21 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 3. 移交内容权时，必须先删掉原 owner 的调度，再启用新的，**不许先开新的再关旧的**；
 4. 幂等键与 owner 无关，两套都用同一格式，防止交接窗口内重复。
 
+<!-- BEGIN GENERATED: owners -->
 | 时点 | 任务 | 内容 owner | runner 侧 | 幂等键 |
 |---|---|---|---|---|
-| 08:45 | 盘前策略卡 | **DSH schedule**（宏观） | `premarket_probe` 探针（Qu 取数冒烟） | `{date}__premarket_probe__0845` |
-| 09:30 | 跳空检查 | 待定（DSH 现有） | 未接 | `{date}__gap_check__0930` |
-| 14:30 | 尾盘决策 | 待定（DSH 现有） | 未接 | `{date}__tail_decision__1430` |
-| 15:05 | 收盘定盘 + 条件单判定 | 待定（DSH 现有） | 未接（P1 合并快照） | `{date}__close_snapshot__1505` |
+| 07:20 | 隔夜外盘 | 待定（宏观） | 未接 | `{date}__overnight_external__0720` |
+| 08:00 | 上一交易日兜底 | runner（兜底机制） | 通用兜底（不作为独立内容槽） | `{date}__backfill_prev_day__0800` |
+| 08:45 | 盘前策略卡 | DSH schedule（宏观） | `premarket_probe` 探针（Qu 取数冒烟） | `{date}__premarket_probe__0845` |
+| 09:30 | 跳空检查 + breadth | 待定（DSH 现有） | 未接 | `{date}__gap_check__0930` |
+| 14:30 | 尾盘决策 + breadth | 待定（DSH 现有） | 未接 | `{date}__tail_decision__1430` |
+| 15:05 | 收盘快照（合并 job） | 待定（DSH 现有） | 未接（P1 合并快照） | `{date}__close_snapshot__1505` |
 | 15:10 | 止损复核 | 待定（DSH 现有） | 未接 | `{date}__stop_review__1510` |
-| 16:30 | 全池选股 | **待定**（策略建议 runner/P1） | 未接 | `{date}__screener__1630` |
-| 17:00 / 17:30 | OOS 回测 / 因子 IC | 待定 | 未接 | `{date}__backtest__1700` / `{date}__factor_ic__1730` |
+| 16:30 | 全池选股 | 待定（策略建议 runner/P1） | 未接 | `{date}__screener__1630` |
+| 17:00 | OOS 回测 | 待定（策略） | 未接 | `{date}__backtest__1700` |
+| 17:30 | 因子 IC | 待定（策略） | 未接 | `{date}__factor_ic__1730` |
 | 18:30 | 盘后复盘 | 待定（DSH 现有） | 未接 | `{date}__post_review__1830` |
+<!-- END GENERATED: owners -->
 
 **当前结论**：08:45 内容权在 DSH（宏观那条 prompt 已带首行生成时间与交接），
 runner 只跑 `premarket_probe`，所以今天**不会双推**。其余槽位在归属定死前，
@@ -155,3 +163,14 @@ runner 一律不接。
 - **P1**：按上表逐槽接入，先接 15:05 收盘快照（最便宜、依赖最少）。
 - 前提：`scripts/data/portfolio.json` 尚未就绪，09:30 / 14:30 / 15:10 目前只能跑
   条件单，不得写依赖持仓的逻辑。
+
+## 9. 定时槽位配置化与交互 skill 边界
+
+- 槽位单一事实源：`scripts/config/scheduling.yaml`。`scheduled_task.py` 只把
+  `runner_command` 非空的槽位编译进 `TASKS`；`runner_state=not_connected` 的规划槽位
+  不会被执行，避免 runner 抢内容权。
+- 文档槽位表由 `python3 scripts/dev/gen_scheduling_docs.py` 生成并 `--check` 校验，
+  禁止手改受管区域。
+- **定时调度 ≠ 交互 skill 调度**：launchd runner 执行确定性脚本（不加载 SKILL.md、
+  不依赖会话模型、不读用户上下文）；交互 skill 仅在用户会话中按描述/命令触发。
+  两套机制不共享触发入口、不互相调用，内容 owner 交接遵循 §7 的硬规则。

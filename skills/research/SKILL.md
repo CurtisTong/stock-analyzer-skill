@@ -2,10 +2,12 @@
 name: research
 description: 深度研究、财报变化对比、财务排雷、杜邦分解、DCF 估值与敏感性分析。用户问新财报/单季变化、财务质量、长期投资价值、跨公司对比、模型假设或要完整研究报告时使用；日常单股快评和专家圆桌用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/run_record.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/run_record.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/kline.py *) Bash(stock-analyzer scripts/finance.py *) Bash(stock-analyzer scripts/technical.py *) Bash(stock-analyzer scripts/announcements.py *) Bash(stock-analyzer scripts/events.py *) Bash(stock-analyzer scripts/market_anchor.py *) Bash(stock-analyzer scripts/sector.py *) Bash(stock-analyzer scripts/concept.py *) Bash(stock-analyzer scripts/industry_beta.py *) Bash(stock-analyzer scripts/portfolio_correlation.py *) Bash(stock-analyzer scripts/stock.py *) Bash(stock-analyzer scripts/valuation.py *) Bash(stock-analyzer scripts/run_record.py *) Bash(stock-analyzer scripts/business/mine_risk.py *)
 ---
 
 # 深度研究
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 本技能通过现有脚本组合研究证据，无独立的 `scripts/research.py` 入口。聚焦财务质量、排雷或估值时用 `financial`；要求综合研究或跨标的尽调时用 `report`。
 

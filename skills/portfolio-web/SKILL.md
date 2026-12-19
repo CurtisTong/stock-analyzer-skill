@@ -2,10 +2,12 @@
 name: portfolio-web
 description: 启动或排查本地持仓 Web 录入服务，说明 HTTP API、鉴权与虚拟持仓。普通持仓查询和健康检查用 portfolio，自然语言记账用 portfolio-natural。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(curl -X GET http://127.0.0.1:8765/api/*) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./workflow.md) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(curl -X GET http://127.0.0.1:8765/api/*) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./workflow.md) Read(./skills/_shared/references/*.md) Bash(stock-analyzer scripts/portfolio_web.py *)
 ---
 
 # Portfolio Web Service
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 持仓 Web 录入子服务。本文档从 `/portfolio` 拆分，仅覆盖 Web 相关操作。
 

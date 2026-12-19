@@ -2,10 +2,12 @@
 name: sector
 description: 行业和主题板块分析。用于查看行业景气、板块轮动与相对强度、识别龙头或对比同业标的。按量化条件筛出候选时联用 screener，单只股票深度判断用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/sector.py *) Bash(stock-analyzer scripts/sector_etf_strength.py *) Bash(stock-analyzer scripts/sector_summary.py *) Bash(stock-analyzer scripts/stock.py *) Bash(stock-analyzer scripts/screener.py *)
 ---
 
 # Sector Analysis
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 板块深度分析——标的对比+多空博弈+配置建议。
 

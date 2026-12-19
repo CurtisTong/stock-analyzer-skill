@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,8 @@ class TestInstall(unittest.TestCase):
             target = self.repo / "skills" / skill
             target.mkdir(parents=True)
             shutil.copyfile(ROOT / "skills" / skill / "SKILL.md", target / "SKILL.md")
+        (self.repo / "bin").mkdir()
+        shutil.copy2(ROOT / "bin" / "stock-analyzer", self.repo / "bin" / "stock-analyzer")
         # 不加载真实 CLI、股票池、通知或用户配置。
         for command in ("claude", "python3"):
             stub = tools / command
@@ -58,11 +61,15 @@ class TestInstall(unittest.TestCase):
                         link.readlink(), source if directory in self.user else Path("../../skills") / skill
                     )
                     self.assertTrue((link / "SKILL.md").samefile(source / "SKILL.md"))
+        wrapper = self.home / ".local" / "bin" / "stock-analyzer"
+        self.assertTrue(wrapper.is_symlink())
+        self.assertEqual(wrapper.readlink(), self.repo / "bin" / "stock-analyzer")
         self.run_copy("./uninstall.sh")
         for directory in self.local + self.user:
             self.assertFalse(any(directory.iterdir()))
         for skill in SKILLS:
             self.assertTrue((self.dsh / skill / "SKILL.md").is_file())
+        self.assertFalse(wrapper.exists() or wrapper.is_symlink())
 
     def test_preserve_conflicts_and_unrelated_links(self):
         other = self.base / "other"
@@ -130,6 +137,31 @@ class TestInstall(unittest.TestCase):
         self.assertTrue(unrelated.is_symlink())
         self.assertTrue((self.dsh / "market" / "SKILL.md").is_file())
 
+    def test_launcher_works_from_isolated_plugin_layout(self):
+        """模拟插件目录：bin/ 与 scripts/ 同处插件根目录，从其他 cwd 执行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pkg = base / "plugin-root"
+            (pkg / "bin").mkdir(parents=True)
+            (pkg / "scripts").mkdir()
+            shutil.copy2(ROOT / "bin" / "stock-analyzer", pkg / "bin" / "stock-analyzer")
+            (pkg / "scripts" / "echo_cwd.py").write_text(
+                "import os, sys\nprint(os.getcwd())\nprint(' '.join(sys.argv[1:]))\n", encoding="utf-8"
+            )
+            elsewhere = base / "other-project"
+            elsewhere.mkdir()
+            proc = subprocess.run(
+                [sys.executable, str(pkg / "bin" / "stock-analyzer"), "scripts/echo_cwd.py", "a", "b"],
+                cwd=elsewhere,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = proc.stdout.splitlines()
+            self.assertEqual(Path(lines[0]).resolve(), pkg.resolve())
+            self.assertEqual(lines[1], "a b")
+
 
 class TestOnboardingExamples(unittest.TestCase):
     def test_practice_stays_in_simulation(self):
@@ -156,3 +188,46 @@ class TestOnboardingExamples(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPortableLauncher(unittest.TestCase):
+    """bin/stock-analyzer 从任意 cwd、经 symlink 调用仍能定位包根目录并执行脚本。"""
+
+    def test_launcher_runs_from_non_repo_cwd_and_symlink(self):
+        wrapper = ROOT / "bin" / "stock-analyzer"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proc = subprocess.run(
+                [sys.executable, str(wrapper), "scripts/quote.py", "--help"],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("usage:", proc.stdout.lower())
+
+            link = tmp_path / "stock-analyzer"
+            link.symlink_to(wrapper)
+            proc2 = subprocess.run(
+                [sys.executable, str(link), "scripts/quote.py", "--help"],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+
+    def test_launcher_rejects_path_traversal_and_non_py(self):
+        wrapper = ROOT / "bin" / "stock-analyzer"
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in ("../README.md", "/etc/passwd", "scripts/not_a_script.txt"):
+                proc = subprocess.run(
+                    [sys.executable, str(wrapper), target],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 2, f"{target}: {proc.stdout} {proc.stderr}")
+                self.assertIn("scripts", proc.stderr)

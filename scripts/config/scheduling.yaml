@@ -1,0 +1,150 @@
+# 定时槽位单一事实源（scheduled_task.py 由此生成 TASKS，docs/scheduling.md 表由此生成）
+# runner_state 枚举：
+#   probe         runner 侧只跑取数/冒烟探针，名字必须以 _probe 结尾，不发群
+#   not_connected 业务槽位已规划但 content owner 未定死，runner 严禁接入
+#   mechanism     runner 通用机制（如次日兜底），不是独立内容槽
+# 一个时点只允许一个内容 owner；移交内容权前先停旧调度。
+slots:
+  - name: overnight_external
+    at: "07:20"
+    title: "隔夜外盘"
+    who: "宏观"
+    slot_minutes: 3
+    content_owner: "待定（宏观）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "08:00"
+    require_data_date: false
+    backfill_at: null
+    notes: "美股指数当前 degraded；内容权未定前 runner 不接"
+  - name: backfill_prev_day
+    at: "08:00"
+    title: "上一交易日兜底"
+    who: "runner"
+    slot_minutes: 5
+    content_owner: "runner（兜底机制）"
+    runner_state: mechanism
+    runner_note: "通用兜底（不作为独立内容槽）"
+    runner_command: null
+    deadline: "08:45"
+    require_data_date: false
+    backfill_at: null
+    notes: "必须早于 08:45"
+  - name: premarket_probe
+    at: "08:45"
+    title: "盘前策略卡"
+    who: "宏观"
+    slot_minutes: 5
+    content_owner: "DSH schedule（宏观）"
+    runner_state: probe
+    runner_note: "`premarket_probe` 探针（Qu 取数冒烟）"
+    runner_command: ["scripts/quote.py", "sh000001,sz399001,sh000300", "-j"]
+    deadline: "09:15"
+    require_data_date: false
+    backfill_at: null
+    notes: "内容权在 DSH，runner 只跑取数探针，不推送"
+  - name: gap_check
+    at: "09:30"
+    title: "跳空检查 + breadth"
+    who: "操盘/宏观"
+    slot_minutes: 5
+    content_owner: "待定（DSH 现有）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "10:00"
+    require_data_date: false
+    backfill_at: null
+    notes: "quote 带不出宽度，需单独调 `market_breadth.py`"
+  - name: tail_decision
+    at: "14:30"
+    title: "尾盘决策 + breadth"
+    who: "操盘/宏观"
+    slot_minutes: 5
+    content_owner: "待定（DSH 现有）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "15:00"
+    require_data_date: false
+    backfill_at: null
+    notes: ""
+  - name: close_snapshot
+    at: "15:05"
+    title: "收盘快照（合并 job）"
+    who: "宏观+研判"
+    slot_minutes: 5
+    content_owner: "待定（DSH 现有）"
+    runner_state: not_connected
+    runner_note: "未接（P1 合并快照）"
+    runner_command: null
+    deadline: "15:10"
+    require_data_date: true
+    backfill_at: null
+    notes: "指数+宽度+ETF ≈1.9s，一次取数两方消费"
+  - name: stop_review
+    at: "15:10"
+    title: "止损复核"
+    who: "操盘"
+    slot_minutes: 10
+    content_owner: "待定（DSH 现有）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "15:30"
+    require_data_date: false
+    backfill_at: null
+    notes: "与条件单判定分开，口径不同"
+  - name: screener
+    at: "16:30"
+    title: "全池选股"
+    who: "策略"
+    slot_minutes: 35
+    content_owner: "待定（策略建议 runner/P1）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "19:00"
+    require_data_date: true
+    backfill_at: "08:00"
+    notes: "16:00–19:00 探测窗口，幂等键以 16:30 首槽为准；末根日期齐才跑"
+  - name: backtest
+    at: "17:00"
+    title: "OOS 回测"
+    who: "策略"
+    slot_minutes: 15
+    content_owner: "待定（策略）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "17:30"
+    require_data_date: true
+    backfill_at: null
+    notes: "落文件不推送"
+  - name: factor_ic
+    at: "17:30"
+    title: "因子 IC"
+    who: "策略"
+    slot_minutes: 5
+    content_owner: "待定（策略）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "18:00"
+    require_data_date: true
+    backfill_at: null
+    notes: "落文件不推送"
+  - name: post_review
+    at: "18:30"
+    title: "盘后复盘"
+    who: "宏观"
+    slot_minutes: 10
+    content_owner: "待定（DSH 现有）"
+    runner_state: not_connected
+    runner_note: "未接"
+    runner_command: null
+    deadline: "19:00"
+    require_data_date: true
+    backfill_at: "08:00"
+    notes: ""

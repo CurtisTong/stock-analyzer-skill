@@ -2,10 +2,12 @@
 name: stock
 description: 个股综合研判入口：快评、五层分析、专家圆桌、历史估值分位、研究复核与投资假设记录。用户问某只股票怎么看、估值贵不贵、多空分歧或上次判断验证到哪步时使用；纯技术面用 stock-technical，财务建模或尽调用 research，查持仓影响用 portfolio。AI 辅助生成，仅供参考。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/kline.py *) Bash(stock-analyzer scripts/finance.py *) Bash(stock-analyzer scripts/technical.py *) Bash(stock-analyzer scripts/stock.py *) Bash(stock-analyzer scripts/events.py *) Bash(stock-analyzer scripts/chip_dist.py *) Bash(stock-analyzer scripts/market_anchor.py *) Bash(stock-analyzer scripts/calibration.py *) Bash(stock-analyzer scripts/calibration_backfill.py *) Bash(stock-analyzer scripts/data/lhb.py *) Bash(stock-analyzer scripts/dev/experts_cli.py *) Bash(stock-analyzer scripts/dev/multi_fetch.py *)
 ---
 
 # Stock Analysis
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 按用户问题选择快评、五层分析、专家圆桌或纯技术分析。
 

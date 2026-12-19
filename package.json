@@ -28,6 +28,7 @@
   },
   "homepage": "https://github.com/CurtisTong/stock-analyzer-skill",
   "files": [
+    "bin/",
     ".claude-plugin/",
     "skills/",
     "scripts/",
@@ -64,5 +65,8 @@
     "!**/*.bak*",
     "!**/*.lock",
     "!**/.env*"
-  ]
+  ],
+  "bin": {
+    "stock-analyzer": "bin/stock-analyzer"
+  }
 }

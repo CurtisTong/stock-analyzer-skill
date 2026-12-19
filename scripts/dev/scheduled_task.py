@@ -49,6 +49,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 
+import yaml
+
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _SCRIPTS_DIR.parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -102,32 +104,114 @@ class Task:
     backfill_at: str | None = "08:00"
 
 
-# P1 接入中：首版只挂 08:45 一条，跑通再扩。
+# 槽位唯一事实源：scripts/config/scheduling.yaml。
 # **同一槽位只允许一边负责内容**：08:45 盘前卡的正文由 DSH 会话定时产出并推群，
 # 本 runner 只做「取数探针」（指数快照落日志、验证链路与数据就绪），故槽名带
-# `_probe`、不推送、不发群。等 P1 把 push_wechat 接上再谈内容权移交，届时必须
-# 先删 DSH 那条 08:45，不能两套并存。
+# `_probe`、不推送、不发群。业务槽位在 content owner 定死前 runner 一律不接
+# （配置里 runner_state=not_connected / runner_command=null）。
 _HERE = Path(__file__).resolve().parent.parent
 _PY = sys.executable
-
-TASKS: tuple[Task, ...] = (
-    Task(
-        name="premarket_probe",
-        at="08:45",
-        command=(_PY, str(_HERE / "quote.py"), "sh000001,sz399001,sh000300", "-j"),
-        deadline="09:15",
-        require_data_date=False,
-        backfill_at=None,
-    ),
-)
-
-
-# ---------- 时间与键 ----------
+SCHEDULING_CONFIG = _HERE / "config" / "scheduling.yaml"
+RUNNER_STATES = frozenset({"probe", "not_connected", "mechanism"})
+_PROBE_SUFFIX = "_probe"
 
 
 def parse_hhmm(value: str) -> dtime:
     hour, _, minute = value.partition(":")
     return dtime(int(hour), int(minute))
+
+
+def validate_slots(slots: object) -> None:
+    """校验槽位配置：时间/名称唯一、owner 单一、probe 命名与命令约束。"""
+    if not isinstance(slots, list) or not slots:
+        raise ValueError("scheduling.yaml 必须包含非空 slots 列表")
+    seen_names: set[str] = set()
+    seen_times: set[str] = set()
+    for slot in slots:
+        if not isinstance(slot, dict):
+            raise ValueError(f"槽位必须是 dict: {slot!r}")
+        name = slot.get("name")
+        at = slot.get("at")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"槽位缺少 name: {slot!r}")
+        if name in seen_names:
+            raise ValueError(f"槽位 name 重复: {name}")
+        seen_names.add(name)
+        try:
+            at_time = parse_hhmm(str(at))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name}: at 非法: {at!r}") from exc
+        at_key = f"{at_time.hour:02d}:{at_time.minute:02d}"
+        if at_key in seen_times:
+            raise ValueError(f"槽位时点重复: {at_key}")
+        seen_times.add(at_key)
+        deadline = slot.get("deadline", "19:00")
+        if parse_hhmm(str(deadline)) < at_time:
+            raise ValueError(f"{name}: deadline {deadline} 早于槽位 {at_key}")
+        state = slot.get("runner_state")
+        if state not in RUNNER_STATES:
+            raise ValueError(f"{name}: runner_state 非法: {state!r}")
+        owner = slot.get("content_owner")
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError(f"{name}: 缺少 content_owner（一个时点只允许一个内容 owner）")
+        command = slot.get("runner_command")
+        if state == "probe":
+            if not name.endswith(_PROBE_SUFFIX):
+                raise ValueError(f"{name}: probe 槽位名必须以 {_PROBE_SUFFIX} 结尾")
+            if not isinstance(command, list) or not command:
+                raise ValueError(f"{name}: probe 槽位必须配置 runner_command")
+        else:
+            if command is not None:
+                raise ValueError(f"{name}: runner_state={state} 不应配置 runner_command（禁止接管未定 owner 的槽位）")
+        backfill = slot.get("backfill_at")
+        if backfill is not None:
+            parse_hhmm(str(backfill))
+
+
+def load_slots(config_path: Path | str | None = None) -> tuple[dict, ...]:
+    path = Path(config_path) if config_path is not None else SCHEDULING_CONFIG
+    payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    slots = payload.get("slots") if isinstance(payload, dict) else None
+    if not isinstance(slots, list):
+        raise ValueError("scheduling.yaml 必须包含 slots 列表")
+    validate_slots(slots)
+    return tuple(slots)
+
+
+def build_tasks(slots: tuple[dict, ...] | list[dict] | None = None) -> tuple[Task, ...]:
+    """只把 runner_command 非空的槽位转成 Task；未接/兜底机制槽位不进入 TASKS。"""
+    entries = tuple(slots) if slots is not None else load_slots()
+    validate_slots(list(entries))
+    tasks: list[Task] = []
+    for slot in entries:
+        command = slot.get("runner_command")
+        if not command:
+            continue
+        script = slot.get("runner_script") or command[0]
+        args = command[1:]
+        resolved = _REPO_ROOT / script if not Path(script).is_absolute() else Path(script)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"{slot['name']}: runner_command 脚本不存在: {resolved}")
+        canaries = slot.get("canaries")
+        tasks.append(
+            Task(
+                name=slot["name"],
+                at=slot["at"],
+                command=(_PY, str(resolved), *[str(a) for a in args]),
+                deadline=slot.get("deadline", "19:00"),
+                require_data_date=bool(slot.get("require_data_date", False)),
+                canaries=tuple(canaries) if canaries else ("sh601857", "sh600519", "sz000001"),
+                backfill_at=slot.get("backfill_at"),
+            )
+        )
+    return tuple(tasks)
+
+
+SLOTS: tuple[dict, ...] = load_slots()
+TASKS: tuple[Task, ...] = build_tasks(SLOTS)
+
+
+# ---------- 时间与键 ----------
 
 
 def task_key(day: date, task: Task) -> str:
@@ -530,7 +614,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="统一调度入口（launchd 心跳驱动）")
     parser.add_argument("--tick", action="store_true", help="心跳：判断并执行到期槽位")
     parser.add_argument("--task", help="只跑指定任务")
-    parser.add_argument("--list", action="store_true", help="列出槽位与今日状态")
+    parser.add_argument("--list", action="store_true", help="列出已接入的 runner 任务与今日状态")
+    parser.add_argument("--slots", action="store_true", help="列出 scheduling.yaml 全部规划槽位与归属")
     parser.add_argument("--dry-run", action="store_true", help="只打日志，不执行命令")
     parser.add_argument("--push", action="store_true", help="失败时推微信（P1 接线，默认关）")
     parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR), help="状态目录")
@@ -538,6 +623,15 @@ def main(argv: list[str] | None = None) -> int:
 
     state_dir = Path(args.state_dir)
     now = datetime.now()
+
+    if args.slots:
+        for slot in SLOTS:
+            key = f"{{date}}__{slot['name']}__{slot['at'].replace(':', '')}"
+            print(
+                f"  {slot['at']} {slot['name']:<18} state={slot['runner_state']:<13} "
+                f"owner={slot['content_owner']} key={key}"
+            )
+        return EXIT_OK
 
     if args.list:
         trading = is_trading_day(now.date())

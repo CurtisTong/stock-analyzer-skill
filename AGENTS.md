@@ -34,6 +34,9 @@
 ```bash
 python3 -m pytest -q tests/contracts/test_skill_metadata_sync.py tests/contracts/test_dsh_skill_support.py tests/integration/test_skill_allowed_tools.py
 python3 scripts/dev/check_allowed_tools.py --ci
+python3 scripts/dev/check_skill_orchestration.py --ci
+python3 scripts/dev/eval_skill_triggers.py --check-dataset
+python3 scripts/dev/gen_scheduling_docs.py --check
 python3 scripts/dev/sync_skill_count.py --check
 python3 scripts/dev/sync_skill_test_versions.py --check
 ```

@@ -104,6 +104,34 @@ echo "==> [6/7] 同步到 Codex 全局 skills: $CODEX_GLOBAL"
 install_links "$CODEX_GLOBAL" "$SRC_SKILLS"
 
 echo
+echo "==> 安装 stock-analyzer 启动器到 ~/.local/bin（任意 cwd 调用）"
+install_wrapper() {
+  local src="$1" dst_dir="$2" dst
+  if [ ! -f "$src" ]; then
+    echo "  - 未找到 $src，跳过启动器安装"
+    return
+  fi
+  dst="$dst_dir/stock-analyzer"
+  if [ -L "$dst" ] && [ "$(readlink -n "$dst" && printf .)" = "$src." ]; then
+    echo "  ✓ $dst 已存在"
+    return
+  fi
+  if [ -L "$dst" ] || [ -e "$dst" ]; then
+    echo "  冲突，已保留并跳过 $dst" >&2
+    conflicts=$((conflicts + 1))
+    return
+  fi
+  if [ -L "${dst_dir%/*}" ] || [ -L "$dst_dir" ] || ! mkdir -p "$dst_dir"; then
+    echo "  跳过 $dst_dir（父路径是链接或目录无法创建）" >&2
+    conflicts=$((conflicts + 1))
+    return
+  fi
+  ln -s "$src" "$dst"
+  echo "  ✓ $dst -> $src"
+}
+install_wrapper "$PKG_ROOT/bin/stock-analyzer" "$HOME/.local/bin"
+
+echo
 echo "==> [7/7] 初始化股票池"
 INIT_SCRIPT="$PKG_ROOT/scripts/init_pool.py"
 if command -v python3 &>/dev/null; then

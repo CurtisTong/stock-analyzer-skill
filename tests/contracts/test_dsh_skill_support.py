@@ -199,6 +199,7 @@ class TestDshPackaging(unittest.TestCase):
         for name in SKILLS:
             self.assertIn(f"skills/{name}/SKILL.md", files, f"tarball 缺 skill 源: {name}")
         self.assertIn("install-plugin.js", files, "postinstall 生成逻辑必须随包分发")
+        self.assertIn("bin/stock-analyzer", files, "便携启动器必须随 npm 分发包分发")
         # 符号链接不会进 tarball；若未来改为真实目录分发，需同步改本断言与 install-plugin.js
         self.assertFalse(
             {path for path in files if path.startswith(".dsh/")},

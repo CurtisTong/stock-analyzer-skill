@@ -47,6 +47,11 @@ echo "==> 2/4 清理项目级软链（.claude/.codex 目录内；.dsh/skills 随
 remove_links "$PKG_ROOT/.claude/skills" ../../skills
 remove_links "$PKG_ROOT/.codex/skills" ../../skills
 
+if [ -L "$HOME/.local/bin/stock-analyzer" ] && [ "$(readlink -n "$HOME/.local/bin/stock-analyzer" && printf .)" = "$PKG_ROOT/bin/stock-analyzer." ]; then
+  unlink "$HOME/.local/bin/stock-analyzer"
+  echo "  ✓ 删除 $HOME/.local/bin/stock-analyzer"
+fi
+
 echo
 echo "==> 3/4 清理 Claude plugin marketplace 注册"
 if command -v claude >/dev/null 2>&1; then

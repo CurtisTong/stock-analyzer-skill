@@ -269,3 +269,23 @@ def test_skill_body_stays_within_progressive_disclosure_budget(skill_path):
     body = text.split("---", 2)[2]
     assert len(text.splitlines()) <= 500, f"{skill_path.parent.name}: 超过 500 行"
     assert len(body) <= 7000, f"{skill_path.parent.name}: 正文 {len(body)} 字符，请拆分到 references/"
+
+
+def test_orchestration_check_passes():
+    """调度契约自审计脚本必须通过（handoff/权限/描述边界/渐进披露）。"""
+    from dev import check_skill_orchestration
+
+    assert check_skill_orchestration.run_checks(PROJECT_ROOT) == []
+
+
+def test_trigger_eval_dataset_valid_and_matcher_works():
+    """P2：description 触发评估集结构/覆盖校验 + JSON 触发解析单测。"""
+    from dev import eval_skill_triggers as trigger_eval
+
+    data = trigger_eval.load_dataset()
+    assert trigger_eval.check_dataset(data) == []
+    payload = {
+        "messages": [{"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "stock-analyzer:stock"}}]}]
+    }
+    assert trigger_eval.is_skill_invoked(payload, "stock") is True
+    assert trigger_eval.is_skill_invoked(payload, "research") is False

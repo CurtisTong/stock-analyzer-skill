@@ -476,8 +476,11 @@ python3 scripts/monitor.py                    # 健康检查内含评分摘要
 
 分析 skill 的跨 skill 交接摘要按 `skills/_shared/contracts/handoff.schema.json` 组织，不要求脚本直接输出交接 envelope；脚本 JSON 的契约见 `skills/_shared/contracts/*.schema.json`。
 
-- 全局软链、项目级软链与 Claude Code 插件（`${CLAUDE_PLUGIN_ROOT}`）的运行 cwd 可能不同；SKILL 命令默认以包根目录为 cwd，插件正文可用 `${CLAUDE_PLUGIN_ROOT}` 解析脚本，从其他目录调用前先定位包含 `scripts/` 与 `skills/` 的根目录。
+- 全局软链、项目级软链与 Claude Code 插件（`${CLAUDE_PLUGIN_ROOT}`）的运行 cwd 可能不同；`bin/stock-analyzer` 提供与 cwd 无关的 launcher（`stock-analyzer scripts/<name>.py ...`），插件/npm/install.sh 三条安装路径都指向同一真实包根目录；技能 frontmatter 同时声明 `python3 scripts/...` 与 `stock-analyzer scripts/...` 两种预授权。
 - `allowed-tools` 在 Claude Code 中仅控制技能激活期间的免确认预授权，未列工具仍按权限设置处理；需要硬限制时使用 `disallowed-tools`、settings 权限或 hooks，不要依赖 frontmatter 自带拦截。
+- 调度契约自审计：`python3 scripts/dev/check_skill_orchestration.py --ci`（handoff 字段、allowed-tools/launcher 预授权、描述边界、渐进披露预算、跨 skill 依赖）。
+- Description 触发评估集在 `skills/_shared/evals/trigger_queries.json`，离线校验 `python3 scripts/dev/eval_skill_triggers.py --check-dataset`；真实评估用 `--run`（需要本机 `claude` CLI）。
+- 定时调度槽位单一事实源为 `scripts/config/scheduling.yaml`：`scheduled_task.py` 由其编译 `TASKS`，`gen_scheduling_docs.py --check` 校验 `docs/scheduling.md` 槽位表。
 
 ## 扩展开发指南
 

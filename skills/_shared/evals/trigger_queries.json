@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "target": "stock-analyzer",
+  "runs_per_query": 3,
+  "pass_threshold": 0.5,
+  "description": "Description 触发评估集：每个 split 20 条（10 正例 + 10 近义负例/越界例），每条跑 3 次；正例要求目标 skill 触发率 >= 0.5，负例要求目标 skill 触发率 < 0.5。train 用于改进 description，validation 仅用于验收。",
+  "splits": {
+    "train": [
+      {"id": "t01", "query": "看看贵州茅台今天怎么样，顺便给个快评", "target_skill": "stock", "expected_skill": "stock", "should_trigger": true},
+      {"id": "t02", "query": "sh600519 帮我做个完整五层分析，再让专家多空辩论一下", "target_skill": "stock", "expected_skill": "stock", "should_trigger": true},
+      {"id": "t03", "query": "只看宁德时代的 K 线、MACD 和支撑位，不要分析基本面", "target_skill": "stock-technical", "expected_skill": "stock-technical", "should_trigger": true},
+      {"id": "t04", "query": "今天大盘怎么样，涨跌家数和最强板块是什么", "target_skill": "market", "expected_skill": "market", "should_trigger": true},
+      {"id": "t05", "query": "医药板块最近景气和轮动位置怎么样", "target_skill": "sector", "expected_skill": "sector", "should_trigger": true},
+      {"id": "t06", "query": "帮我按成长动量筛一下资源板块前 5 名候选股", "target_skill": "screener", "expected_skill": "screener", "should_trigger": true},
+      {"id": "t07", "query": "回测均衡策略最近 60 天，并对比沪深 300 基准", "target_skill": "backtest", "expected_skill": "backtest", "should_trigger": true},
+      {"id": "t08", "query": "分析贵州茅台最新财报，看看单季利润变化", "target_skill": "research", "expected_skill": "research", "should_trigger": true},
+      {"id": "t09", "query": "帮我看看我的持仓健康情况和集中度风险", "target_skill": "portfolio", "expected_skill": "portfolio", "should_trigger": true},
+      {"id": "t10", "query": "我买了 1000 股宝丰能源，成本 18.5 元，帮我记账", "target_skill": "portfolio-natural", "expected_skill": "portfolio-natural", "should_trigger": true},
+      {"id": "t11", "query": "什么是回测？回测和实盘交易有什么区别", "target_skill": "backtest", "expected_skill": "learn", "should_trigger": false},
+      {"id": "t12", "query": "PE、ROE、PB 这些估值指标分别是什么意思", "target_skill": "stock", "expected_skill": "learn", "should_trigger": false},
+      {"id": "t13", "query": "帮我把这个 PDF 简历转成 Markdown 文件", "target_skill": "stock", "expected_skill": null, "should_trigger": false},
+      {"id": "t14", "query": "我想用 Python 的 pandas 读取一个 CSV 并画柱状图", "target_skill": "screener", "expected_skill": null, "should_trigger": false},
+      {"id": "t15", "query": "帮我查一下我现在持有多少股茅台", "target_skill": "portfolio-natural", "expected_skill": "portfolio", "should_trigger": false},
+      {"id": "t16", "query": "预测一下茅台明天开盘会涨还是会跌", "target_skill": "backtest", "expected_skill": null, "should_trigger": false},
+      {"id": "t17", "query": "把持仓数据导出成 Excel 表格", "target_skill": "portfolio-web", "expected_skill": "portfolio", "should_trigger": false},
+      {"id": "t18", "query": "解释一下缠论里的中枢是什么概念", "target_skill": "stock-technical", "expected_skill": "learn", "should_trigger": false},
+      {"id": "t19", "query": "用均线金叉策略帮我找一批候选股", "target_skill": "stock", "expected_skill": "screener", "should_trigger": false},
+      {"id": "t20", "query": "查一下贵州茅台公司的注册地址和官网", "target_skill": "stock", "expected_skill": null, "should_trigger": false}
+    ],
+    "validation": [
+      {"id": "v01", "query": "做一个贵州茅台的 DCF 估值和敏感性分析", "target_skill": "research", "expected_skill": "research", "should_trigger": true},
+      {"id": "v02", "query": "把本地持仓 Web 服务启动起来，我要在浏览器里录入模拟仓", "target_skill": "portfolio-web", "expected_skill": "portfolio-web", "should_trigger": true},
+      {"id": "v03", "query": "我想系统学一下 PE、ROE 和最大回撤是什么意思", "target_skill": "learn", "expected_skill": "learn", "should_trigger": true},
+      {"id": "v04", "query": "回测命令怎么用，--walk-forward 和 --train-weights 有什么区别", "target_skill": "stock-help", "expected_skill": "stock-help", "should_trigger": true},
+      {"id": "v05", "query": "用纯技术分析看下 sh600900 的均线、RSI 和筹码分布", "target_skill": "stock-technical", "expected_skill": "stock-technical", "should_trigger": true},
+      {"id": "v06", "query": "今天市场风格是成长还是价值，资金流向怎么样", "target_skill": "market", "expected_skill": "market", "should_trigger": true},
+      {"id": "v07", "query": "食品饮料板块的核心标的有哪些，帮我对比一下", "target_skill": "sector", "expected_skill": "sector", "should_trigger": true},
+      {"id": "v08", "query": "帮我用质量价值策略在消费板块里找候选股", "target_skill": "screener", "expected_skill": "screener", "should_trigger": true},
+      {"id": "v09", "query": "帮我复盘上次对贵州茅台的判断，现在验证到哪一步了", "target_skill": "stock", "expected_skill": "stock", "should_trigger": true},
+      {"id": "v10", "query": "把五粮液加入自选股，目标买入价 120 元", "target_skill": "portfolio", "expected_skill": "portfolio", "should_trigger": true},
+      {"id": "v11", "query": "解释一下 MACD 金叉和死叉是什么意思", "target_skill": "stock-technical", "expected_skill": "learn", "should_trigger": false},
+      {"id": "v12", "query": "我想学习 K 线基础形态，帮我规划一下学习路径", "target_skill": "stock-technical", "expected_skill": "learn", "should_trigger": false},
+      {"id": "v13", "query": "用 DCF 给宁德时代估值并做敏感性分析", "target_skill": "stock", "expected_skill": "research", "should_trigger": false},
+      {"id": "v14", "query": "帮我检查组合收益归因和压力测试，不要做个股分析", "target_skill": "stock", "expected_skill": "portfolio", "should_trigger": false},
+      {"id": "v15", "query": "分析医药行业竞争格局和景气度", "target_skill": "stock", "expected_skill": "sector", "should_trigger": false},
+      {"id": "v16", "query": "帮我初始化股票池，并看看默认股票池有多少只", "target_skill": "market", "expected_skill": "screener", "should_trigger": false},
+      {"id": "v17", "query": "对比沪深 300 和上证 50 最近 5 日的走势", "target_skill": "backtest", "expected_skill": "market", "should_trigger": false},
+      {"id": "v18", "query": "把贵州茅台和五粮液这两只加入自选股", "target_skill": "portfolio-natural", "expected_skill": "portfolio", "should_trigger": false},
+      {"id": "v19", "query": "什么是最大回撤，怎么计算", "target_skill": "backtest", "expected_skill": "learn", "should_trigger": false},
+      {"id": "v20", "query": "帮我写一段 SQL 统计持仓表的总市值", "target_skill": "portfolio", "expected_skill": null, "should_trigger": false}
+    ]
+  }
+}

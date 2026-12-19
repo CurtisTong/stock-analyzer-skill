@@ -2,10 +2,12 @@
 name: market
 description: 大盘快评、完整复盘和盘中分时分析。用于解释今日行情、指数和板块 ETF 表现、市场宽度、风格轮动、资金流向和隔夜美股影响。指定行业的深入比较用 sector，找候选股用 screener。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/market_breadth.py *) Read(./scripts/data/sector_*) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./methodology.md) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/market_breadth.py *) Read(./scripts/data/sector_*) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./methodology.md) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/kline.py *) Bash(stock-analyzer scripts/sector_summary.py *) Bash(stock-analyzer scripts/market_anchor.py *) Bash(stock-analyzer scripts/market_breadth.py *)
 ---
 
 # Market Review
+
+> 运行目录：脚本默认在包根目录（含 `scripts/` 与 `skills/`）执行；若 cwd 不在包根目录（Claude Code 插件/全局安装），改用 `stock-analyzer scripts/<name>.py ...`（launcher 会解析真实包根目录），或在确认包根目录后再运行脚本。完整约定见 [脚本目录](../_shared/references/script-catalog.md)。
 
 大盘复盘：指数、板块、风格、资金与后续观察条件。
 

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Stock Analyzer 可移植启动器。
+
+解析自身真实路径得到包根目录（支持 Claude Code 插件 `bin/` PATH、npm `bin` 链接、
+install.sh 的 ~/.local/bin 软链），以包根目录为 cwd 执行 `scripts/<name>.py`。
+这样从任意项目目录调用技能时不再依赖会话 cwd，也不受插件更新路径变化影响。
+
+用法：
+    stock-analyzer scripts/quote.py sh600519 -j
+    stock-analyzer scripts/dev/experts_cli.py sh600519 --debate --no-record -j
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+USAGE = "用法: stock-analyzer scripts/<name.py> [脚本参数...]"
+
+
+def package_root() -> Path:
+    """bin/stock-analyzer -> 包根目录；symlink 通过 resolve() 回到真实安装目录。"""
+    return Path(__file__).resolve().parent.parent
+
+
+def resolve_script(root: Path, target: str) -> Path:
+    scripts_root = (root / "scripts").resolve()
+    candidate = Path(target)
+    if not candidate.is_absolute() and not target.startswith("scripts/"):
+        candidate = Path("scripts") / candidate
+    path = candidate if candidate.is_absolute() else root / candidate
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(scripts_root)
+    except ValueError as exc:
+        raise ValueError(f"脚本必须位于 {scripts_root} 内: {target}") from exc
+    if resolved.suffix != ".py" or not resolved.is_file():
+        raise ValueError(f"找不到可执行脚本: {target}")
+    return resolved
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    root = package_root()
+    try:
+        script = resolve_script(root, args[0])
+    except ValueError as exc:
+        print(f"stock-analyzer: {exc}", file=sys.stderr)
+        return 2
+    os.chdir(root)
+    env = os.environ.copy()
+    env.setdefault("STOCK_ANALYZER_ROOT", str(root))
+    try:
+        os.execvpe(sys.executable, [sys.executable, str(script), *args[1:]], env)
+    except OSError as exc:
+        print(f"stock-analyzer: 无法执行 {script}: {exc}", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

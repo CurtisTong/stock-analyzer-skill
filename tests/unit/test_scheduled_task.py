@@ -468,3 +468,93 @@ def test_data_not_ready_past_deadline_alerts_then_stops(tmp_path: Path, capsys):
     assert "ALERT" not in out
     assert "停止重试" in out
     assert st.read_state(tmp_path, key)["status"] == "deadline_missed"
+
+
+# ---------- P3：槽位配置化 / 归属规则 / 文档同步 ----------
+
+
+def test_slots_config_valid_and_tasks_derived():
+    slots = st.load_slots()
+    names = [s["name"] for s in slots]
+    assert names == [
+        "overnight_external",
+        "backfill_prev_day",
+        "premarket_probe",
+        "gap_check",
+        "tail_decision",
+        "close_snapshot",
+        "stop_review",
+        "screener",
+        "backtest",
+        "factor_ic",
+        "post_review",
+    ]
+    assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
+    assert len(set(names)) == len(names), "槽位名必须唯一"
+    expected_tasks = [s["name"] for s in slots if s.get("runner_command")]
+    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe"]
+    assert [t.name for t in st.build_tasks(slots)] == expected_tasks
+
+
+def test_validate_slots_rejects_duplicate_and_invalid_ownership():
+    probe = dict(st.SLOTS[2])
+    with pytest.raises(ValueError, match="name 重复|时点重复"):
+        st.validate_slots([probe, dict(probe)])
+
+    dup_time = dict(probe, name="other_probe")
+    with pytest.raises(ValueError, match="时点重复"):
+        st.validate_slots([probe, dup_time])
+
+    unowned = dict(st.SLOTS[3], runner_command=["scripts/quote.py"])
+    with pytest.raises(ValueError, match="不应配置 runner_command"):
+        st.validate_slots([unowned])
+
+    bad_probe = dict(probe, name="premarket")
+    with pytest.raises(ValueError, match="_probe"):
+        st.validate_slots([bad_probe])
+
+    bad_state = dict(st.SLOTS[3], runner_state="unknown")
+    with pytest.raises(ValueError, match="runner_state"):
+        st.validate_slots([bad_state])
+
+    bad_deadline = dict(probe, deadline="08:00")
+    with pytest.raises(ValueError, match="deadline"):
+        st.validate_slots([bad_deadline])
+
+
+def test_probe_slots_and_owner_rule():
+    """只有 probe 槽位可接 runner_command，且名字必须以 _probe 结尾。"""
+    for slot in st.SLOTS:
+        assert slot["content_owner"].strip(), f"{slot['name']}: 缺内容 owner"
+        if slot["runner_state"] == "probe":
+            assert slot["name"].endswith("_probe")
+            assert slot["runner_command"], "probe 必须有可执行探针命令"
+        else:
+            assert slot.get("runner_command") is None
+
+
+def test_scheduling_docs_tables_match_config():
+    from dev import gen_scheduling_docs as gsd
+
+    assert gsd.check_doc() == []
+    text = (gsd.PKG_ROOT / "docs" / "scheduling.md").read_text(encoding="utf-8")
+    for slot in st.SLOTS:
+        assert f"`{{date}}__{slot['name']}__{slot['at'].replace(':', '')}`" in text
+
+
+def test_main_slots_lists_all_planned_slots(capsys):
+    assert st.main(["--slots"]) == st.EXIT_OK
+    out = capsys.readouterr().out
+    assert "premarket_probe" in out
+    assert "screener" in out
+    assert "not_connected" in out
+    assert "mechanism" in out
+
+
+def test_tick_dry_run_with_real_tasks_writes_nothing(tmp_path: Path, capsys):
+    """dry-run 只打印，不执行探针命令、不写状态文件。"""
+    now = _at("2026-11-20", 8, 50)
+    assert st.tick(now, st.TASKS, tmp_path, dry_run=True) == st.EXIT_OK
+    out = capsys.readouterr().out
+    assert "DRY-RUN premarket_probe" in out
+    assert not tmp_path.exists() or not any(tmp_path.iterdir())
