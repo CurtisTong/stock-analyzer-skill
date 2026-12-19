@@ -1,11 +1,11 @@
 {
   "schema_version": 4,
-  "generated_at": "2026-12-19T03:50:37+00:00",
+  "generated_at": "2026-12-19T04:04:05+00:00",
   "generator": "scripts/rsi_iteration.py",
   "git": {
-    "commit": "75a37ad7",
-    "dirty": true,
-    "patch_sha256": "c037a628b6ce3b1a"
+    "commit": "12cd445b",
+    "dirty": false,
+    "patch_sha256": ""
   },
   "config": {
     "rsi": "f6134a7103bc",
@@ -14,7 +14,7 @@
   "decision_rule_version": 2,
   "evidence": {
     "schema_version": 1,
-    "generated_at": "2026-12-19T03:50:37+00:00",
+    "generated_at": "2026-12-19T04:04:05+00:00",
     "source": "synthetic-fixture",
     "n_symbols": 17,
     "n_stocks": 16,
@@ -343,6 +343,43 @@
         "commit": "75a37ad7",
         "dirty": true,
         "patch_sha256": "c037a628b6ce3b1a"
+      },
+      "evidence": {
+        "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
+        "n_pools": 1
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 1,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-19T04:04:05+00:00",
+      "git": {
+        "commit": "12cd445b",
+        "dirty": false,
+        "patch_sha256": ""
       },
       "evidence": {
         "sha256": "b097973c42c1ed6c6226e659c30cbf39ccf653dadf78e86cc5b343c9f63d3cf8",
