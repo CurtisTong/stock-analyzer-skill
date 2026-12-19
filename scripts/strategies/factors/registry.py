@@ -89,6 +89,56 @@ _FACTORS: Dict[str, FactorDescriptor] = {}
 # 在锁内 snapshot，避免并发 register_factor 触发的 RuntimeError
 _FACTORS_LOCK = threading.RLock()
 
+# 因子级异常监控：记录每个因子尝试/失败次数，供筛选用数据质量降级披露。
+_FACTOR_MONITOR = threading.local()
+
+
+def _monitor_dict() -> dict:
+    state = getattr(_FACTOR_MONITOR, "state", None)
+    if state is None:
+        state = {}
+        _FACTOR_MONITOR.state = state
+    return state
+
+
+def reset_factor_monitor() -> None:
+    """清空当前线程的因子异常监控状态（每次筛选开始前调用）。"""
+    _FACTOR_MONITOR.state = {}
+
+
+def _monitor_attempt(name: str) -> None:
+    state = _monitor_dict()
+    entry = state.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
+    entry["attempts"] += 1
+
+
+def _monitor_failure(name: str, code: str, error: Exception) -> None:
+    state = _monitor_dict()
+    entry = state.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
+    entry["failed"] += 1
+    if not entry["sample_error"]:
+        entry["sample_error"] = f"{code}: {type(error).__name__}: {error}"
+
+
+def get_factor_failures() -> dict:
+    """返回发生异常的因子汇总：{factor: {attempts, failed, sample_error}}。"""
+    state = _monitor_dict()
+    return {
+        name: dict(info)
+        for name, info in state.items()
+        if isinstance(info, dict) and info.get("failed", 0) > 0
+    }
+
+
+def record_factor_attempt(name: str) -> None:
+    """登记一次因子计算尝试（供延迟计算/外部编排层复用）。"""
+    _monitor_attempt(name)
+
+
+def record_factor_failure(name: str, code: str, error: Exception) -> None:
+    """登记一次因子计算失败（供延迟计算/外部编排层复用）。"""
+    _monitor_failure(name, code, error)
+
 
 def register_factor(
     name: str,
@@ -210,12 +260,14 @@ def compute_all_factors(fin, quote, features, industry, code, weights=None) -> d
         if weights is not None and weights.get(name, 0) == 0:
             continue
         kwargs = _build_kwargs(desc, fin, quote, features, industry, code)
+        _monitor_attempt(name)
         try:
             result[name] = desc.compute_fn(**kwargs)
         except Exception as e:
             logger.warning("因子 %s 计算异常，使用默认分 50: %s", name, e)
             result[name] = 50
             degraded.append(name)
+            _monitor_failure(name, code, e)
     if degraded:
         logger.warning("以下因子计算失败，已降级为中性分 50: %s", degraded)
     return result
@@ -245,12 +297,14 @@ def compute_phase_factors(phase, fin, quote, features, industry, code, exclude=N
         if weights is not None and weights.get(name, 0) == 0:
             continue
         kwargs = _build_kwargs(desc, fin, quote, features, industry, code)
+        _monitor_attempt(name)
         try:
             result[name] = desc.compute_fn(**kwargs)
         except Exception as e:
             logger.warning("因子 %s 计算异常(phase=%d)，使用默认分 50: %s", name, phase, e)
             result[name] = 50
             degraded.append(name)
+            _monitor_failure(name, code, e)
     if degraded:
         logger.warning("Phase%d 以下因子计算失败，已降级: %s", phase, degraded)
     return result

@@ -31,6 +31,7 @@ from common.exceptions import DataNotReadyError, ValidationError
 from common.industry_taxonomy import canonical_industry
 from common.validators import validate_code
 from data import get_quotes, get_kline, get_finance
+from data.dividend import enrich_finance_with_dividend
 from data.helpers import (
     fetch_finance_first,
 )
@@ -40,6 +41,7 @@ from strategies import (
     get_strategy,
     strategy_exists,
 )
+from strategies.factors.chip import chip_cache_only
 from strategies.factors.registry import (
     compute_all_factors,
     compute_phase_factors,
@@ -505,16 +507,41 @@ def prefetch_kline_after_close(
 
     require_date = after_close_require_date(scale)
     if require_date is None:
-        # 盘中/非交易日：完全沿用旧批量取数语义（不校验末根、不产生 data_warnings）
-        from common import parallel_fetch_dict
-
+        # 盘中/非交易日：不校验末根，但取数失败/超时必须显式返回，不得静默当成功
         getter = _default_kline_getter()
-        cache = parallel_fetch_dict(
-            normalized,
-            lambda c: _call_get_kline(getter, c, scale=scale, datalen=datalen, require_date=None),
-            label="screener:kline",
-        )
-        return cache, [], []
+        ex = get_shared_executor()
+        cache: Dict[str, list] = {}
+        failed_today: Dict[str, str] = {}
+        futures = {
+            ex.submit(
+                _call_get_kline,
+                getter,
+                code,
+                scale=scale,
+                datalen=datalen,
+                require_date=None,
+            ): code
+            for code in normalized
+        }
+        pending = set(futures)
+        try:
+            for future in as_completed(futures, timeout=timeout):
+                pending.discard(future)
+                code = futures[future]
+                try:
+                    cache[code] = future.result()
+                except Exception as exc:  # noqa: BLE001 - 单票失败不拖垮整批
+                    failed_today[code] = str(exc)
+                    logger.warning("[screener:kline] %s 获取失败: %s", code, exc)
+        except FuturesTimeoutError:
+            for future in pending:
+                future.cancel()
+                failed_today[futures[future]] = "取数超时"
+            logger.warning("[screener:kline] 超时，未完成标的剔除 (%d/%d)", len(pending), len(normalized))
+        warnings = []
+        if failed_today:
+            warnings.append(f"K线取数失败: {len(failed_today)}/{len(normalized)} 只被剔除")
+        return cache, warnings, sorted(failed_today)
 
     results: Dict[str, list] = {}
     not_ready: Dict[str, str] = {}
@@ -575,7 +602,8 @@ def prefetch_kline_after_close(
             data_warnings.append(warning)
     if failed:
         data_warnings.append(f"K线取数失败: {len(failed)}/{len(normalized)} 只被剔除")
-    return results, data_warnings, sorted(not_ready)
+    excluded_codes = sorted(set(not_ready) | set(failed))
+    return results, data_warnings, excluded_codes
 
 
 # _st_prefixes() 已删除，ST 检测统一使用 data.pool.is_st
@@ -699,6 +727,9 @@ class ScreeningService:
         filters = filters or {}
         # 每次调用重置告警：避免上一次批量取数的未就绪告警泄漏到本次信封。
         self.last_data_warnings = []
+        from strategies.factors.registry import get_factor_failures, reset_factor_monitor
+
+        reset_factor_monitor()
 
         # 验证策略（走锁内 API 而非直读 STRATEGIES）
         if not strategy_exists(strategy):
@@ -729,7 +760,27 @@ class ScreeningService:
         if not with_quotes:
             return self._screen_envelope([], normalized_codes) if envelope else []
         fin_cache = self._prefetch_finance(with_quotes)
+        for code in with_quotes:
+            records = fin_cache.get(code) or []
+            quote = quote_map.get(code)
+            if records and quote is not None:
+                qd = quote.to_dict() if hasattr(quote, "to_dict") else quote
+                raw_fin = records[0] if isinstance(records[0], dict) else {}
+                enriched = enrich_finance_with_dividend(
+                    code,
+                    qd if isinstance(qd, dict) else {},
+                    raw_fin,
+                    allow_network=False,
+                )
+                if enriched is not raw_fin:
+                    fin_cache[code] = [enriched, *records[1:]]
         kline_cache = self._prefetch_kline(with_quotes)
+        finance_missing = sum(1 for c in with_quotes if not (fin_cache.get(c) or []))
+        kline_missing = sum(1 for c in with_quotes if not (kline_cache.get(c) or []))
+        domain_coverage = {
+            "kline": (kline_missing, len(with_quotes)),
+            "finance": (finance_missing, len(with_quotes)),
+        }
 
         # 分析每只股票
         results = []
@@ -746,7 +797,7 @@ class ScreeningService:
                         fin_records=fin_cache.get(code, []),
                         strategy=strategy,
                         filters=filters,
-                        kline_bars=kline_cache.get(code),
+                        kline_bars=kline_cache.get(code, []),
                     )
                 )
                 if stock_result:
@@ -768,10 +819,22 @@ class ScreeningService:
         results.sort(key=lambda r: r.get("score", 0), reverse=True)
 
         if envelope:
-            return self._screen_envelope(results, normalized_codes)
+            return self._screen_envelope(
+                results,
+                normalized_codes,
+                domain_coverage=domain_coverage,
+                factor_failures=get_factor_failures(),
+            )
         return results
 
-    def _screen_envelope(self, rows: List[Dict[str, Any]], requested_codes: List[str]) -> Dict[str, Any]:
+    def _screen_envelope(
+        self,
+        rows: List[Dict[str, Any]],
+        requested_codes: List[str],
+        *,
+        domain_coverage: dict | None = None,
+        factor_failures: dict | None = None,
+    ) -> Dict[str, Any]:
         """把 screen() 结果包成 ``{rows, data_quality, data_warnings}`` 信封。
 
         第六轮（docs/code-review-2026-11-30.md §17.5-4）：旧 API 返回裸 list，
@@ -804,6 +867,8 @@ class ScreeningService:
             rows,
             codes=requested_codes or None,
             requested_count=len(requested_codes) or None,
+            domain_coverage=domain_coverage,
+            factor_failures=factor_failures,
         )
         data_quality = payload["data_quality"]
         if not rows:
@@ -888,7 +953,9 @@ class ScreeningService:
             # event_score（避免逐票网络请求）；compute_weighted_score 仍用原策略权重，
             # 缺失的 event 自动按中性 50 计入，不影响量纲。
             strategy_weights = {**strategy_weights, "event": 0.0}
-        parts = compute_factor_parts(fin, quote_dict, features, industry, weights=strategy_weights)
+        # P0-1：选股阶段禁止 chip 因子逐股触网，仅读本地缓存；高速缓存缺失按中性 50 参与。
+        with chip_cache_only():
+            parts = compute_factor_parts(fin, quote_dict, features, industry, weights=strategy_weights)
         if ctx.no_chip:
             parts["chip"] = 50
         # 情绪参考列（v1.26 阶段 1）：权重 0 不影响评分，只作参考
@@ -1035,8 +1102,10 @@ class ScreeningService:
 
         # 亏损过滤（改为可配置，默认过滤）
         # (#2) 财务数据过期时降级为软警告，避免基于过时 EPS 误伤
+        # 亏损过滤：显式 exclude_loss 时统一由下方 EPS<=0 分支处理，避免重复拒绝理由
+        exclude_loss = bool(filters.get("exclude_loss"))
         filter_loss = filters.get("filter_loss", True)
-        if filter_loss and eps < 0:
+        if filter_loss and eps < 0 and not exclude_loss:
             if fin_stale:
                 warnings.append("EPS<0(亏损,财务数据过期降级)")
             else:
@@ -1201,8 +1270,9 @@ def compute_phase1_parts(
     chip_weighted = weights is None or weights.get("chip", 0) != 0
     if chip_weighted:
         if include_chip:
-            # Phase 1 chip 使用静态评分（仅股东户数变化率，零网络开销）
-            parts["chip"] = chip_score_static(code)
+            # Phase 1 chip 只读本地缓存，零网络开销；缓存缺失返回中性 50
+            with chip_cache_only():
+                parts["chip"] = chip_score_static(code)
         else:
             parts["chip"] = 50.0
     return parts
@@ -1478,15 +1548,23 @@ def enrich_deferred_event_scores(
     if event_scorer is None:
         from strategies.factors.event import event_score as event_scorer  # type: ignore[no-redef]
 
+    from strategies.factors.registry import record_factor_attempt, record_factor_failure
+
     def _safe_score(code: str):
+        record_factor_attempt("event")
         try:
             value = event_scorer(code)
             if value is None:
+                record_factor_failure("event", code, ValueError("empty event score"))
                 return None
             value = float(value)
-            return value if value == value else None  # NaN → 缺失
+            if value != value:  # NaN → 缺失
+                record_factor_failure("event", code, ValueError("NaN event score"))
+                return None
+            return value
         except Exception as exc:  # noqa: BLE001 - 单票事件取数失败不阻断整批
             log_silent_fallback("business.screening_service.enrich_deferred_event_scores", exc)
+            record_factor_failure("event", code, exc)
             return None
 
     codes = list(dict.fromkeys(str(r.get("code")) for r in shortlist if r.get("code")))

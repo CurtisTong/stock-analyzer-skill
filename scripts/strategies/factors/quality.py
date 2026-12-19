@@ -72,7 +72,7 @@ def quality_score(fin: dict, industry: str = "默认") -> float:
     # ROE：相对于行业优秀值评分（累计口径按报告期缩放到年度）；缺失 → 中性 14
     roe_scale = _cumulative_scale(fin)
     if roe_raw is not None:
-        score += clamp(roe * roe_scale / roe_excellent * 28)
+        score += clamp(roe * roe_scale / roe_excellent * 28, 0, 28)
     else:
         score += 14.0
 
@@ -90,24 +90,24 @@ def quality_score(fin: dict, industry: str = "默认") -> float:
 
     profit_growth_base = get_industry_threshold(industry, "profit_growth_excellent", 40)
     if profit_raw is not None:
-        score += clamp(profit_growth / profit_growth_base * 22) if profit_growth_base > 0 else 0
+        score += clamp(profit_growth / profit_growth_base * 22, 0, 22) if profit_growth_base > 0 else 0
     else:
         score += 11.0  # 缺失 → 中性
     revenue_growth_base = get_industry_threshold(industry, "revenue_growth_excellent", 30)
     if revenue_raw is not None:
-        score += clamp(revenue_growth / revenue_growth_base * 16) if revenue_growth_base > 0 else 0
+        score += clamp(revenue_growth / revenue_growth_base * 16, 0, 16) if revenue_growth_base > 0 else 0
     else:
         score += 8.0  # 缺失 → 中性
     # 毛利率：相对于行业最低值评分；缺失 → 中性
     if margin_raw is None:
         score += 8.0
     elif gross_margin_min > 0:
-        score += clamp(gross_margin / (gross_margin_min * 2) * 16)
+        score += clamp(gross_margin / (gross_margin_min * 2) * 16, 0, 16)
     else:
-        score += clamp(gross_margin / 40 * 16)
+        score += clamp(gross_margin / 40 * 16, 0, 16)
     # 负债率：相对于行业上限评分；缺失不再当 0 拿满分
     if debt_raw is not None:
-        score += clamp((debt_max + 10 - debt) / (debt_max + 10) * 12)
+        score += clamp((debt_max + 10 - debt) / (debt_max + 10) * 12, 0, 12)
     else:
         score += 6.0  # 缺失 → 中性
     if eps > 0 and cashflow > 0:
@@ -122,6 +122,13 @@ def quality_score(fin: dict, industry: str = "默认") -> float:
     # A 股排雷维度：合计 ±10 分（v2.4.0 新增）
     score += _a_stock_red_flag_score(fin)
 
+    # P1-7：原始分上限约 100(基础)+5(ROE趋势)+6(盈利质量)+6(ESG)+2(排雷)=119，
+    # 直接 clamp(0,100) 会让高成长/高 ROE 股票大量封顶 100，归一化并列后集体落回 50。
+    # 50 分以下保持线性；50 以上压缩映射到 [50,100]，保持严格单调、避免封顶。
+    if score < 0:
+        score = 0.0
+    elif score > 50:
+        score = 50.0 + min(score - 50.0, 69.0) * 50.0 / 69.0
     return clamp(score)
 
 

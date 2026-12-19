@@ -576,6 +576,9 @@ def envelope_rows(
     staleness_ttl: int | None = None,
     codes: Sequence[Any] | None = None,
     requested_count: int | None = None,
+    domain_coverage: Mapping[str, tuple[int, int]] | None = None,
+    universe_coverage: Mapping[str, Any] | None = None,
+    factor_failures: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict:
     """把 rows 包成 {rows, data_quality}，行情域按 quote_flags() 判级。
 
@@ -702,18 +705,60 @@ def envelope_rows(
     providers = _unique_providers(detail)
     failed = bad == total and (expected_codes is not None or total > 0)
     degraded = bad > 0 or bool(invalid_fields or degraded_codes) or any(_quote_degraded(row) for row in records)
+    extra_coverage = {
+        str(domain): (int(stat[0]), int(stat[1]))
+        for domain, stat in (domain_coverage or {}).items()
+        if stat and int(stat[1]) > 0
+    }
+    required_domains = ["quote"] + [d for d in extra_coverage if d != "quote"]
+    failed_domains = ["quote"] if failed else []
+    degraded_domains = ["quote"] if degraded else []
+    for domain, (miss_rows, total_rows) in extra_coverage.items():
+        if domain == "quote":
+            continue
+        if miss_rows >= total_rows:
+            failed_domains.append(domain)
+        elif miss_rows > 0:
+            degraded_domains.append(domain)
+    all_row_stats: dict[str, tuple[int, int]] = {"quote": (bad, total)} if total else {}
+    all_row_stats.update({d: s for d, s in extra_coverage.items() if d != "quote"})
     out = envelope(
         {**(extra or {}), "rows": row_list},
-        required=("quote",),
-        failed=("quote",) if failed else (),
-        degraded=("quote",) if degraded else (),
-        row_stats={"quote": (bad, total)} if total else None,
+        required=tuple(required_domains),
+        failed=tuple(failed_domains),
+        degraded=tuple(degraded_domains),
+        row_stats=all_row_stats or None,
         checked_at=checked_at,
         data_time=stale_time,
         staleness_ttl=staleness_ttl,
         events={"quote": providers},
     )
     quality = out["data_quality"]
+    if universe_coverage:
+        quality["universe_coverage"] = dict(universe_coverage)
+    if factor_failures:
+        quality["factor_failures"] = {
+            str(name): dict(info) for name, info in factor_failures.items() if isinstance(info, Mapping)
+        }
+        full_failure = False
+        degraded_factor_names = []
+        for name, info in quality["factor_failures"].items():
+            failed_count = int(info.get("failed", 0) or 0)
+            attempts = int(info.get("attempts", 0) or 0)
+            if failed_count <= 0:
+                continue
+            degraded_factor_names.append(name)
+            path = f"factor.{name}"
+            if path not in quality["degraded_fields"]:
+                quality["degraded_fields"].append(path)
+            if attempts > 0 and failed_count >= attempts:
+                full_failure = True
+        if degraded_factor_names:
+            quality["degraded_factors"] = degraded_factor_names
+        if full_failure:
+            if quality["status"] == STATUS_OK:
+                quality["status"] = STATUS_DEGRADED
+            quality["conclusions_allowed"] = False
     quality["degraded_fields"].extend(invalid_fields)
     quality["degraded_codes"] = list(degraded_codes)
     quality["sources_detail"] = {"quote": detail} if detail else {}

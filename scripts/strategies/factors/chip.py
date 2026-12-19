@@ -12,11 +12,31 @@ v2.x (#5) 筹码稳定性增强：
 
 import logging
 import statistics
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from types import SimpleNamespace
+
 from common import clamp, to_float
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
+
+# P0-1：选股 Phase1/Phase2 只允许读本地筹码缓存，禁止逐股触网。
+# 默认 False 保持单票/回测/既有脚本的按需拉取语义；筛选入口用
+# chip_cache_only() 显式切换为纯缓存模式。
+_CHIP_CACHE_ONLY: ContextVar[bool] = ContextVar("chip_cache_only", default=False)
+_CHIP_HOLDERS_CACHE_TTL = 7 * 24 * 3600
+
+
+@contextmanager
+def chip_cache_only():
+    """在上下文内禁止 chip 因子发起网络请求，仅读取本地缓存。"""
+    token = _CHIP_CACHE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CHIP_CACHE_ONLY.reset(token)
 
 # (#5) 滞后衰减参数
 _STALE_THRESHOLD_TRADING_DAYS = 60  # 超过此交易日数开始衰减
@@ -26,9 +46,10 @@ _TRADING_DAYS_PER_CALENDAR = 0.68  # 日历日 -> 交易日近似系数（252/36
 
 
 def chip_score_static(code: str, trade_day: str | None = None) -> float:
-    """Phase 1 静态评分：仅用缓存数据（股东户数变化率）。满分 100。
+    """Phase 1 静态评分：仅用本地缓存数据（股东户数变化率）。满分 100。
 
-    从 data/chip 缓存读取，零网络开销，适用于 5000 只初筛。
+    筛选上下文（``chip_cache_only()``）内只读磁盘缓存，缓存缺失返回中性 50；
+    不在筛选阶段触发任何网络请求。单票/回测调用可回退到 ``data.chip.get_holders``。
 
     v2.x (#5) 评分维度：
     - 股东户数变化率（多期平滑，100分）：筹码集中度趋势
@@ -255,8 +276,34 @@ _HOLDERS_MEMO: dict = {}
 _HOLDERS_MEMO_MAX = 512
 
 
+def _load_cached_holders(code: str, periods: int) -> list:
+    """读取本地进度缓存中的股东户数快照（无网络、无异常）。"""
+    try:
+        from common.cache import cache_key_for_stock, get_json
+
+        key = cache_key_for_stock("chip_holders", code, periods=periods)
+        cached = get_json(key, _CHIP_HOLDERS_CACHE_TTL)
+        if isinstance(cached, list) and cached:
+            return [SimpleNamespace(**item) for item in cached if isinstance(item, dict)]
+    except Exception as e:
+        logger.debug("chip 本地股东户数缓存读取失败 %s: %s", code, e)
+    return []
+
+
+def _store_cached_holders(code: str, periods: int, holders: list) -> None:
+    if not holders:
+        return
+    try:
+        from common.cache import cache_key_for_stock, set_json
+
+        payload = [h.to_dict() if hasattr(h, "to_dict") else dict(h) for h in holders]
+        set_json(cache_key_for_stock("chip_holders", code, periods=periods), payload)
+    except Exception as e:
+        logger.debug("chip 本地股东户数缓存写入失败 %s: %s", code, e)
+
+
 def _get_cached_holders(code: str, periods: int = 4) -> list:
-    """获取股东户数数据（进程内记忆化，避免重复网络请求）。
+    """获取股东户数数据（进程内记忆化；筛选上下文内只读本地缓存）。
 
     Args:
         code: 股票代码
@@ -265,14 +312,18 @@ def _get_cached_holders(code: str, periods: int = 4) -> list:
     key = (code, periods)
     if key in _HOLDERS_MEMO:
         return _HOLDERS_MEMO[key]
-    try:
-        from data.chip import get_holders
+    if _CHIP_CACHE_ONLY.get():
+        holders = _load_cached_holders(code, periods)
+    else:
+        try:
+            from data.chip import get_holders
 
-        holders = get_holders(code, periods=periods)
-    except Exception as e:
-        log_silent_fallback("chip._get_cached_holders", e)
-        logger.debug("get_holders 失败 %s: %s", code, e)
-        holders = []
+            holders = get_holders(code, periods=periods)
+            _store_cached_holders(code, periods, holders or [])
+        except Exception as e:
+            log_silent_fallback("chip._get_cached_holders", e)
+            logger.debug("get_holders 失败 %s: %s", code, e)
+            holders = []
     if len(_HOLDERS_MEMO) >= _HOLDERS_MEMO_MAX:
         _HOLDERS_MEMO.clear()
     _HOLDERS_MEMO[key] = holders

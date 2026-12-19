@@ -65,8 +65,9 @@ class TestDictToFinanceMapping:
         # 数值字段 None 表示"未披露"
         assert r.major_shareholder_reduction is None
         assert r.violation_penalty is None
-        # int/str 字段保持默认
-        assert r.consecutive_dividend_years == 0
+        # 缺失字段保持 None（不再把"未采集"写成 0），str 字段保持空串
+        assert r.consecutive_dividend_years is None
+        assert r.dividend_yield is None
         assert r.audit_opinion == ""
 
     def test_esg_dividend_fields_populated(self):
@@ -105,5 +106,5 @@ class TestDictToFinanceMapping:
             "AUDIT_OPINION": None,
         }
         r = _dict_to_finance(d)
-        assert r.consecutive_dividend_years == 0
+        assert r.consecutive_dividend_years is None
         assert r.audit_opinion == ""

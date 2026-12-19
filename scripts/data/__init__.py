@@ -1235,7 +1235,11 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         goodwill=_maybe_float("goodwill"),
         pledge_ratio=_maybe_float("pledge_ratio"),
         goodwill_ratio=_maybe_float("goodwill_ratio"),
-        consecutive_dividend_years=int(_maybe_float("consecutive_dividend_years") or 0),
+        consecutive_dividend_years=(
+            int(v) if (v := _maybe_float("consecutive_dividend_years")) is not None else None
+        ),
+        dividend_yield=_maybe_float("dividend_yield"),
+        dps=_maybe_float("dps"),
         major_shareholder_reduction=_maybe_float("major_shareholder_reduction"),
         violation_penalty=_maybe_float("violation_penalty"),
         audit_opinion=str(_find(FIELD_MAP["audit_opinion"])),

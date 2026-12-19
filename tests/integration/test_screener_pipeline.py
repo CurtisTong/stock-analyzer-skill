@@ -830,13 +830,14 @@ class TestAnalyzeCode:
 
         # 总分应为各维度加权和（含波动率+红利+筹码+事件因子）
         w = STRATEGIES["balanced"]
+        div = result["dividend"] if result["dividend"] is not None else 50
         expected = (
             result["quality"] * w["quality"]
             + result["valuation"] * w["valuation"]
             + result["momentum"] * w["momentum"]
             + result["liquidity"] * w["liquidity"]
             + result["volatility"] * w.get("volatility", 0)
-            + result["dividend"] * w.get("dividend", 0)
+            + div * w.get("dividend", 0)
             + result["chip"] * w.get("chip", 0)
             + 50 * w.get("event", 0)  # (#10) event 因子中性值 50
         )

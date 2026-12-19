@@ -19,6 +19,7 @@ from data.helpers import (
     fetch_batch_dicts,
     prefetch_finance_all,
 )
+from data.dividend import enrich_finance_with_dividend
 from classifier import infer_industry
 from common.industry_taxonomy import canonical_industry
 from strategies import get_strategy
@@ -48,6 +49,20 @@ logger = logging.getLogger(__name__)
 
 # ScreeningService 模块级缓存：避免循环中重复创建实例
 _screening_service_instance = None
+
+
+def _attach_dividend_data(quotes, finance_cache) -> None:
+    """把本地缓存中的真实分红快照补进财务记录（缺失保持 None，PE 代理已移除）。"""
+    if not finance_cache:
+        return
+    for quote in quotes:
+        code = normalize_quote_code(quote.get("code", ""))
+        records = finance_cache.get(code)
+        if not records:
+            continue
+        enriched = enrich_finance_with_dividend(code, quote, records[0], allow_network=False)
+        if enriched is not records[0]:
+            finance_cache[code] = [enriched, *records[1:]]
 
 
 def _get_screening_service() -> ScreeningService:
@@ -226,6 +241,10 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     """
     import time as _time
 
+    from strategies.factors.registry import get_factor_failures, reset_factor_monitor
+
+    reset_factor_monitor()
+
     def _cb(event, payload=None):
         if progress_callback:
             progress_callback(event, payload or {})
@@ -249,6 +268,9 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         }
     requested_codes = [normalize_quote_code(c) for c in codes]
     fetched_quote_codes: set[str] = set()
+    universe_coverage: Dict[str, int] = {}
+    kline_coverage: tuple[int, int] = (0, 0)
+    finance_coverage: tuple[int, int] = (0, 0)
 
     t_pipeline_start = _time.perf_counter()
     phase_stats = {}
@@ -291,6 +313,36 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     )
 
     finance_cache = {normalize_quote_code(code): v for code, v in finance_cache.items()}
+    _attach_dividend_data(quotes, finance_cache)
+
+    # P1-4：full_market 只对成交额前500拉财务；未取得财务的标的不得按"中性质量分"
+    # 混入排名，直接排除并披露覆盖率。
+    if args.full_market:
+        prefiltered_total = len(quotes)
+        covered_quotes = [
+            q
+            for q in quotes
+            if finance_cache.get(normalize_quote_code(q.get("code", "")))
+        ]
+        excluded_no_fin = prefiltered_total - len(covered_quotes)
+        universe_coverage = {
+            "prefiltered": prefiltered_total,
+            "finance_covered": len(covered_quotes),
+            "finance_missing": excluded_no_fin,
+        }
+        if excluded_no_fin:
+            data_warnings.append(
+                f"全市场财务覆盖: {len(covered_quotes)}/{prefiltered_total} 只"
+                f"（按成交额前500补财务，未覆盖 {excluded_no_fin} 只已排除出排名）"
+            )
+        quotes = covered_quotes
+        # 财务覆盖率按全市场预筛池统计：部分覆盖即降级（不把 500/3173 伪装成 ok）
+        finance_coverage = (excluded_no_fin, prefiltered_total)
+    else:
+        finance_missing = sum(
+            1 for q in quotes if not finance_cache.get(normalize_quote_code(q.get("code", "")))
+        )
+        finance_coverage = (finance_missing, len(quotes))
 
     # 市场状态检测
     regime = None
@@ -360,10 +412,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         )
 
         t_p2 = _time.perf_counter()
-        # §15.5-2：收盘后日 K 要求末根为当日；未刷新标的经重试 1 次后剔除并告警
+        # §15.5-2：收盘后日 K 要求末根为当日；未刷新/取数失败标的剔除并告警
+        kline_attempted = len(top_quotes)
         kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in top_quotes])
         data_warnings.extend(kline_warnings)
         top_quotes = _drop_not_ready_quotes(top_quotes, not_ready_codes)
+        kline_coverage = (kline_attempted - len(top_quotes), kline_attempted)
         expected_codes = sorted(
             {
                 normalize_quote_code(q.get("code", ""))
@@ -408,10 +462,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             },
         )
     else:
-        # §15.5-2：收盘后日 K 要求末根为当日；未刷新标的经重试 1 次后剔除并告警
+        # §15.5-2：收盘后日 K 要求末根为当日；未刷新/取数失败标的剔除并告警
+        kline_attempted = len(quotes)
         kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in quotes])
         data_warnings.extend(kline_warnings)
         quotes = _drop_not_ready_quotes(quotes, not_ready_codes)
+        kline_coverage = (kline_attempted - len(quotes), kline_attempted)
         not_ready_set = {normalize_quote_code(c) for c in not_ready_codes}
         # 单阶段输出全部候选：请求池减去因 K 线未就绪被剔除的标的；
         # missing_quote_codes 已包含在 requested_codes 中，会如实标为缺报价。
@@ -487,6 +543,14 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             log_silent_fallback("screening_pipeline._cb", e)
             print(f"⚠️ 快照保存失败: {e}", file=sys.stderr)
 
+    factor_failures = get_factor_failures()
+    if factor_failures:
+        summary = "，".join(
+            f"{name} {info.get('failed', 0)}/{info.get('attempts', 0)} 次异常"
+            for name, info in factor_failures.items()
+        )
+        data_warnings.append(f"因子计算降级（异常按中性50计分）: {summary}")
+
     return {
         "rows": rows,
         "regime": regime,
@@ -497,4 +561,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         "position_ratio": macro_position_ratio,
         "data_warnings": data_warnings,
         "expected_codes": expected_codes,
+        "domain_coverage": {"kline": kline_coverage, "finance": finance_coverage},
+        "universe_coverage": universe_coverage,
+        "factor_failures": factor_failures,
     }

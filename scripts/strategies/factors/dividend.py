@@ -7,62 +7,51 @@
 from common import to_float, clamp
 
 
-def dividend_score(quote: dict, fin: dict = None, industry: str = "默认") -> float:
-    """红利因子评分（0-100）。
+def dividend_score(quote: dict, fin: dict = None, industry: str = "默认") -> float | None:
+    """红利因子评分（0-100；缺少真实分红数据时返回 None，不再用 PE 代理）。
 
     三个维度：
-    - 股息率（60分）：最新股息率越高越好
-    - 分红连续性（24分）：连续分红年限，连续不分红扣分
-    - 分红率稳定性（16分）：分红率在合理区间且稳定
+    - 股息率（60分）：优先使用真实股息率字段（%），缺失时用 DPS/价格计算
+    - 分红连续性（24分）：连续分红年限；缺失按中性 8 分
+    - 分红率稳定性（16分）：分红率在合理区间且稳定；缺失按中性 8 分
 
-    Args:
-        quote: 行情 dict（需含 price/pe/total_cap/pb）
-        fin: 财务 dict（需含 eps/dps 或 dividend 相关字段）
-        industry: 行业名称
-
-    Returns:
-        0-100 红利因子得分
+    真实数据缺失（无 dividend_yield 且无有效 dps）时返回 ``None``，由上层按
+    因子缺失处理（中性 50 参与加权/归一化），禁止用 ``1/PE × 行业默认分红率``
+    估算股息率冒充红利因子。
     """
     price = to_float(quote.get("price", 0))
+    if not fin:
+        return None
 
     # ---- 1. 股息率评分（60分）----
-    # 优先使用 FinanceRecord.dividend_yield（已归一化为 %）
-    dividend_yield = to_float(fin.get("dividend_yield", 0) or 0) if fin else 0.0
-
-    # fallback：用 DPS / price 计算（若 fin 提供了非标准字段 dps/MGJXFH）
-    if dividend_yield <= 0 and fin:
-        eps_dps_bonus = to_float(fin.get("dps") or fin.get("MGJXFH") or fin.get("每股现金分红") or 0)
-        if price > 0 and eps_dps_bonus > 0:
-            dividend_yield = eps_dps_bonus / price * 100
-
-    pe = to_float(quote.get("pe", 0))
-    if dividend_yield <= 0 and price > 0 and pe > 0:
-        # PE 倒数作为股息率近似（按行业差异化分红率）
-        # 上限 10%：PE<3 时 (1/PE)*payout_ratio 可能超 30%，误判为"高分红"
-        payout_ratio = _get_industry_payout_ratio(industry)
-        dividend_yield = min((1 / pe) * payout_ratio * 100, 10.0)
-
-    yield_score = _score_dividend_yield(dividend_yield, industry)
+    raw_yield = fin.get("dividend_yield")
+    dividend_yield = to_float(raw_yield) if raw_yield is not None else None
+    if dividend_yield is None or dividend_yield <= 0:
+        raw_dps = fin.get("dps")
+        if raw_dps is None:
+            raw_dps = fin.get("MGJXFH")
+        dps = to_float(raw_dps) if raw_dps is not None else None
+        if dps is not None and dps > 0 and price > 0:
+            dividend_yield = dps / price * 100.0
+        elif dividend_yield is None:
+            # 既无股息率也无 DPS：真实分红数据缺失，因子不可得
+            return None
+    yield_score = _score_dividend_yield(max(0.0, dividend_yield), industry)
 
     # ---- 2. 分红连续性评分（24分）----
-    # 检查分红记录：从 fin 中获取历史分红信息
     dividend_years = _count_dividend_years(fin)
-    # None = 数据缺失 → 连续性维度中性（不扣分）
     if dividend_years is None:
-        continuity_score = 8.0  # 中性，约 1/3 满分
+        continuity_score = 8.0  # 缺失 → 中性，约 1/3 满分
     else:
         continuity_score = _score_continuity(dividend_years)
 
     # ---- 3. 分红率稳定性评分（16分）----
-    # 分红率 = 每股分红 / EPS，合理区间 20%-70%
     payout_ratio = _calc_payout_ratio(fin)
-    # dividend_years 为 None 时稳定性维度也走中性
-    years_for_stability = dividend_years if dividend_years is not None else 0
+    years_for_stability = dividend_years if dividend_years is not None else None
     stability_score = _score_stability(payout_ratio, years_for_stability)
 
     total = yield_score + continuity_score + stability_score
     return clamp(total)
-
 
 # 行业默认分红率（无 DPS 数据时用于估算股息率）
 # 银行/公用事业高分红，科技/成长股低分红
@@ -130,15 +119,19 @@ def _score_dividend_yield(yield_pct: float, industry: str) -> float:
 def _count_dividend_years(fin: dict | None):
     """估算连续分红年数。返回 0-10 或 None（数据缺失）。
 
-    None 表示"数据未采集"，调用方应中性处理（不扣分），
-    而 0 表示"确认连续 0 年"，按连续不分红扣分。
+    None 表示"数据未采集/未披露"（调用方中性处理），0 表示"确认连续 0 年"。
     """
     if not fin:
         return None
-    # 区分缺失和 0：字段不存在时返回 None（中性）
     if "consecutive_dividend_years" not in fin:
         return None
-    consecutive_years = int(fin.get("consecutive_dividend_years", 0) or 0)
+    raw = fin.get("consecutive_dividend_years")
+    if raw is None:
+        return None
+    try:
+        consecutive_years = max(0, int(raw))
+    except (TypeError, ValueError):
+        return None
     return min(consecutive_years, 10)
 
 
@@ -156,28 +149,31 @@ def _score_continuity(years: int) -> float:
         return -12.0  # 连续不分红扣分
 
 
-def _calc_payout_ratio(fin: dict | None) -> float:
-    """计算分红率 = 每股分红 / EPS (0-1)。"""
+def _calc_payout_ratio(fin: dict | None) -> float | None:
+    """计算分红率 = 每股分红 / EPS (0-1)；缺数据返回 None。"""
     if not fin:
-        return 0
-    eps = to_float(fin.get("eps", fin.get("EPSJB", 0)))
-    dps = to_float(fin.get("dps", fin.get("MGJXFH", 0)))
-    if eps > 0 and dps > 0:
+        return None
+    raw_eps = fin.get("eps")
+    if raw_eps is None:
+        raw_eps = fin.get("EPSJB")
+    raw_dps = fin.get("dps")
+    if raw_dps is None:
+        raw_dps = fin.get("MGJXFH")
+    if raw_eps is None or raw_dps is None:
+        return None
+    eps = to_float(raw_eps)
+    dps = to_float(raw_dps)
+    if eps > 0 and dps >= 0:
         return min(dps / eps, 1.0)
-    return 0
+    return None
 
 
-def _score_stability(payout_ratio: float, years: int) -> float:
-    """分红率稳定性评分（16分满分）。
-
-    合理分红率区间 20%-70%：
-    - 过高（>80%）：不可持续
-    - 过低（<15%）：分红意愿弱
-    - 连续多年稳定在 30%-60%：最优
-    """
+def _score_stability(payout_ratio: float | None, years: int | None) -> float:
+    """分红率稳定性评分（16分满分）。缺失分红率或连续年数时按中性 8 分。"""
+    if payout_ratio is None or years is None:
+        return 8.0
     if years < 1:
         return 0.0
-
     if payout_ratio <= 0:
         return 0.0
 

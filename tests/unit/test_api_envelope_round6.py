@@ -67,13 +67,13 @@ def _install_screen_stubs(monkeypatch, quotes: list[Quote], *, warnings: list[st
     monkeypatch.setattr(
         screening_service.ScreeningService,
         "_prefetch_finance",
-        lambda self, codes: {},
+        lambda self, codes: {code: [{"eps": 1.0, "roe": 10.0}] for code in codes},
     )
 
     def _prefetch_kline(self, codes, scale=240, datalen=240):
         # 走真实 screening_service._prefetch_kline 的告警落库语义
         self.last_data_warnings = list(warnings or [])
-        return {}
+        return {code: [object()] for code in codes}
 
     monkeypatch.setattr(screening_service.ScreeningService, "_prefetch_kline", _prefetch_kline)
 
@@ -126,7 +126,7 @@ class TestScreenEnvelope:
         dq = payload["data_quality"]
         assert dq["status"] == "ok"
         assert dq["conclusions_allowed"] is True
-        assert dq["required"] == ["quote"]
+        assert dq["required"] == ["quote", "kline", "finance"]
         assert dq["missing_domains"] == []
         assert dq["degraded_domains"] == []
         assert "checked_at" in dq

@@ -163,6 +163,9 @@ def _emit_json_with_validation(
     envelope: bool = False,
     data_warnings: list[str] | None = None,
     expected_codes: list[str] | None = None,
+    domain_coverage: dict | None = None,
+    universe_coverage: dict | None = None,
+    factor_failures: dict | None = None,
 ) -> None:
     """JSON 模式下打印选股结果，每行 row 透传策略验证状态。
 
@@ -201,6 +204,9 @@ def _emit_json_with_validation(
         strategy,
         data_warnings=data_warnings,
         expected_codes=expected_codes,
+        domain_coverage=domain_coverage,
+        universe_coverage=universe_coverage,
+        factor_failures=factor_failures,
     )
     if envelope:
         # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
@@ -215,6 +221,9 @@ def _json_payload_for_rows(
     strategy: str,
     data_warnings: list[str] | None = None,
     expected_codes: list[str] | None = None,
+    domain_coverage: dict | None = None,
+    universe_coverage: dict | None = None,
+    factor_failures: dict | None = None,
 ) -> dict:
     """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。
 
@@ -229,7 +238,14 @@ def _json_payload_for_rows(
     extra: dict = {"strategy": strategy}
     if data_warnings:
         extra["data_warnings"] = list(data_warnings)
-    payload = dq.envelope_rows(rows, extra=extra, codes=expected_codes)
+    payload = dq.envelope_rows(
+        rows,
+        extra=extra,
+        codes=expected_codes,
+        domain_coverage=domain_coverage,
+        universe_coverage=universe_coverage,
+        factor_failures=factor_failures,
+    )
     if expected_codes is not None:
         # envelope_rows 传 codes 时会按请求顺序重排/清洗 rows；保持调用方
         # 已排序的原始行（含 rejected/_validation_* 字段）不变。
@@ -858,6 +874,9 @@ def _run_main(args, parser=None):
     halted = True  # 默认 halted=True, 成功路径覆盖为 False
     data_warnings: list = []  # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的
     expected_codes: list | None = None
+    domain_coverage: dict | None = None
+    universe_coverage: dict | None = None
+    factor_failures: dict | None = None
 
     try:
         with wd:
@@ -867,6 +886,9 @@ def _run_main(args, parser=None):
         rows_partial = result.get("rows") or []
         data_warnings = list(result.get("data_warnings") or [])
         expected_codes = result.get("expected_codes")
+        domain_coverage = result.get("domain_coverage")
+        universe_coverage = result.get("universe_coverage")
+        factor_failures = result.get("factor_failures")
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
@@ -930,6 +952,9 @@ def _run_main(args, parser=None):
             envelope=envelope,
             data_warnings=data_warnings,
             expected_codes=expected_codes,
+            domain_coverage=domain_coverage,
+            universe_coverage=universe_coverage,
+            factor_failures=factor_failures,
         )
     else:
         from common import data_quality as dq
@@ -942,6 +967,9 @@ def _run_main(args, parser=None):
                     args.strategy,
                     data_warnings=data_warnings,
                     expected_codes=expected_codes,
+                    domain_coverage=domain_coverage,
+                    universe_coverage=universe_coverage,
+                    factor_failures=factor_failures,
                 )["data_quality"]
             )
         )

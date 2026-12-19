@@ -193,7 +193,9 @@ class FinanceRecord:
     source: str = ""
     fetch_time: str = ""  # 数据获取时间 ISO 格式
     goodwill_ratio: Optional[float] = None  # 商誉/总资产(%)
-    consecutive_dividend_years: int = 0  # 连续分红年数
+    consecutive_dividend_years: Optional[int] = None  # 连续分红年数（None=未披露，0=确认未分红）
+    dividend_yield: Optional[float] = None  # 股息率(%)，None=未采集
+    dps: Optional[float] = None  # 每股现金分红（元）
     major_shareholder_reduction: Optional[float] = None  # 大股东减持比例(%)
     violation_penalty: Optional[float] = None  # 违规处罚金额
     audit_opinion: str = ""  # 审计意见类型

@@ -80,6 +80,22 @@ FINANCE_FIELD_MAP = {
         "LXFHNX",
         "consecutive_dividend_years",
     ],
+    "dividend_yield": [
+        "dividend_yield",
+        "DIVIDEND_YIELD",
+        "DV_TTM",
+        "dv_ttm",
+        "股息率",
+        "股息率(%)",
+        "股息率（%）",
+    ],
+    "dps": [
+        "dps",
+        "DPS",
+        "每股现金分红",
+        "每股股息",
+        "MGJXFH",
+    ],
     "major_shareholder_reduction": [
         "MAJOR_SHAREHOLDER_REDUCTION",
         "大股东减持比例",

@@ -297,9 +297,15 @@ def apply_portfolio_constraints(
         return rows
 
     valid = [r for r in rows if isinstance(r, dict) and not r.get("rejected")]
+
+    def _industry_key(row: dict) -> str:
+        return str(row.get("industry_standard") or row.get("industry") or "默认").strip()
+
+    _UNKNOWN_INDUSTRY_LABELS = {"", "综合", "默认", "未知"}
     industries = {
-        str(r.get("industry_standard") or r.get("industry") or "默认")
+        _industry_key(r)
         for r in valid
+        if _industry_key(r) not in _UNKNOWN_INDUSTRY_LABELS
     }
     single_sector = len(industries) <= 1
 
@@ -342,13 +348,14 @@ def apply_portfolio_constraints(
             # 硬过滤已剔除的标的不参与组合约束计数，但保留在结果中供输出剔除原因
             result.append(stock)
             continue
-        industry = stock.get("industry_standard") or stock.get("industry", "默认")
-        if sector_count.get(industry, 0) >= max_per_sector:
+        industry = _industry_key(stock)
+        industry_unknown = industry in _UNKNOWN_INDUSTRY_LABELS
+        if not industry_unknown and sector_count.get(industry, 0) >= max_per_sector:
             _drop(stock, f"板块集中度超限({industry} 最多 {max_per_sector}/{len(rows)} 只)")
             continue
 
         # (#9) 行业偏离检查：当前行业占比 - 基准占比 > max_deviation 时跳过
-        if benchmark_active and industry in norm_benchmark:
+        if benchmark_active and not industry_unknown and industry in norm_benchmark:
             current_pct = sector_count.get(industry, 0) / max(len(rows), 1)
             benchmark_pct = norm_benchmark[industry]
             if current_pct - benchmark_pct > max_deviation:
@@ -359,7 +366,8 @@ def apply_portfolio_constraints(
         entry = dict(stock)
         if entry.get("trend") == "下降":
             entry["score"] = round(entry["score"] * trend_penalty, 1)
-        sector_count[industry] = sector_count.get(industry, 0) + 1
+        if not industry_unknown:
+            sector_count[industry] = sector_count.get(industry, 0) + 1
         total_added += 1
         result.append(entry)
 

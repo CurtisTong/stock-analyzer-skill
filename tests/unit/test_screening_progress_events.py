@@ -52,7 +52,11 @@ class TestDataPrefetchEvents:
             ],
         )
         monkeypatch.setattr(sp, "pre_screen_quotes", lambda q, args: q)
-        monkeypatch.setattr(sp, "prefetch_finance_all", lambda codes: {})
+        monkeypatch.setattr(
+            sp,
+            "prefetch_finance_all",
+            lambda codes: {code: [{"eps": 1.0}] for code in codes},
+        )
         monkeypatch.setattr(sp, "prefetch_kline_after_close", lambda codes: ({}, [], []))
         monkeypatch.setattr(
             sp,
