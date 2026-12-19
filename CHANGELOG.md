@@ -70,6 +70,7 @@
 - **screener**: add industry-neutral ranking, deferred event scoring, and time OOS evidence
 - **screener**: add broker sector pool and surface constraint rejections
 - **skills**: complete orchestration hardening and scheduling config
+- **scheduler**: complete follow-up gates, probe wiring, and eval workflow
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
