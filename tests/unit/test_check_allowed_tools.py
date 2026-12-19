@@ -56,6 +56,20 @@ class TestInlineCommandExtraction:
         assert len([c for c in cmds if c.startswith("python3 -c")]) == 2
 
 
+class TestReferenceSourceAudit:
+    def test_commands_in_skill_references_are_extracted(self, tmp_path):
+        """渐进披露拆分到 references/ 后，命令仍需被 allowed-tools 审计覆盖。"""
+        skill_dir = tmp_path / "demo"
+        refs = skill_dir / "references"
+        refs.mkdir(parents=True)
+        md = skill_dir / "SKILL.md"
+        md.write_text("---\nname: demo\n---\n", encoding="utf-8")
+        (refs / "deep.md").write_text("运行 `python3 scripts/quote.py sh600519 -j`\n", encoding="utf-8")
+        cmds, reads = chk.parse_skill_commands(md)
+        assert "python3 scripts/quote.py sh600519 -j" in cmds
+        assert reads == []
+
+
 class TestMatchCommandToAllow:
     def test_glob_pattern_matches_command_with_args(self):
         assert chk.match_command_to_allow("python3 scripts/quote.py sh600989 -j", ["Bash(python3 scripts/quote.py *)"])

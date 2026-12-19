@@ -1,8 +1,8 @@
 ---
 name: portfolio-natural
-description: 将“我买了”“卖了一半”“再加一手”“清仓”等口语记账请求解析为持仓命令，补齐歧义并确认后交给 portfolio。查看持仓风险或讨论调仓方案直接用 portfolio。
+description: 将“我买了”“卖了一半”“再加一手”“清仓”等口语记账请求解析为持仓命令，补齐歧义并二次确认后交给 portfolio 执行。查看持仓风险或讨论调仓方案直接用 portfolio，只读体检不触发记账。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 scripts/portfolio_web.py *) Read(./scripts/data/portfolio.json) Read(./skills/_shared/references/*.md)
+allowed-tools: Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./workflow.md) Read(./skills/_shared/references/*.md)
 ---
 
 # Portfolio Natural Language
@@ -46,7 +46,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 
 - 持仓和自选变更保留 2 步确认：先展示账户、代码、操作、数量和适用的价格，再等用户确认后执行。只读查询直接交给 `portfolio`，不触发记账
 - 模糊表达（如"调一下仓"）必须追问，禁止直接执行
 - 触发"破位止损""清仓"等高风险关键词时，先用 `/portfolio health` 给出当前状态
-- 只把自然语言映射到本地 `/portfolio` CLI / HTTP API，**不连接券商、不代下单**；任何"买/卖/止损/清仓"表述都需用户二次确认后才执行
+- 只把自然语言映射到本地 `/portfolio` CLI / HTTP API，**不连接券商、不代下单**；任何"买/卖/止损/清仓"表述都需用户二次确认后才执行。本 skill 只负责解析、补歧义与展示确认，不直接调用写接口；确认后交给 `/portfolio` 执行。
 
 ## 免责声明与数据边界
 

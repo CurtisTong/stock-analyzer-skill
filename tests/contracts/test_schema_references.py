@@ -30,6 +30,7 @@ class TestContractFiles:
             "portfolio.schema.json",
             "debate.schema.json",
             "technical.schema.json",
+            "handoff.schema.json",
         ]
         for name in required:
             assert (CONTRACTS_DIR / name).exists(), f"Missing: {name}"
@@ -126,3 +127,52 @@ class TestDebateSchema:
         group = schema["properties"]["experts"]["items"]["properties"]["group"]
         assert "long_term" in group["enum"]
         assert "short_term" in group["enum"]
+
+
+class TestHandoffAndRealitySchemas:
+    """v1.39：handoff 与 market/portfolio 契约向真实输出靠拢。"""
+
+    def test_handoff_schema_required_and_enums(self):
+        schema = json.loads((CONTRACTS_DIR / "handoff.schema.json").read_text(encoding="utf-8"))
+        assert schema["required"] == ["producer", "as_of", "data_quality", "confidence"]
+        assert "market_regime" in schema["properties"]
+        assert "sector_view" in schema["properties"]
+        regime = schema["properties"]["market_regime"]["enum"]
+        assert {"bull", "bear", "sideways", "panic", "euphoria", "defensive", "unknown"} <= set(regime)
+
+    def test_market_schema_matches_anchor_shape(self):
+        schema = json.loads((CONTRACTS_DIR / "market.schema.json").read_text(encoding="utf-8"))
+        required = set(schema["required"])
+        assert {"as_of", "regime", "regime_label_zh", "regime_confidence", "data_quality"} <= required
+        regime = schema["properties"]["regime"]["enum"]
+        assert {"bull", "defensive", "unknown"} <= set(regime)
+        jsonschema = pytest.importorskip("jsonschema")
+        payload = {
+            "as_of": "2026-12-19T15:00:00",
+            "regime": "defensive",
+            "regime_label_zh": "防御型",
+            "regime_confidence": "low",
+            "data_quality": {"index_ok": False, "degraded_fields": ["index"]},
+        }
+        jsonschema.validate(payload, schema)
+
+    def test_portfolio_schema_matches_health_report_shape(self):
+        schema = json.loads((CONTRACTS_DIR / "portfolio.schema.json").read_text(encoding="utf-8"))
+        required = set(schema["required"])
+        assert {"as_of", "positions", "data_quality"} <= required
+        jsonschema = pytest.importorskip("jsonschema")
+        payload = {
+            "as_of": "2026-12-19 15:00:00",
+            "positions": [
+                {
+                    "code": "sh600989",
+                    "name": "测试",
+                    "pnl_pct": None,
+                    "quote_ok": False,
+                    "breakdown": False,
+                    "breakdown_kind": "",
+                }
+            ],
+            "data_quality": {"status": "degraded", "conclusions_allowed": False},
+        }
+        jsonschema.validate(payload, schema)

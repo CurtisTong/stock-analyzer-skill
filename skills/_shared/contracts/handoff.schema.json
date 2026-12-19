@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SkillHandoff",
+  "description": "跨 skill 交接 envelope（派生视图，不要求 CLI 直接输出）。上游 skill 把本 skill 的结论按字段写入交接摘要，并附数据质量与证据引用；下游只消费本摘要或补查缺口，不重复取数、不编造未返回字段。字段与现有 schema/CLI 的映射见 README.md。",
+  "type": "object",
+  "required": ["producer", "as_of", "data_quality", "confidence"],
+  "properties": {
+    "producer": {
+      "type": "string",
+      "description": "产出该交接摘要的 skill 或脚本名，例如 market / sector / screener / stock / stock-technical / research / portfolio / backtest"
+    },
+    "as_of": {
+      "type": "string",
+      "description": "数据或结论时点（ISO 时间、YYYY-MM-DD 或 YYYY-MM-DD HH:MM）"
+    },
+    "data_quality": {
+      "type": "object",
+      "required": ["conclusions_allowed"],
+      "properties": {
+        "status": {"type": "string", "enum": ["ok", "partial", "degraded", "failed"]},
+        "conclusions_allowed": {"type": "boolean"},
+        "missing": {"type": "array", "items": {"type": "string"}},
+        "missing_domains": {"type": "array", "items": {"type": "string"}},
+        "degraded": {"type": "array", "items": {"type": "string"}},
+        "degraded_fields": {"type": "array", "items": {"type": "string"}},
+        "checked_at": {"type": "string"},
+        "data_time": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "market_regime": {
+      "type": "string",
+      "enum": ["bull", "bear", "sideways", "panic", "euphoria", "defensive", "unknown"],
+      "description": "来自 market_anchor.py 的 regime 枚举；中文标签另放 market_regime_label_zh"
+    },
+    "market_regime_label_zh": {
+      "type": "string",
+      "description": "market_anchor.py 的 regime_label_zh，如 牛市/熊市/震荡/冰点/亢奋/防御型"
+    },
+    "market_regime_confidence": {
+      "type": "string",
+      "enum": ["high", "medium", "low"],
+      "description": "market_anchor.py 的 regime_confidence"
+    },
+    "sector_view": {
+      "type": "string",
+      "description": "板块交易视角（强势/弱势/轮动启动/主升/退潮等）；不要把 sector.schema.json 的配置评级 view 直接当作本字段"
+    },
+    "strategy": {
+      "type": "string",
+      "enum": [
+        "balanced",
+        "quality_value",
+        "growth_momentum",
+        "defensive",
+        "turning_point",
+        "ma_volume_momentum"
+      ]
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "name", "layer"],
+        "properties": {
+          "code": {"type": "string"},
+          "name": {"type": "string"},
+          "layer": {"type": "string", "enum": ["观察", "可跟踪", "暂不参与"]},
+          "reason": {"type": "string"},
+          "excluded_reason": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "fundamental_rating": {
+      "type": "string",
+      "description": "按 five-layer.md 由 finance/score 推导的评级与依据；注明口径"
+    },
+    "technical_trigger": {
+      "type": "object",
+      "properties": {
+        "entry": {"type": ["string", "number", "null"]},
+        "support": {"type": ["string", "number", "null"]},
+        "resistance": {"type": ["string", "number", "null"]},
+        "invalidation": {"type": ["string", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "position_plan": {
+      "type": "object",
+      "properties": {
+        "stance": {"type": "string", "enum": ["试探仓", "标准仓", "重仓", "回避"]},
+        "position_limit_pct": {"type": ["number", "null"]},
+        "notes": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["高", "中", "低"]
+    },
+    "investment_horizon": {
+      "type": "string",
+      "enum": ["short", "medium", "long"],
+      "description": "short <1月 / medium 1-6月 / long >6月，决定专家权重与复核周期"
+    },
+    "catalyst": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "预期催化剂（财报/政策/事件），注明日期与来源"
+    },
+    "thesis_breaker": {
+      "type": "string",
+      "description": "可核验的论点破灭条件与退出条件"
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "status": {"type": "string", "enum": ["in_sample", "oos_verified", "failed", "not_run"]},
+        "sharpe": {"type": ["number", "null"]},
+        "max_drawdown_pct": {"type": ["number", "null"]},
+        "notes": {"type": "string"}
+      },
+      "additionalProperties": true,
+      "description": "回测/验证状态；未验证不得写成已验证"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool"],
+        "properties": {
+          "tool": {"type": "string"},
+          "command": {"type": "string"},
+          "as_of": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "next_skills": {
+      "type": "array",
+      "items": {"type": "string"}
+    }
+  },
+  "additionalProperties": true
+}

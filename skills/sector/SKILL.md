@@ -1,8 +1,8 @@
 ---
 name: sector
-description: 行业和主题板块分析。用于查看行业景气、板块轮动与相对强度、识别龙头或对比同业标的。按量化条件筛出候选时联用 screener。
+description: 行业和主题板块分析。用于查看行业景气、板块轮动与相对强度、识别龙头或对比同业标的。按量化条件筛出候选时联用 screener，单只股票深度判断用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
 ---
 
 # Sector Analysis
@@ -34,7 +34,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 
 使用中文，重点突出对比和结论。先判断板块状态和首选标的，再解释数据依据。板块名称不在内置库时，先说明需要自行识别核心标的，不要编造代码。
 
-按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。跨 skill 交接按 [handoff 契约](../_shared/contracts/handoff.schema.json) 输出 `sector_view`；若同时给出配置评级，按 [sector 契约](../_shared/contracts/sector.schema.json) 的 `view` 字段单独标注，不混用两种口径。
 
 ## Workflow Coordination
 

@@ -1,8 +1,8 @@
 ---
 name: screener
-description: A 股多因子选股、板块内筛选、生成候选清单或初始化与刷新股票池。支持均衡、质量价值、成长动量、防守低波、拐点修复和量价动量。验证策略历史表现用 backtest。AI 辅助生成，仅供参考，不构成投资建议。
+description: A 股多因子选股、板块内筛选、生成候选清单或初始化与刷新股票池。支持均衡、质量价值、成长动量、防守低波、拐点修复和量价动量。用户要找股票或候选池时使用；验证策略历史表现用 backtest，单股分析用 stock。AI 辅助生成，仅供参考，不构成投资建议。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/init_pool.py *) Bash(python3 scripts/refresh_pool.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Read(./scripts/data/sector_stocks.json) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/init_pool.py *) Bash(python3 scripts/refresh_pool.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Read(./scripts/data/sector_stocks.json) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
 ---
 
 # Screener
@@ -21,31 +21,15 @@ A 股选股策略系统：先排雷，再打分，最后给可执行跟踪清单
 
 默认使用精简模式（一句话结论 + 核心表格 + 操作建议）。如需完整 17 列因子详情（含筹码列；`--show-sentiment` 再加情绪列），加 `--full`。
 
-## 高级选项（Sprint 2-5）
+## 高级选项
 
-```text
---full            完整模式：17 列因子详情（--no-chip 为 16 列；默认为精简模式）
---show-sentiment  完整模式下附加个股情绪参考列（仅 --full 生效，详见 ../_shared/references/strategies.md）
---no-regime       禁用市场状态 overlay（保留 V1 固定权重）
---no-normalize    禁用因子 z-score 标准化（保留 V1 原始分数）
---snapshot        保存本次筛选快照到 data/snapshots/<strategy>/<date>/<hash>.json
---full-market     全市场模式（约 5000 只股票）
---exclude-board   排除指定板块（仅 --full-market 生效，默认排除北交所）
---no-constraints  禁用组合约束（板块集中度 + 趋势降权）
---board-strict    板块模式使用完整阈值硬过滤（CLI 默认按 0.7× 放宽；--no-board-strict 等价默认）
---exclude-sector-momentum 剔除近 5 日板块 ETF 跌幅超阈值的退潮板块标的
---industry-neutral 行业中性化：因子按申万一级近似行业做截面分位排名（行业有效样本 <5 回退全样本；需启用归一化）
-```
-
-> 因子数据预热：`dividend`（真实分红）与 `chip`（股东户数）在选股阶段只读本地缓存，不逐股触网；运行 `python3 scripts/refresh_pool.py --refresh-factors` 可批量预热（会联网拉取）。
-
-也可直接用自然语言触发，例如"按成长动量筛资源板块前 5 名"。
+`--full`、`--show-sentiment`、`--no-regime`、`--exclude-sector-momentum`、`--industry-neutral` 等全部参数说明见 [高级选项参考](references/options.md)（按需加载）；`--strategy`、`--sector`、`--top`、`--codes`、`--full-market` 等常用参数见下方 Usage 与 Step 1。
 
 ## Instructions
 
 使用中文。先输出入选名单和策略结论，再解释因子分、剔除原因和交易计划。涉及最新行情时必须运行脚本，不要凭记忆选股。
 
-按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。跨 skill 交接按 [handoff 契约](../_shared/contracts/handoff.schema.json) 写入 `strategy`、`candidates`（含分层、入选理由和剔除原因）与 `data_quality`。
 
 ### 一键深度分析（v2.4.0 新增）
 
@@ -79,45 +63,29 @@ python3 scripts/screener.py --strategy balanced --analyze
 
 输出必须包含 `strategy`、`candidates`、剔除原因和“观察/可跟踪/暂不参与”分层。
 
-### Step -1: 自动初始化股票池
+### Step -1: 股票池检查
 
-**每次运行 screener 前自动执行**，无需用户手动 init。检测股票池是否已初始化，未初始化时自动使用预置数据（离线可用，30 秒内完成）。
-
-**自动检测逻辑（Claude 执行）**：检查 `scripts/data/sector_stocks.json` 是否就绪（存在且 ≥10 个板块、≥100 只股票）。
-
-1. 已就绪 → 直接进入 Step 0（跳过初始化）。
-2. 未就绪 → 输出 `⏳ 正在加载 A 股数据（离线预置，约 10 秒）...`，运行 `python3 scripts/init_pool.py --default`，完成后继续 Step 0。
-3. 初始化失败 → 提示用户手动运行 `/screener init` 并终止。
-
-**用户显式调用 `init` 子命令时：**
-
-```bash
-python3 scripts/init_pool.py                # 检测并初始化（已有数据则跳过）
-python3 scripts/init_pool.py --force        # 强制重新初始化
-python3 scripts/init_pool.py --default      # 使用预置默认数据（离线可用）
-python3 scripts/init_pool.py --full-market  # 初始化全市场 A 股池（约 5000 只）
-python3 scripts/init_pool.py --top 30       # 每板块取 Top 30
-```
-
-初始化成功后展示摘要：每板块股票数量和总计。无需配置即可使用（内置预置数据），API 失败自动 fallback。
+运行前确认股票池就绪：检查 `scripts/data/sector_stocks.json` 是否存在且 ≥10 板块/≥100 只；未就绪时按 [股票池初始化参考](references/pool-init.md) 加载预置数据（`init_pool.py --default`）后继续。用户显式执行 `/screener init` 时同一参考给出全部参数。
 
 ### Step 0: 判断市场环境再选策略
 
-**⚠️ 使用 screener 前建议先跑 `/market` 或 `/sector` 确认板块状态**：若某板块正处退潮（5 日板块 ETF 跌幅 >5%），即使个股评分高也可能被板块拖累。可在 `screener.py` 加 `--exclude-sector-momentum` 自动剔除退潮板块内标的，或对退潮板块高分标的按 `sector_momentum_warning` ⚠️ 提示降级处理。
-
-先获取大盘指数和板块 ETF 数据来判断当前市场环境，再选择匹配的策略：
+**⚠️ 使用 screener 前先确认市场状态**：已有本次会话的 `market` handoff 时直接读取 `market_regime`；否则运行唯一权威入口，不要自行用少数几只指数的涨跌推断市场状态：
 
 ```bash
-python3 scripts/quote.py sh000001,sh510300,sh510500,sh518880 -j
+python3 scripts/market_anchor.py -j --no-portfolio
 ```
 
-| 市场信号                   | 推荐策略                   |
-| -------------------------- | -------------------------- |
-| 沪深300 > MA20 + 量能放大  | `growth_momentum` 进攻态势 |
-| 指数横盘 + 板块分化        | `balanced` 均衡精选        |
-| 沪深300 < MA20 + 缩量      | `defensive` 防守低波       |
-| PE 处于历史低位 + 情绪悲观 | `quality_value` 价值修复   |
-| 指数急跌后企稳 + 技术转强  | `turning_point` 拐点修复   |
+读取返回的 `regime` / `regime_label_zh` / `regime_confidence`（若用户明确要求先看板块强弱，可先跑 `/sector`；退潮板块用 `--exclude-sector-momentum` 或 `sector_momentum_warning` 提示降级）。映射策略：
+
+| market_anchor 输出 | 推荐策略 |
+| --- | --- |
+| `regime=bull` 或 `euphoria`（牛市/亢奋，进攻） | `growth_momentum` 进攻态势 |
+| `regime=sideways`（震荡，均衡） | `balanced` 均衡精选 |
+| `regime=bear` 或 `defensive`（熊市/防御型） | `defensive` 防守低波 |
+| `regime=panic`（冰点，需企稳确认） | `turning_point` 拐点修复；未企稳则 `defensive` |
+| 用户指定价值修复或市场处于低估值修复 | `quality_value` 价值修复 |
+
+`regime_confidence=low` 或 `data_quality` 降级时在结论中标注；`market_anchor` 失败时使用 `balanced` 并在报告中说明缺口，不得静默编造 regime。
 
 ### Step 1: 运行选股脚本
 
@@ -151,26 +119,7 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 
 ### Step 2: 解释评分
 
-脚本输出**因子分数（以 balanced 权重为例：8 个有效权重维度 + analyst 权重 0）**+ 技术信号：
-
-- 质量（0.28）：ROE、净利增速、营收增速、毛利率、负债率、经营现金流/EPS。
-- 估值（0.19）：PE、PB、PEG、PE/ROE。
-- 动量（0.14）：20 日收益、均线结构、MACD 金叉/死叉（↑/↓/→）、RSI、量能比、换手率、量价配合。
-- 流动性（0.05）：成交额、市值、换手适中程度。
-- 波动率（0.14）、红利（0.05）、筹码（0.10）、事件（0.05，灰度）：参与加权，其中 `--full` 表格展示质量/估值/动量/流动/筹码列（`--no-chip` 隐藏筹码列）；波动率/红利/事件参与总分但不单独成列。解释"因子分"时不要漏掉这四维（合计 0.34，约 1/3 权重）。
-- 量价信号：放量上涨=资金介入、缩量下跌=抛压减轻、放量下跌=主力出货、缩量上涨=量价背离。
-
-> 各策略权重以 `../_shared/references/strategies.md` 与 `scripts/strategies/registry.py` 为唯一事实源。
-
-硬过滤（自动，按板块差异化；阈值来源 `scripts/config/limits.yaml` 与 `screening_service.py` 默认值，非 `thresholds.py`）：
-
-- ST 名称子串匹配（含退市/名称尾“退”等风险标识）
-- 成交额不足（严格阈值：主板 <5000 万，创业板/科创板 <3000 万，北交所 <1000 万；默认 0.7× 放宽）
-- 市值过小（严格阈值：主板 <40 亿，创业板/科创板 <20 亿，北交所 <10 亿；默认 0.7× 放宽）
-- 退市风险市值（主板 <5 亿，创业板/科创板 <3 亿，北交所 <2 亿）
-- 涨跌停限制（依板块涨跌停制度自动判断）
-- 商誉/总资产 >30%、质押率 >70%（财务过期时降级为软警告）
-- EPS<=0（需 `--exclude-loss` 启用；默认不过滤）
+因子权重、硬过滤与评分解读见 [因子与过滤参考](references/factors.md)（按需加载）。输出时至少说明主导因子、剔除原因和量价信号，不把单一评分当作买入依据。
 
 ### Step 3: 输出格式
 

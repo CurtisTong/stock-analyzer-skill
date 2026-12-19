@@ -1,12 +1,15 @@
-"""allowed-tools 收紧回归保护。
+"""allowed-tools 声明一致性回归保护。
 
-`.claude/settings.json` 的 allowed-tools 已收紧到显式脚本列表（每行
-`Bash(python3 scripts/<name>.py ...)`）。本测试验证：
+`.claude/settings.json` 的权限白名单已收紧到显式脚本列表（每行
+`Bash(python3 scripts/<name>.py ...)`），SKILL.md frontmatter 的 allowed-tools
+是对应的免确认预授权声明。本测试验证：
 1. 没有任何 SKILL.md 仍使用 scripts/* 通配
-2. 每个 skill 的 allowed-tools 与其实际调用的脚本一致
+2. 每个 skill 声明调用的脚本与 allowed-tools 声明一致
 3. allowed-tools 列表合法（每行是 Bash/Read 前缀的路径模式）
 
-按 FRAMEWORK.md 规范：纯文件解析测试，无 IO。
+注意：Claude Code 中 allowed-tools 只是预授权而非硬拦截，DSH 会忽略该字段；
+真实权限边界由宿主 settings/hooks/disallowed-tools 决定。按 FRAMEWORK.md 规范：
+纯文件解析测试，无 IO。
 """
 
 from __future__ import annotations
@@ -91,8 +94,8 @@ class TestAllowedToolsCoverage:
     """每个 skill 的 allowed-tools 必须覆盖 SKILL.md 文档承诺调用的脚本。
 
     反向验证：SKILL.md 里所有 python3 scripts/X.py 调用都应在
-    allowed-tools 的白名单里。如果 SKILL.md 调用了 calibration.py
-    但 allowed-tools 没列出，会被工具调用层拒掉。
+    allowed-tools 的预授权声明里。如果 SKILL.md 调用了 calibration.py
+    但 allowed-tools 没列出，技能激活时可能触发权限确认或被宿主策略拒绝。
     """
 
     @pytest.mark.parametrize(
@@ -178,3 +181,34 @@ class TestAllowedToolsCoverage:
 
         missing = used_scripts - allowed_scripts
         assert not missing, f"{skill_name}: SKILL.md 文档调用但 allowed-tools 未授权: {missing}"
+
+
+class TestCrossSkillPermissions:
+    """调度依赖必须在 frontmatter 预授权声明中可达，且只读/解析 skill 不得持有 Bash 预授权。"""
+
+    def _frontmatter_tools(self, skill_name):
+        content = (SKILLS_DIR / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        match = re.search(r"^allowed-tools:\s*(.+)$", content, re.MULTILINE)
+        assert match, f"{skill_name}: 无 allowed-tools"
+        return match.group(1)
+
+    def test_market_full_has_readonly_portfolio_access(self):
+        tools = self._frontmatter_tools("market")
+        assert "Read(./scripts/data/portfolio.json)" in tools
+        assert "Read(./scripts/data/portfolio_example.json)" in tools
+
+    def test_portfolio_rebalance_declares_upstream_scripts(self):
+        tools = self._frontmatter_tools("portfolio")
+        for script in ("market_anchor", "technical", "screener", "stock"):
+            assert f"Bash(python3 scripts/{script}.py *)" in tools, f"portfolio rebalance 缺 {script} 预授权"
+
+    def test_screener_uses_market_anchor(self):
+        tools = self._frontmatter_tools("screener")
+        assert "Bash(python3 scripts/market_anchor.py *)" in tools
+        content = (SKILLS_DIR / "screener" / "SKILL.md").read_text(encoding="utf-8")
+        assert "market_anchor.py" in content
+
+    @pytest.mark.parametrize("skill_name", ["learn", "stock-help", "portfolio-natural"])
+    def test_meta_and_parser_skills_have_no_bash_preapproval(self, skill_name):
+        tools = self._frontmatter_tools(skill_name)
+        assert "Bash(" not in tools, f"{skill_name}: 只读/解析 skill 不应预授权 Bash"

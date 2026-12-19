@@ -467,12 +467,17 @@ python3 scripts/monitor.py                    # 健康检查内含评分摘要
 | `name` | ✅ | 技能名称，须与目录名一致 |
 | `description` | ✅ | 触发条件和用途，≤ 250 字符 |
 | `version` | ✅ | 与 `package.json` 版本同步，由 `scripts/dev/sync_version.py` 管理 |
-| `allowed-tools` | 按需 | 列举实际使用的脚本和仓库相对路径，保持最小授权 |
+| `allowed-tools` | 按需 | 预授权脚本和仓库相对路径，保持最小授权；Claude Code 中这是“免确认预授权”而非硬拦截，DSH 会忽略该字段，真实权限由宿主 settings/hooks 决定 |
 | `whenToUse` | - | DSH 的可选路由提示 |
 
 项目技能省略 `model`，由宿主会话选择模型。保留模型按意图发现和用户直接调用两种入口，不设置 `disable-model-invocation: true` 或 `user-invocable: false`。`description` 说明适合的任务和易混淆入口的边界；执行条件、数据质量与变更确认写在正文。技能可被发现不代表用户授权修改数据。
 
 `tests/contracts/test_skill_metadata_sync.py` 校验元数据和调用方式，`tests/contracts/test_dsh_skill_support.py` 校验相对链接、名称、描述和布尔字段，`check-allowed-tools` 检查命令和路径。DSH 忽略 `allowed-tools` 等客户端专有字段，仍需遵守实际运行环境的权限设置。
+
+分析 skill 的跨 skill 交接摘要按 `skills/_shared/contracts/handoff.schema.json` 组织，不要求脚本直接输出交接 envelope；脚本 JSON 的契约见 `skills/_shared/contracts/*.schema.json`。
+
+- 全局软链、项目级软链与 Claude Code 插件（`${CLAUDE_PLUGIN_ROOT}`）的运行 cwd 可能不同；SKILL 命令默认以包根目录为 cwd，插件正文可用 `${CLAUDE_PLUGIN_ROOT}` 解析脚本，从其他目录调用前先定位包含 `scripts/` 与 `skills/` 的根目录。
+- `allowed-tools` 在 Claude Code 中仅控制技能激活期间的免确认预授权，未列工具仍按权限设置处理；需要硬限制时使用 `disallowed-tools`、settings 权限或 hooks，不要依赖 frontmatter 自带拦截。
 
 ## 扩展开发指南
 

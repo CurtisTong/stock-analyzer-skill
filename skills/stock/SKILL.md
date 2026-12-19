@@ -1,8 +1,8 @@
 ---
 name: stock
-description: 个股快评、完整五层分析、估值与风险判断。用户询问一只股票的表现、基本面、多空分歧、历史预测或研究决策复盘时使用。明确要求专家讨论、圆桌或多空辩论时进入 debate，支持长线和短线分组。AI 辅助生成，仅供参考，不构成投资建议。
+description: 个股综合研判入口：快评、五层分析、专家圆桌、历史估值分位、研究复核与投资假设记录。用户问某只股票怎么看、估值贵不贵、多空分歧或上次判断验证到哪步时使用；纯技术面用 stock-technical，财务建模或尽调用 research，查持仓影响用 portfolio。AI 辅助生成，仅供参考。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/chip_dist.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/calibration.py *) Bash(python3 scripts/calibration_backfill.py *) Bash(python3 scripts/data/lhb.py *) Bash(python3 scripts/dev/experts_cli.py *) Bash(python3 scripts/dev/multi_fetch.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
 ---
 
 # Stock Analysis
@@ -30,21 +30,9 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 用户指定模式时按指定模式执行。只给标的或笼统问“怎么看”时默认 `quick`；要完整论证用 `full`，只问图形、指标用 `technical`。要求专家讨论、圆桌或多空辩论即选 `debate`，无需另写英文参数。只想知道上涨与下跌的理由，可以直接比较正反证据。名称先核实代码和市场，无法唯一定位再追问。
 
-### 历史估值与专家校准
+### 历史估值、专家校准与研究复盘
 
-- 历史分位使用 `python3 scripts/stock.py <代码> --valuation-history --as-of YYYY-MM-DD -j`。未指定截止日且只问当前估值时取北京时间当天，标明实际观察日。有本地 CSV 或 JSON 时使用 `--history-file`。检查每个指标各自的有效样本和缺口。低分位只表示历史位置，禁止将行业相对估值或当前财报推算成多年历史。
-- 查询专家表现用 `python3 scripts/calibration.py adaptive -j`，按需加 `--market-state`、`--horizon`、`--window-days`、`--as-of`。区分投资期限与专家验证窗口，未标记的历史记录不得套用当前环境；命中率须连同样本数、Wilson 95% 区间与基准（`calibration.py scorecard -j` 或 `report -j`）解读。
-- 系统级概率记分用 `python3 scripts/calibration.py scorecard -j`：查看 Brier/LogLoss/可靠性分桶及恒多、恒空、恒横盘、多数类基线；样本不足或 Brier Skill Score ≤ 0 时不得宣称系统已校准。
-- 只有用户明确要试算动态权重时才执行 `python3 scripts/dev/experts_cli.py <代码> --debate --adaptive --no-record -j`。可加 `--horizon` 指定期限。按 `_adaptive_calibration` 说明各专家样本与权重。仅调整组内均分，票数和否决规则不变，不写预测。普通圆桌沿用原规则。
-
-### 研究复盘与决策记录
-
-- 查看投资假设用 `python3 scripts/calibration.py hypotheses --stock <代码> -j`。用户要求查看全部标的时省略 `--stock`。`--status due` 按最新复核日筛选，`--as-of` 按证据实际录入日期回看。核对原理由、失效条件和最新证据。用户想核实经营变化时，用 `python3 scripts/finance.py <代码> --changes -j` 取证。
-- 仅当用户明确要求记录复核时，先核对同股决策 ID、证据、结论和日期，再执行 `python3 scripts/calibration.py review --stock <代码> --decision-id <ID> --verdict <结论> --evidence <证据>`。`active`（仍有效）和 `pending`（待核）须加 `--next-review-date YYYY-MM-DD`。`invalidated`（已证伪）为终态，不带下一日期。不得仅凭到期、价格涨跌或一次经营变化自动写入。
-
-- `/stock <代码> history` 或“上次为什么看好、现在验证到哪一步了”使用 `python3 scripts/calibration.py history --stock <代码> -j`。只读本地历史，可加 `--limit 5` 或 `--due-only`。先展示原判断、失效条件和到期复核项，再按 `pred_id` 对应正式预测，分窗口说明实际收益和专家对错。缺少关联时分别列出，不按相近日期猜测。
-- 仅在用户明确要求保存研究判断时执行 `python3 scripts/calibration.py decision --stock <代码> --reason <依据> --invalidation <可核验的失效条件> --review-date <YYYY-MM-DD>`。逐项使用用户确认的内容并安全引用参数。只有明确关联已核验的同股正式预测时才加 `--pred-id`。缺少必要信息先补齐，不用试算结果创建正式预测。
-- 历史查询不触发 `verify`、行情请求、记账或写入。到达复核日只提示人工核对，不能据此认定逻辑失效。若用户还要求验证当前基本面，另取现时证据，与当时依据分开。收益与当时判断是否成立分别说明，旧记录缺少的期限明细写“未记录”。
+历史估值分位、专家校准、研究记录和投资假设命令见 [研究复盘参考](references/research-review.md)（按需加载）。核心约束：历史查询不触发写入或行情请求；只有用户明确要求才记录预测、复核或决策。
 
 ### 龙虎榜（短线可选）
 
@@ -64,7 +52,7 @@ python3 scripts/data/lhb.py sh600519 [--days 10]   # 最近 7 / 10 日龙虎榜
 
 ## Instructions
 
-使用中文。行情、财报、公告、研报和盘中走势用当次可核实的脚本结果。区分事实、推算和研判，给出关键风险与能改变判断的证据。按 [统一输出规范](../_shared/references/output-template.md) 和 [数据护栏](../_shared/references/guardrails.md) 组织报告。
+使用中文。行情、财报、公告、研报和盘中走势用当次可核实的脚本结果。区分事实、推算和研判，给出关键风险与能改变判断的证据。按 [统一输出规范](../_shared/references/output-template.md) 和 [数据护栏](../_shared/references/guardrails.md) 组织报告。跨 skill 交接按 [handoff 契约](../_shared/contracts/handoff.schema.json) 组织；已有上游交接字段时直接复用，只补缺失项。
 
 ## Workflow Coordination
 
@@ -154,34 +142,7 @@ python3 scripts/events.py sh600989 --days 60 -j --json-envelope
 
 ### Step 4: 专家讨论（debate 模式）
 
-**三种子模式**：
-
-| 模式           | 参数          | 参与专家            | 决策机制               |
-| -------------- | ------------- | ------------------- | ---------------------- |
-| 全模式（默认） | `debate`      | 8人（长线5+短线3）  | 跨组加权，市场环境调权 |
-| 长线模式       | `debate 长线` | 长线5人             | 组内投票 ≥4/5 阈值    |
-| 短线模式       | `debate 短线` | 短线3人             | 组内投票 ≥2/3 阈值（双组冲突时短线用均分区间驱动）|
-
-> 长线5：林奇（成长）/ 索罗斯（趋势）/ 价值机构锚（merged 价值双锚+机构派）/ 行业专家 / 风控官；短线3：题材龙头（merged 徐翔+赵老哥）/ 情绪技术（merged 养家+新一）/ 动量派。8 份 legacy 档案（巴菲特/段永平/徐翔/赵老哥/养家/作手新一/value_anchor/institution）保留为研究档案，不参与新框架投票。完整决策引擎见 `experts/decide.md`。
-
-**执行与核验**：
-
-源码与 npm 包均提供圆桌工具。若当前环境缺少 `scripts/dev/experts_cli.py`，说明无法运行量化圆桌；可以用已核实的证据比较不同视角，但须标注为定性分析，不编造分数、票数或校准结果。
-
-- 自然语言请求、试跑和复核默认运行 `python3 scripts/dev/experts_cli.py <代码> --debate --no-record -j`。仅长线加 `--long`，仅短线加 `--short`，全组不加。正式 `/stock <代码> debate` 或用户明确要求记录预测时，数据允许且未要求试算才移除 `--no-record`。同一次预测只记一次，以 `_pred_id` 确认是否成功。
-- `--debate` 已取行情、财务、技术与市场环境，执行量化评分、校准和投票。逐项检查 JSON 数组中每个标的的 `error` 和 `data_quality`，不能只看退出码。`failed` 时报告失败和弃权，`partial` 时列出受影响的数据域，不能将数据缺失当作投票依据。保留引擎的环境权重，不凭单一指数二次定性。需要板块相对强度时补充 Step 0 的完整锚定。
-- 按 `experts/decide.md` 解读有效票，缺少支撑数据时列出弃权和原因，不把弃权计为中性。引擎返回的历史教训见 `_lessons`；独立评估前用 `python3 scripts/calibration.py lessons --limit 2` 核对近期盲区。说明哪些适用于当前证据。若独立评估与量化分相差超过 15 分，列出依据，保留原始分和实际投票。
-
-**发言规则**（强制约束每位专家 `reason` 字段）：
-
-- **数据基础性**：`reason` 必须引用触发评分矩阵分支的具体数据值（如"PE 35倍处行业85%分位→估值分25"），禁止纯定性结论。
-- **禁用表述**：不得使用"反向加分""反向指标"等表述。低分仅代表"不符合本专家体系"，不构成对价格走势的反向预测。
-- **三元组展示**：展示维度拆分（breakdown）时，必须输出 `原始分 × 权重 = 贡献值` 三元组。**可直接取用**：`python3 scripts/dev/experts_cli.py <code> --reasoning`（可加 `--long`/`--short`）输出每位专家的维度拆分明细表与总分，无需自行拼装。
-- **模型边界**：承认对强周期资产盈利能力评估的结构性局限；周期股因框架限制得低分时应说明"不符合本体系投资标准"，而非推断价格将下跌。
-
-> 渲染层兜底：`experts/formatter.py` 检测 reason 缺数据引用或含禁用表述时追加 `⚠理由缺数据引用` / `⚠含禁用表述` 标记。
-
-单组不做跨组加权。上述人数阈值指全员有效时的情况，出现弃权时以引擎按实际有效人数计算的结果为准。
+圆桌分组、发言纪律、`experts_cli.py` 参数与核验步骤见 [专家讨论参考](references/debate.md)（按需加载）。自然语言试算默认 `--no-record`；只有正式 `debate` 且用户明确要求记录时才落库。
 
 ### Step 5: 技术分析（technical 模式）
 

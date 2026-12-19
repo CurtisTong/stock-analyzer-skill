@@ -1,7 +1,8 @@
 ---
 name: stock-help
-description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查找功能、参数和组合用法。投资概念教学用 learn。
+description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查找功能、参数、组合用法和不确定该用哪个技能时的入口选择。投资概念教学用 learn，不执行任何实时分析或记账。
 version: 1.38.0
+allowed-tools: Read(./skills/_shared/references/*.md) Read(./skills/stock-help/references/skill-catalog.md) Read(./workflow.md) Read(./methodology.md)
 ---
 
 # /stock-help · Stock Analyzer 帮助
@@ -79,7 +80,7 @@ version: 1.38.0
   → /sector 资源
     → /screener --sector 资源 --strategy quality_value
       → /stock 候选股 quick
-        → /stock 候选股 technical
+        → /stock-technical 候选股
           → /portfolio
 ```
 
@@ -88,22 +89,22 @@ version: 1.38.0
 ```
 /portfolio
   → /stock 持仓股 debate
-    → /stock 持仓股 technical
+    → /stock-technical 持仓股
 ```
 
 ### C. 深度研究单股
 
 ```
-→ 贵州茅台 debate
-  → /research financial 茅台
-    → /research report 茅台投资价值
+/stock 贵州茅台 debate
+  → /research financial 贵州茅台
+    → /research report 贵州茅台
 ```
 
 ### D. 持仓再平衡
 
 ```
 /portfolio rebalance
-  → /market
+  → /market quick
     → /screener --strategy balanced
       → /stock 候选 quick
         → /portfolio rebalance
@@ -111,7 +112,7 @@ version: 1.38.0
 
 ## 共享约定
 
-- 12 个 skill = 8 核心 + 4 变体（`/technical` → `/stock technical`，`/stock-init` → `/screener init`，`/financial-analyst` + `/investment-researcher` → `/research`；旧命令名不再单独可用，用新命令）
+- 12 个 skill = 8 核心 + 4 变体（`/technical`、`/stock <代码> technical` 视作 `/stock-technical` 等价入口，`/stock-init` → `/screener init`，`/financial-analyst` + `/investment-researcher` → `/research`；旧命令名不再单独可用，用新命令）
 - 所有分析仅供参考，不构成投资建议
 - 数据源：腾讯 / 东财 / 新浪 / 雪球 / 同花顺 / 通达信 / AkShare / efinance（37 个 fetcher 类，熔断器自动故障转移）
 
@@ -140,4 +141,4 @@ version: 1.38.0
 - 风险提示：所有分析仅供参考，**不构成投资建议**。
 - 用户问"哪个 skill 适合我"时，根据意图（看持仓/选股/回测/研究/学习）给出 1-2 个最相关的入口。
 - 12 个 skill 之间的依赖关系（market → sector → screener → stock → portfolio）详见 `workflow.md`。
-- 历史合并的 4 个 skill（`/technical` `/stock-init` `/financial-analyst` `/investment-researcher`）已删除，请使用新命令：`/stock technical` `/screener init` `/research financial` `/research report`。
+- 历史合并的 4 个 skill（`/technical` `/stock-init` `/financial-analyst` `/investment-researcher`）已删除，请使用新命令：`/stock-technical` `/screener init` `/research financial` `/research report`。

@@ -12,6 +12,7 @@ SKILL.md 元数据校验：项目技能的 frontmatter 与结构一致性。
   8. frontmatter 解析合法（YAML）
 """
 
+import json
 import re
 
 import pytest
@@ -220,3 +221,51 @@ def test_init_pool_removed():
     """旧 init-pool skill 已清理。"""
     stale = SKILLS_DIR / "init-pool"
     assert not stale.exists(), "旧 init-pool skill 应已删除"
+
+
+def test_workflow_handoff_fields_are_declared_in_handoff_schema():
+    """workflow.md 的交接字段必须是 handoff.schema.json 的子集。"""
+    workflow = (PROJECT_ROOT / "workflow.md").read_text(encoding="utf-8")
+    section = workflow[workflow.index("## 交接字段") : workflow.index("## 决策门槛")]
+    fields = set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.MULTILINE))
+    assert fields, "workflow.md 未解析到交接字段"
+    schema = json.loads((SKILLS_DIR / "_shared" / "contracts" / "handoff.schema.json").read_text(encoding="utf-8"))
+    missing = fields - set(schema.get("properties", {}))
+    assert not missing, f"workflow.md 交接字段未在 handoff.schema.json 声明: {sorted(missing)}"
+    required = set(schema.get("required", []))
+    assert {"producer", "as_of", "data_quality", "confidence"} <= required
+
+
+@pytest.mark.parametrize("skill_path", get_skill_files(), ids=lambda p: p.parent.name)
+def test_skill_referenced_shared_files_are_read_authorized(skill_path):
+    """正文引用的 contracts/workflow 文件必须出现在 frontmatter Read 预授权里。"""
+    text = skill_path.read_text(encoding="utf-8")
+    fm = parse_frontmatter(text)
+    tools = str(fm.get("allowed-tools", ""))
+    body = text.split("---", 2)[2]
+    if "contracts/" in body or "_shared/contracts" in body:
+        assert (
+            "Read(./skills/_shared/contracts/*.json)" in tools
+        ), f"{skill_path.parent.name}: 引用了 contracts 但 allowed-tools 缺 Read(./skills/_shared/contracts/*.json)"
+    if "workflow.md" in body:
+        assert (
+            "Read(./workflow.md)" in tools
+        ), f"{skill_path.parent.name}: 引用了 workflow.md 但 allowed-tools 缺 Read(./workflow.md)"
+
+
+@pytest.mark.parametrize("skill_path", get_skill_files(), ids=lambda p: p.parent.name)
+def test_skill_reference_links_exist(skill_path):
+    """SKILL.md 指向的 references/ 文件必须存在，避免按需加载断链。"""
+    text = skill_path.read_text(encoding="utf-8")
+    body = text.split("---", 2)[2]
+    for target in re.findall(r"\]\((references/[^)#\s]+)", body):
+        assert (skill_path.parent / target).is_file(), f"{skill_path.parent.name}: 引用的参考文件不存在: {target}"
+
+
+@pytest.mark.parametrize("skill_path", get_skill_files(), ids=lambda p: p.parent.name)
+def test_skill_body_stays_within_progressive_disclosure_budget(skill_path):
+    """SKILL.md 正文保持在按需加载预算内（社区建议 <5000 tokens / 500 行）。"""
+    text = skill_path.read_text(encoding="utf-8")
+    body = text.split("---", 2)[2]
+    assert len(text.splitlines()) <= 500, f"{skill_path.parent.name}: 超过 500 行"
+    assert len(body) <= 7000, f"{skill_path.parent.name}: 正文 {len(body)} 字符，请拆分到 references/"

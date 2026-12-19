@@ -1,8 +1,8 @@
 ---
 name: backtest
-description: 策略回测。用于验证选股策略的历史表现、比较策略与基准、分析收益和最大回撤、优化权重或做滚动样本外验证。仅问回测概念或指标含义时用 learn。
+description: 策略回测。用于验证选股策略的历史表现、比较策略与基准、分析收益和最大回撤、优化权重或做滚动样本外验证。仅问回测概念或指标含义时用 learn；日常选股筛选用 screener。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/backtest.py *) Read(./skills/_shared/references/*.md) Read(./experts/*.md)
+allowed-tools: Bash(python3 scripts/backtest.py *) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./experts/*.md) Read(./skills/_shared/contracts/*.json)
 ---
 
 # 策略回测
@@ -72,7 +72,7 @@ python3 scripts/backtest.py [参数]
 
 ## Output Format
 
-按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。交接到下游时按 [handoff 契约](../_shared/contracts/handoff.schema.json) 写入 `validation`（状态、夏普、最大回撤、样本内外）；未执行或无效的验证写 `not_run` 或 `failed`，不得写成已验证。
 
 **单策略模式**按问题选取下列实际返回的指标。展示 CLI 原文时保持字段和顺序：
 

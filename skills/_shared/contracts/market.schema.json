@@ -1,52 +1,52 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "MarketReview",
-  "description": "/market 大盘复盘输出契约",
+  "description": "market_anchor.py -j 的真实输出形状与 /market 复盘交接字段。v1.39 起按实际输出收拢：regime 是英文枚举（不是嵌套对象），并允许 defensive 兜底；下游使用 handoff.schema.json 的 market_regime 字段。",
   "type": "object",
-  "required": ["date", "regime", "indices", "sectors"],
+  "required": ["as_of", "regime", "regime_label_zh", "regime_confidence", "data_quality"],
   "properties": {
-    "date": {"type": "string", "format": "date"},
+    "as_of": {"type": "string"},
     "regime": {
-      "type": "object",
-      "required": ["state", "weight_long", "weight_short"],
-      "properties": {
-        "state": {"enum": ["牛市", "熊市", "震荡", "冰点", "亢奋"]},
-        "weight_long": {"type": "number", "minimum": 0, "maximum": 1},
-        "weight_short": {"type": "number", "minimum": 0, "maximum": 1},
-        "advance_ratio": {"type": "number", "minimum": 0, "maximum": 1}
-      }
+      "type": "string",
+      "enum": ["bull", "bear", "sideways", "panic", "euphoria", "defensive", "unknown"]
     },
-    "indices": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["code", "name", "change_pct"],
-        "properties": {
-          "code": {"type": "string"},
-          "name": {"type": "string"},
-          "change_pct": {"type": "number"}
-        }
-      }
-    },
-    "sectors": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["name", "change_pct"],
-        "properties": {
-          "name": {"type": "string"},
-          "change_pct": {"type": "number"},
-          "leader": {"type": "string"}
-        }
-      }
-    },
-    "style": {
+    "regime_label_zh": {"type": "string"},
+    "regime_confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+    "regime_reason": {"type": "string"},
+    "index_code": {"type": "string"},
+    "index_change_pct": {"type": ["number", "null"]},
+    "long_weight": {"type": ["number", "null"]},
+    "short_weight": {"type": ["number", "null"]},
+    "breadth": {"type": ["object", "null"], "additionalProperties": true},
+    "breadth_degraded_reason": {"type": ["string", "null"]},
+    "sector_strength": {"type": ["object", "null"], "additionalProperties": true},
+    "stock_sector_compare": {"type": ["object", "null"], "additionalProperties": true},
+    "multi_timeframe": {"type": ["object", "null"], "additionalProperties": true},
+    "macro": {"type": ["object", "null"], "additionalProperties": true},
+    "leverage": {"type": ["object", "null"], "additionalProperties": true},
+    "valuation_bridge": {"type": ["object", "null"], "additionalProperties": true},
+    "liquidity_volatility": {"type": ["object", "null"], "additionalProperties": true},
+    "emotion_phase": {"type": ["string", "object", "null"]},
+    "industry_beta": {"type": ["object", "null"], "additionalProperties": true},
+    "portfolio_correlation": {"type": ["object", "null"], "additionalProperties": true},
+    "sector_rotation": {"type": ["object", "null"], "additionalProperties": true},
+    "northbound_pricer": {"type": ["object", "null"], "additionalProperties": true},
+    "data_quality": {
       "type": "object",
       "properties": {
-        "rotation": {"type": "string"},
-        "preference": {"type": "string"}
-      }
+        "index_ok": {"type": "boolean"},
+        "index_kline_ok": {"type": "boolean"},
+        "breadth_ok": {"type": "boolean"},
+        "sector_ok": {"type": "boolean"},
+        "degraded_fields": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": true
     },
-    "tomorrow_outlook": {"type": "string"}
-  }
+    "date": {"type": "string", "description": "兼容旧报告字段；新输出优先用 as_of"},
+    "indices": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+    "sectors": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+    "style": {"type": "object", "additionalProperties": true},
+    "tomorrow_outlook": {"type": "string", "description": "仅条件观察，不做隔日涨跌预判"}
+  },
+  "additionalProperties": true
 }

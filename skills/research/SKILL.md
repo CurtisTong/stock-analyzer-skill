@@ -1,8 +1,8 @@
 ---
 name: research
-description: 深度研究、财务排雷、杜邦分解、DCF 估值与敏感性分析。用于评估盈利质量、长期投资价值、跨公司对比或撰写完整研究报告。日常单股快评与专家圆桌用 stock。
+description: 深度研究、财报变化对比、财务排雷、杜邦分解、DCF 估值与敏感性分析。用户问新财报/单季变化、财务质量、长期投资价值、跨公司对比、模型假设或要完整研究报告时使用；日常单股快评和专家圆桌用 stock。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/run_record.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/finance.py *) Bash(python3 scripts/technical.py *) Bash(python3 scripts/announcements.py *) Bash(python3 scripts/events.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/concept.py *) Bash(python3 scripts/industry_beta.py *) Bash(python3 scripts/portfolio_correlation.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/valuation.py *) Bash(python3 scripts/run_record.py *) Bash(python3 scripts/business/mine_risk.py *) Read(./methodology.md) Read(./workflow.md) Read(./experts/*.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json)
 ---
 
 # 深度研究
@@ -28,7 +28,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 使用中文。明确研究对象、期限和要检验的假设。完整报告当次给出核心判断、支持与反对证据、敏感性和失效条件；简报压缩展示，不跳过核验。
 
-按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。
+按 [统一输出规范](../_shared/references/output-template.md) 保留脚本的数据完整性首行，随后回答问题；页脚列出时间、来源、降级项和免责声明。脚本 JSON 按对应 [契约目录](../_shared/contracts/README.md) 读取，跨 skill 交接按 [handoff 契约](../_shared/contracts/handoff.schema.json) 组织。
 
 ### 可重放运行记录
 
@@ -75,86 +75,13 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
   └─ portfolio: 组合适配、仓位上限 → 仓位计划（position_plan 语义）
 ```
 
+**编排纪律**：优先消费上游 skill 的 handoff 摘要（`market_regime`、`sector_view`、`candidates`、`fundamental_rating`、`technical_trigger`、`data_quality` 等），同一标的、时点、周期和口径一致时不重复取数；字段缺失或过期才补查并在 `evidence_refs` 记录。`research report` 不重写子 skill 的完整规则，只负责选择证据、合并冲突和输出研究报告；`research financial` 不输出交易买点，结论回到 `stock` 或由用户单独确认。
+
 ---
 
 ## 子命令 1: /research financial — 财务建模
 
-财务深挖——排雷→指标→建模→验证，不做交易买点。
-
-### Step 1: 确定分析范围
-
-- 排雷模式：检查财务造假信号（营收/利润/现金流匹配度、非经常性损益占比、关联交易）
-- 质量评估模式：杜邦分解、ROE 驱动力拆解、毛利率趋势
-- 估值分歧模式：DCF 建模、情景分析、同业对比
-- 增长预测模式：历史增速拆分、驱动因子、天花板判断
-
-### Step 2: 收集财务数据
-
-```bash
-python3 scripts/finance.py SH600989 --periods 8 -j  # 请求最近 8 期，以实际返回为准
-python3 scripts/quote.py sh600989 -j          # 实时行情（PE/PB/市值）
-python3 scripts/announcements.py 600989       # 最新公告
-python3 scripts/announcements.py 600989 reports  # 券商研报
-```
-
-### Step 3: 分析框架
-
-#### 财务排雷
-
-| 信号 | 危险阈值 | 含义 |
-| --- | --- | --- |
-| 经营现金流/净利润 < 0.5 | ⚠️ | 利润无现金支撑 |
-| 非经常性损益占比 > 30% | 🔴 | 主业利润被夸大 |
-| 应收/营收增速 > 2×营收增速 | 🔴 | 收入质量下降 |
-| 毛利率突变 > ±10pct/年 | ⚠️ | 需确认原因（产品结构/价格/成本） |
-| 商誉/净资产 > 30% | ⚠️ | 减值风险 |
-| 大股东质押 > 60% | 🔴 | 流动性风险 |
-
-**排雷数据源（v1.31 新增，此前商誉/质押/应收无任何数据来源）**：
-
-```bash
-python3 scripts/business/mine_risk.py sh600989 -j --revenue-yoy <finance.py 的 revenue_yoy>
-```
-
-输出 `{goodwill, pledge, receivables, flags, degraded}`：
-- 商誉/净资产比例（akshare 东财年报，报告期自动回退最近可用年）
-- 大股东质押比例（全市场最新交易日快照，无记录=0）
-- 应收账款同比增速（东财资产负债表本期 vs 去年同期；传 `--revenue-yoy`
-  时自动应用"应收增速 > 2×营收增速"排雷规则，未传则由调用方自行对照）
-- 超阈值 flags；`degraded` 非空时如实标注"数据不可用"，不得编造排雷结论
-
-注意：本表阈值为 research 口径；screener 流水线用 limits.yaml 的
-goodwill_ratio（商誉/总资产 30/50）与 pledge_ratio（70/85），分母与阈值均不同。
-
-#### 杜邦分解（ROE 驱动力）
-
-```
-ROE = 净利率 × 资产周转率 × 权益乘数
-```
-
-高净利率 → 护城河/品牌溢价 | 高周转率 → 运营效率型 | 高杠杆 → 风险驱动型（需警惕去杠杆）。
-
-**对账要求**：手工重建的 ROE 与 `finance.py` 输出的原始 ROEJQ 偏差超过 2pp 时必须标注"对账偏差"并核查口径（东财净利率基于营业收入、ROE 基于
-平均净资产，口径差本身约 1-2pp；年报期偏差最大——重建用期末/时点数，
-ROEJQ 是加权平均口径）。编程入口：`strategies/factors/dupont.py:dupont_analysis(fin)`
-（含 total_assets/net_assets 回推与 2pp 对账，单测锁定）。优先用年报期数据。
-
-#### DCF 估值与敏感性（必须脚本计算）
-
-DCF、三情景、WACC × 永续增长率敏感性、杜邦分解必须由 `scripts/valuation.py` 计算并校验，不得在回答中手算或编造结果：
-
-```bash
-python3 scripts/valuation.py <代码> -j
-python3 scripts/valuation.py <代码> --discount-rate-pct 9 --terminal-growth-pct 2.5 --cycle-position mid -j
-```
-
-返回 `base`（内在价值/安全边际/采用的增速与折现率来源）、`scenarios`（悲观/中性/乐观加权）、`sensitivity`（敏感性矩阵，行列与单元格均以 `_pct` 后缀标注百分数）、`dupont`（杜邦与 ROE 对账）、`source_data`（来源/时点/降级）与 `validation`（公式/情景加权/中心格/单调性/杜邦对账/输入 data_quality 门禁）。
-
-- 引用 `base` / `scenarios` / `sensitivity` 的数值时必须同时列出关键假设（增速、折现率及来源、永续增长率、周期位置）；`source_data` 标明行情/财务来源与时间。
-- `validation.ok=false` 时**不得把估值作为结论依据**，只报告可核实项与 `validation.issues`（如缺现金流、对账偏差、永续增长率不低于折现率、杜邦异常）。
-- 缺少可靠现金流时明确说明无法估值；三情景权重按周期位置自动应用，不要另造手工假设表。
-
----
+财务深挖（排雷→指标→建模→验证，不做交易买点）：按 [财务建模参考](references/financial.md) 执行范围确认、排雷阈值、杜邦对账、DCF 与敏感性校验。`validation.ok=false` 或关键数据缺失时只报告可核实项与缺口，不把估值作为结论依据。
 
 ## 子命令 2: `/research report` — 全维度研究报告
 
@@ -180,7 +107,7 @@ python3 scripts/valuation.py <代码> --discount-rate-pct 9 --terminal-growth-pc
 
 **市场环境规则**：必须用 `market_anchor.py` 的 `regime` + `breadth.advance_ratio` 联合判断，不可用 `quote.py sh000001` 涨跌替代；`regime=sideways` 时禁止"大盘强势"等乐观定性；查个股 RPS 用 `market_anchor.py <code> --no-portfolio -j`。
 
-**综合评分规则**：`stock.py` 综合评分是**多维度融合的最终结论**，与单维数据可能冲突；单维信号（业绩/事件/技术）与综合评分矛盾时**必须触发信号冲突检测**（见 Guardrails 规则 3.5）；综合评分 < 50 → **禁止评级上跳到 BUY**（除非 3 个以上独立维度强支撑）。
+**综合评分规则**：`stock.py` 综合评分是**多维度融合的最终结论**，与单维数据可能冲突；单维信号（业绩/事件/技术）与综合评分矛盾时**必须触发信号冲突检测**（见 [研究报告规则](references/report.md) 规则 3.5）；综合评分 < 50 → **禁止评级上跳到 BUY**（除非 3 个以上独立维度强支撑）。
 
 ### Step 3: 融合分析
 
@@ -188,31 +115,7 @@ python3 scripts/valuation.py <代码> --discount-rate-pct 9 --terminal-growth-pc
 
 ### Step 4: 输出格式
 
-```
-═══════════════════════════════════════
-  研究报告: 名称(代码)
-  综合研判: 主要发现与适用条件
-  置信度: 高/中/低 | 数据日期: YYYY-MM-DD
-═══════════════════════════════════════
-
-## 核心观点与关键反证
-## 事件催化 (event_catalysts)          个股报告必出
-## 信号冲突声明 (signal_conflict)     ★ 强制（见 Guardrails 规则 3.5）
-## 模块证据（市场/板块/基本面/估值/技术面/风险收益）
-## 风险映射 (risk_map)
-## 跟踪计划 (tracking_plan)
-```
-
-**event_catalysts 章节模板**：
-
-```
-## 事件催化 (event_catalysts)
-- [YYYY-MM-DD] [业绩预增] [影响: 强正面] [内容: H1净利预增XXX%-XXX%，Q2单季X-X亿]
-- [YYYY-MM-DD] [股东增持] [影响: 中性正面] [内容: 实控人增持计划，金额X亿]
-- [YYYY-MM-DD] [限售解禁] [影响: 弱负面] [内容: X月X日解禁X万股，占比X%]
-```
-
-**signal_conflict 章节**：按 Guardrails 规则 3.5 判定后输出冲突类型/程度/维度明细/评级裁决/触发条件。
+按 [研究报告格式与信号冲突规则](references/report.md) 输出 `event_catalysts`、`signal_conflict`、`risk_map` 与 `tracking_plan`；完整模板、冲突矩阵和声明示例在该参考中。
 
 ## Guardrails
 
@@ -236,45 +139,5 @@ python3 scripts/valuation.py <代码> --discount-rate-pct 9 --terminal-growth-pc
 - **配置权重必量化**：组合配置权重需基于 `portfolio_correlation.py` 相关性矩阵或显式给出量化依据，禁止"3:2:5"等直觉数字。
 - **个股综合评分**：完整个股报告使用 `stock.py` 的实际返回；评分为空时说明原因，不另造评分或绕过数据完整性限制。
 
-### 规则 3.5 — 信号冲突检测（防止机械上跳评级）
 
-> 🎯 **目的**：防止业绩催化（事件）信号与系统综合信号（技术面+多维度）冲突时，机械执行"上跳评级"导致结论与系统矛盾。
-
-**触发条件**：以下任一组合出现时，必须**强制触发冲突检测**：
-
-| 冲突类型 | 正向信号 | 负向信号 |
-| --- | --- | --- |
-| **类型A：业绩 vs 技术** | events 预增 +50% 以上 | technical KDJ 超买（v1.28 口径按 K 值判定：主板 K≥80，创业板/科创板 85，北交所 88）/ BOLL 触及上轨 / stock.py 卖出信号 |
-| **类型B：基本面 vs 综合** | finance 营收/净利 YoY > 50% | stock.py 综合评分 < 50 / 系统评级"中性" |
-| **类型C：市场 vs 个股** | market_anchor regime=bull 或强势板块 | stock.py 综合评分 < 40 |
-
-**冲突处理规则**（按顺序判定）：
-
-1. **冲突程度 = 高**（2 个以上独立维度同时冲突）：评级**禁止上调**至 BUY（可至 HOLD）；投资建议改为 **"等待确认"**（"中报兑现 + 技术面修复"双确认）；核心观点**显著标注**"业绩 vs 信号冲突"。
-2. **冲突程度 = 中**（1 个维度冲突）：评级**可上调一档**但**不上跳到 BUY**；报告给出"冲突说明"章节。
-3. **冲突程度 = 低**（仅单一指标轻微冲突）：评级按常规上跳；报告附"风险提示"标注冲突指标。
-
-**判断矩阵示例**：
-
-```
-                  综合评分 ≥ 50    综合评分 40-50    综合评分 < 40
-                  (系统非中性)      (中性)            (弱)
-预增 +50%以上     ✅ 上跳生效       ⚠️ 类型B中等      🔴 类型B高 → 等待
-+ KDJ 超买          类型A中等
-+ BOLL 上轨
-预增 +50%但       ⚠️ 类型A中等      🔴 类型A高       🔴 双重高
-+ KDJ 超买(K≥80)   → HOLD上限      → 等待           → observe
-```
-
-**信号冲突声明**：报告中列出判定依据与影响。缺少判定所需数据时写“待核实”，不要当作“无冲突”。
-
-```
-## 信号冲突声明 (signal_conflict)
-- 冲突类型: [类型A/B/C/无]
-- 冲突程度: [高/中/低/无]
-- 冲突维度明细:
-  - [业绩预增 +1074%] vs [stock.py 综合评分 42.4 (中性)]
-  - [H1预增催化] vs [KDJ J=96 超买 + BOLL上轨]
-- 评级裁决: [BUY→HOLD / HOLD→HOLD / 按规则生效]
-- 触发条件: [等待中报兑现 + KDJ回落至80以下]
-```
+完整信号冲突检测（规则 3.5）与输出模板见 [研究报告规则](references/report.md)。

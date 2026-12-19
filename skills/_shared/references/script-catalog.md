@@ -1,6 +1,13 @@
 # 脚本目录
 
-> 命令以包含 `scripts/` 和 `skills/` 的包根目录为基准。全局加载技能时先核实实际工作目录，避免在其他仓库误跑同名脚本。
+> 命令以包含 `scripts/` 与 `skills/` 的包根目录为基准。全局或插件加载时先核实实际工作目录，避免在其他仓库误跑同名脚本。
+
+## 运行目录与安装形态
+
+- **仓库内 / DSH 项目技能**：会话工作目录就是包根目录，直接执行 `python3 scripts/<name>.py ...`。
+- **Claude Code 插件**：技能正文中可使用 `${CLAUDE_PLUGIN_ROOT}` 解析插件根目录（例如 `"${CLAUDE_PLUGIN_ROOT}/scripts/quote.py"`）；`allowed-tools` 的 Bash 规则也支持同一变量。
+- **`install.sh` 全局软链**：`~/.claude/skills/<name>` 指向本仓库 `skills/<name>`，从其他项目调用时 cwd 不是包根目录；先解析真实链接（或在仓库根目录打开会话），确认包含 `scripts/` 与 `skills/` 后再执行，无法确认时向用户核实，不要在其他仓库运行同名脚本。
+- 共享参考文件按需读取；不要求把所有 `references/*.md` 预先载入上下文。
 
 ## 多代码批量调用约定（重要）
 

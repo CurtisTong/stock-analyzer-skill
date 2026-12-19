@@ -55,9 +55,18 @@ def load_settings():
     return data.get("permissions", {}).get("allow", [])
 
 
+def _skill_sources(skill_md_path):
+    """SKILL.md 及其按需加载的 references/*.md（渐进披露拆分后仍受审计）。"""
+    sources = [skill_md_path]
+    refs_dir = skill_md_path.parent / "references"
+    if refs_dir.is_dir():
+        sources.extend(sorted(refs_dir.glob("*.md")))
+    return sources
+
+
 def parse_skill_commands(skill_md_path):
-    """从 SKILL.md 提取所有 python3 scripts/ 与 python3 -c 命令和 Read(...) 路径。"""
-    text = skill_md_path.read_text(encoding="utf-8")
+    """从 SKILL.md 与同目录 references/*.md 提取脚本命令和 Read(...) 路径。"""
+    text = "\n".join(source.read_text(encoding="utf-8") for source in _skill_sources(skill_md_path))
 
     # 1. 内联反引号命令（含参数）
     cmds = set(_CMD_INLINE_RE.findall(text))
@@ -78,10 +87,12 @@ def parse_skill_commands(skill_md_path):
 
 
 def parse_frontmatter_patterns(skill_md_path):
-    """提取 SKILL.md frontmatter allowed-tools 中的 Bash(...) 模式列表。
+    """提取 SKILL.md frontmatter allowed-tools 中的 Bash(...) 预授权模式列表。
 
-    skill 激活时工具层按 frontmatter 拦截——settings.json 全局放行但
-    frontmatter 缺失的命令，在 skill 会话内依然会被拒（闭环校验用）。
+    Claude Code 中 allowed-tools 是技能激活期间的“免确认预授权”，不是硬拦截；
+    DSH 等运行时会忽略该字段。这里校验文档化命令与 frontmatter / settings 的
+    声明一致，避免文档承诺的命令没有出现在预授权里（真实安全边界由宿主权限、
+    hooks 或 disallowed-tools 负责）。
     """
     text = skill_md_path.read_text(encoding="utf-8")
     fm = _FRONTMATTER_RE.search(text)
@@ -198,7 +209,7 @@ def main():
             if not match_command_to_allow(cmd, allow_patterns):
                 errors.append(f"  ❌ [{skill_name}] {cmd}")
                 continue
-            # settings 已授权：再查 skill 自身 frontmatter（skill 激活时按其拦截）
+            # settings 已授权：再查 skill 自身 frontmatter 的预授权是否同步声明
             if fm_patterns and not match_command_to_allow(cmd, fm_patterns):
                 msg = f"  ⚠️  [{skill_name}] settings 已授权但 frontmatter 缺失: {cmd}"
                 if args.strict_frontmatter:
