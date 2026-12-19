@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T03:56:23Z",
+    "generated_at": "2026-12-19T04:19:26Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -3173,6 +3173,7 @@
         "--sha256",
         "--record",
         "--update-record",
+        "--auto-apply-config",
         "--check",
         "--strict",
         "--require-clean",
@@ -3226,6 +3227,14 @@
           "required": false,
           "action": "store_true",
           "help": "把本次决策写入 --record"
+        },
+        {
+          "flags": [
+            "--auto-apply-config"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "应用确定性 recommendations 到 rsi.yaml（需与 --update-record 同用；开启要求 ≥2 池 OOS + 干净记录）"
         },
         {
           "flags": [

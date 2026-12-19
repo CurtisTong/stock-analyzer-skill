@@ -110,10 +110,12 @@ python3 scripts/rsi_iteration.py \
   --out-json reports/rsi-iteration-YYYY-MM-DD.json
 ```
 
-`--update-record` 只写决策记录，**不会自动改 `rsi.yaml`**。记录里的
+`--update-record` 只写决策记录，**默认不会自动改 `rsi.yaml`**。记录里的
 `recommendations` 与 `applied` 分开：`applied` 是当前配置，`recommendations`
 是证据建议；两者不一致时由人工决定是否改默认，`pending_actions` 会把不一致动作
 双向列出。每次 `--update-record` 都会在 `history` 追加一条摘要（append-only 迭代轨迹）。
+自动化场景可显式传 `--auto-apply-config`（必须与 `--update-record` 同用）：只应用确定性
+建议（`enable_candidate` / `keep_disabled`），规则与安全门禁见 §10。
 
 参数（`--hold/--warmup/--split-day/--score-hold/--score-top/--skip-score`）会写入
 `evidence.params`；**后续 `--check` 一律从记录恢复这些参数**，不需要也不接受用 CLI
@@ -334,3 +336,49 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 未接入判定的部分：SPA/DSR/PBO 与成本拐点仍作为报告/JSON 稳健性诊断（不改变 walk-forward
 verdict），待进一步人工评审后再决定是否升级为门禁；聚类 q_cluster 已作为主假设验收门禁
 （决定记录 `decision_rule_version=2`），并按新规则重生成两份记录。
+
+## 10. 自动化：定时刷新与配置自动落盘（2026-12-19）
+
+### 10.1 定时刷新入口
+
+新增 `scripts/dev/rsi_refresh.py` 与 GitHub Actions `.github/workflows/rsi-refresh.yml`
+（交易日北京时间 18:30 / UTC 10:30，支持 `workflow_dispatch` 手动触发）：
+
+```text
+干净工作区检查
+  → Baostock 抓取 core / extended / expanded 快照（内容变化才写 tests/fixtures/rsi/*.json.gz）
+  → 若 --commit：先提交快照（chore(rsi): refresh evidence snapshots [skip ci]）
+  → rsi_iteration.py --bars-json core --bars-json extended \
+      --record docs/design/rsi-decision.json --update-record --require-clean \
+      [--auto-apply-config]
+  → rsi_iteration.py --check --bars-json core --bars-json extended --strict
+  → 若 --commit：提交配置/记录（chore(rsi): refresh RSI decision record [skip ci]）
+  → 若 --push：push origin HEAD（失败自动 pull --rebase 重试 3 次）
+```
+
+- 快照/记录未变化（`--check --strict` 通过、无 pending、未传 `--force-update`）时直接跳过，
+  避免每个交易日无意义地扩写 `history`；
+- 默认要求初始工作区干净；`--allow-dirty` 可放宽但记录会标 `git.dirty=true`；
+- 抓取失败/严格复核失败返回非零并不提交/推送（`--commit` 的快照提交在严格复核之前，
+  CI 的临时 checkout 失败即丢，本地失败可按日志回退）；
+- 定时器不会改 `rsi.yaml` 的阈值/模型参数，只通过 `--auto-apply-config` 改已知开关。
+
+### 10.2 配置自动落盘（`scripts/config/rsi_patch.py`）
+
+`rsi_iteration.py --auto-apply-config`（单独使用会报错要求同时 `--update-record`）把
+`recommendations` 映射到 `rsi.yaml` 开关：
+
+| recommendation | 配置路径 | 行为 |
+| --- | --- | --- |
+| `scoring_enabled = enable_candidate` | `rsi.scoring.enabled: true` | 需 `evidence.n_pools >= 2` 且 record `git.dirty=false` |
+| `scoring_enabled = keep_disabled` | `rsi.scoring.enabled: false` | 已开启时自动回滚 |
+| `adaptive_enabled = enable_candidate / keep_disabled` | `rsi.adaptive.enabled` | 同上（当前证据层只会给 keep_disabled） |
+| `hold_for_oos` / `not_evaluated` | — | 不自动改，保留待办 |
+| 趋势回调 / 底背离等非开关建议 | — | `skipped=no_config_switch`，只作展示/待人工 |
+
+安全约束：
+- 只替换目标 `enabled:` 行，保留 YAML 注释与其余内容；改后用 YAML 解析断言「仅目标键变化」；
+- 修改前校验记录 `applied` 与 YAML 当前值一致，修改后 `reload_config("rsi.yaml")` 并刷新
+  记录中的 `config` 指纹、`applied`、`pending_action(s)`，保证 `--check --strict` 可复核；
+- 默认 CLI 不启用；只有显式 flag 或定时刷新脚本（默认开启，可用
+  `--no-auto-apply-config` 关闭）才自动改配置。

@@ -6,8 +6,10 @@
         → 与 rsi.yaml 的 applied 配置对账 → --check 在 CI/提交前阻断漂移
 
 设计约束：
-- **不会自动改默认配置**。通过/失败只产出 recommendation；改 `rsi.yaml` 必须人工提交，
-  然后 `--update-record` 记录 applied，`--check` 才继续通过。
+- **默认不会自动改默认配置**。通过/失败只产出 recommendation；改 `rsi.yaml` 通常由人工确认。
+  自动化场景可显式传 `--auto-apply-config`（配合 `--update-record`）：只应用确定性建议
+  （`enable_candidate` / `keep_disabled`），开启要求 ≥2 池 OOS 且记录生成于干净工作区；
+  非确定性建议（`hold_for_oos` / `not_evaluated`）保持待办，不自动修改。
 - **单池不得直接改默认**：`--require-oos` 默认开启；单池即使过线也只给
   `hold_for_oos`，避免重蹈「5 只样本内拟合」覆辙。
 - **真实行情不随仓库分发**（数据源协议），CI 用 `--fixture` 的确定性合成快照；
@@ -51,7 +53,9 @@ for _p in (str(PROJECT_ROOT / "scripts"), str(PROJECT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from config.loader import reload_config  # noqa: E402
 from config.rsi import get_rsi_config  # noqa: E402
+from config.rsi_patch import apply_record_recommendations  # noqa: E402
 from rsi_event_study import (  # noqa: E402
     INDEX_CODE,
     _CTX,
@@ -372,6 +376,23 @@ def _applied() -> dict[str, Any]:
         "scoring_enabled": bool((cfg.get("scoring") or {}).get("enabled", False)),
         "adaptive_enabled": bool((cfg.get("adaptive") or {}).get("enabled", False)),
     }
+
+
+def _apply_auto_config(record: dict[str, Any], *, yaml_path: Path | str | None = None) -> dict[str, Any]:
+    """按确定性 recommendations 修改 rsi.yaml 并同步 record 的 applied/config/pending。"""
+    kwargs: dict[str, Any] = {}
+    if yaml_path is not None:
+        kwargs["yaml_path"] = yaml_path
+    result = apply_record_recommendations(record, **kwargs)
+    if result.get("changed"):
+        reload_config("rsi.yaml")
+        record["config"] = _config_fingerprint()
+        new_applied = _applied()
+        new_pending = _pending_actions(new_applied, record.get("recommendations") or {})
+        record["applied"] = new_applied
+        record["pending_action"] = bool(new_pending)
+        record["pending_actions"] = new_pending
+    return result
 
 
 def _base_record(
@@ -1266,6 +1287,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha256", default="", help="期望快照 sha256（不匹配则拒绝运行）")
     parser.add_argument("--record", default=str(DEFAULT_RECORD), help="决策记录 JSON 路径")
     parser.add_argument("--update-record", action="store_true", help="把本次决策写入 --record")
+    parser.add_argument(
+        "--auto-apply-config",
+        action="store_true",
+        help="应用确定性 recommendations 到 rsi.yaml（需与 --update-record 同用；开启要求 ≥2 池 OOS + 干净记录）",
+    )
     parser.add_argument("--check", action="store_true", help="只校验记录/配置；带快照则复核证据")
     parser.add_argument("--strict", action="store_true", help="--check 时必须提供快照并重跑")
     parser.add_argument(
@@ -1294,6 +1320,9 @@ def main(argv: list[str] | None = None) -> int:
     snapshot_paths: list[str] = [str(DEFAULT_FIXTURE)] if args.fixture else list(args.bars_json)
     if args.sha256 and len(snapshot_paths) > 1:
         print("[error] --sha256 只支持单快照；多池请分别校验后再合并", file=sys.stderr)
+        return 2
+    if args.auto_apply_config and not args.update_record:
+        print("[error] --auto-apply-config 需要同时提供 --update-record（否则配置变更无法写入记录对账）", file=sys.stderr)
         return 2
 
     try:
@@ -1387,6 +1416,18 @@ def main(argv: list[str] | None = None) -> int:
     except EvidenceError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 2
+
+    if args.auto_apply_config:
+        try:
+            applied_result = _apply_auto_config(record)
+        except (OSError, ValueError) as exc:
+            print(f"[error] 自动应用配置失败：{exc}", file=sys.stderr)
+            return 1
+        if applied_result.get("changed"):
+            paths = ", ".join(str(c.get("path")) for c in applied_result.get("changes") or [])
+            print(f"已自动应用配置变更：{paths} → applied={record.get('applied')}")
+        for item in applied_result.get("skipped") or []:
+            print(f"[info] 自动配置跳过 {item.get('key')}: {item.get('reason')}")
 
     today = datetime.now().strftime("%Y-%m-%d")
     out_json = Path(args.out_json) if args.out_json else PROJECT_ROOT / "reports" / f"rsi-iteration-{today}.json"

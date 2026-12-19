@@ -1,0 +1,46 @@
+name: RSI Evidence Refresh
+
+# 定时自动抓取 RSI 证据快照 → 重跑 rsi_iteration --update-record → 严格复核；
+# 仅在确定性建议（enable_candidate / keep_disabled）且满足多池 OOS + 干净记录时
+# 自动应用 rsi.yaml 开关（--auto-apply-config），其余建议保持待办不自动改。
+on:
+  schedule:
+    # 北京时间 18:30（10:30 UTC），交易日收盘后；节假日抓取到未变快照会 no-op
+    - cron: "30 10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rsi-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: 刷新 RSI 快照与决策记录
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 设置测试环境
+        uses: ./.github/actions/setup-test
+        with:
+          python-version: "3.11"
+
+      - name: 安装 Baostock（证据快照数据源，BSD-3）
+        run: python -m pip install "baostock>=0.8"
+
+      - name: 配置 git 机器人身份
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: 刷新快照、记录与配置并推送
+        run: |
+          python scripts/dev/rsi_refresh.py --commit --push --auto-apply-config

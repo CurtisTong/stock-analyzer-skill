@@ -98,6 +98,20 @@ python3 scripts/rsi_iteration.py \
 > 退市股标记：快照元数据 `delisted: true`；`rsi_walk_forward._pool_meta` 会统计
 > `delisted_count` 并写入报告（含退市股 N 只）。
 
+### 定时自动刷新
+
+`.github/workflows/rsi-refresh.yml` 交易日收盘后（北京时间 18:30）调用
+`scripts/dev/rsi_refresh.py --commit --push --auto-apply-config`，自动抓取
+core/extended/expanded 快照、重跑 `rsi_iteration --update-record --require-clean`、
+严格复核，并在满足门禁时自动应用 `rsi.yaml` 开关（规则见
+`docs/design/rsi-evidence-loop.md` §10）。本地可先预览：
+
+```bash
+python3 scripts/dev/rsi_refresh.py --dry-run
+```
+
+测试见 `tests/unit/test_rsi_automation.py`。
+
 多池必须独立：各池 sha256 / 股票宇宙指纹互异、任两池 Jaccard < 0.8，否则 `run_pools`
 在跑池前直接拒绝（exit 2）。记录 schema v3 起含 H2 时间分段（`scoring_gate.time_split`），schema v4 起含主假设聚类 q_cluster；
 发布前用 `--require-clean` 生成记录（dirty 工作区 exit 2）。canonical 记录可用下面的命令重新生成
