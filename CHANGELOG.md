@@ -68,11 +68,13 @@
 - **rsi**: harden validation pipeline and add expanded pool
 - **rsi**: add scheduled refresh and auto config apply
 - **screener**: add industry-neutral ranking, deferred event scoring, and time OOS evidence
+- **screener**: add broker sector pool and surface constraint rejections
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
 - **dev**: allow gitignored runtime files in allowed-tools audit
 - **data**: unify fetch failover guards and clean up fetch design
+- **experts**: harden calibration scoring, statistics, and sync merge
 
 ### Changed
 - remove notification push module
