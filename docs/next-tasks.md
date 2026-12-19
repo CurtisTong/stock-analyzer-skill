@@ -1,0 +1,70 @@
+# 后续任务与待办（TODO）
+
+> 更新：2026-12-20｜适用版本：v1.38.0（未发版改动累计中）  
+> 关联文档：[调度设计](scheduling.md) · [发布流程](release-process.md) · [开发者指南](developer-guide.md)
+
+## 当前已完成基线
+
+- 调度契约：`handoff.schema.json`、market/portfolio schema 对齐、`check_skill_orchestration --ci`、跨 skill 权限与描述边界检查。
+- 渐进披露：`portfolio` / `stock` / `research` / `screener` / `market` 正文拆分到 `references/`，正文规模门禁生效。
+- 触发评估：`skills/_shared/evals/trigger_queries.json`（train/validation 各 20 条，3 次/条）+ `eval_skill_triggers.py` 离线校验、假 CLI 端到端测试与 `.github/workflows/skill-eval-nightly.yml`。
+- 安装路径：`bin/stock-analyzer` launcher、npm `bin`、`install.sh` 安装到 `~/.local/bin` 并提示 PATH；隔离 cwd/插件目录/软链测试通过。
+- 定时调度配置化：`scripts/config/scheduling.yaml` 单一事实源，`gen_scheduling_docs.py --check` 校验文档表；三入口门禁同步（CI/pre-commit/release）。
+- DSH 旧调度已清空并完成内容权移交：
+  - 07:20 `overnight_external`（runner owner）
+  - 08:45 `premarket`（runner owner，`premarket_card.py`）
+  - 15:05 `close_snapshot`（runner owner，`close_snapshot.py`）
+  - 16:30 `screener` / 17:00 `backtest` / 17:30 `factor_ic`（`scheduled_job.py` 落盘）
+  - 18:30 `post_review`（复用 15:05 快照）
+- 快照消费：`data/close_snapshot.py` 结构/新鲜度校验；`market_anchor.py --from-close-snapshot` 复用同日快照；`TARGET_DATE` 历史日误用显式拒绝。
+- 推送：`webhook.py` 告警/内容双通道，`--push` 只负责告警；内容通道 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 可选。
+
+## P0 / 阻塞项（需用户数据或凭据）
+
+- [ ] **09:30 `gap_check` / 14:30 `tail_decision` / 15:10 `stop_review` 接入**
+  - 阻塞：`scripts/data/portfolio.json` 不存在，且条件单输入未定义；当前按规则保持 `not_connected`，禁止提前接管。
+  - 解除条件：提供真实持仓/账户数据与条件单口径；随后为每个槽位明确内容 owner、脚本、deadline、回退与测试，再在 `scheduling.yaml` 增加 `runner_command` 并从 `not_connected` 切为 `owner`。
+  - 验收：dry-run tick、幂等键、数据护栏（`conclusions_allowed=false` 不生成仓位/交易结论）、`gen_scheduling_docs --check` 通过。
+- [ ] **真实触发评估（需要 Claude Code 环境）**
+  - 阻塞：当前环境无 `claude` CLI，且 `ANTHROPIC_API_KEY` 未配置。
+  - 步骤：在 GitHub 仓库配置 secret `ANTHROPIC_API_KEY`；手动触发 `.github/workflows/skill-eval-nightly.yml`（或本机运行 `python3 scripts/dev/eval_skill_triggers.py --run --split validation --out trigger-eval-report.json`）。
+  - 验收：下载 `skill-trigger-eval-report` artifact，针对 `passed=false` 条目迭代 description 后复跑 validation。
+- [ ] **四种客户端真实冒烟**
+  - 阻塞：当前环境 `claude` / `codex` / `dsh` 均不在 PATH。
+  - 步骤：在装有客户端的机器执行 `./install.sh`，确认 `~/.local/bin` 在 PATH；分别验证 Claude Code 插件、全局 symlink、Codex 项目/全局、DSH 项目入口从非仓库 cwd 调用 `stock-analyzer scripts/quote.py ...` 与 skill 触发。
+  - 验收：四端均能解析包根目录，无路径/权限报错。
+
+## P1 / 运行前核对与后续增强
+
+- [ ] **上线前核对策略槽位默认参数**
+  - 当前配置为可运行默认值：`screener` 16:30 `--strategy balanced --top 10 --snapshot`，`backtest` 17:00 `--strategy balanced --walk-forward --train-weights`，`factor_ic` 17:30 `--strategy balanced --days 120`。请确认是否符合个人策略/资源预算；如需按 `close_snapshot` regime 映射策略，应先在脚本层定义并补测试。
+  - 验收：在交易日非盘中手动 dry-run/单槽运行，检查 `scripts/data/scheduled/*.json` 结构与耗时。
+- [ ] **内容/告警推送绑定实际渠道**
+  - 目前只实现环境变量 webhook：`STOCK_SCHEDULER_WEBHOOK_URL`（告警）与 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL`（盘前/外盘/收盘/盘后正文）；未配置时仅跳过。
+  - 步骤：按实际渠道（企业微信/钉钉）验证 text JSON、消息长度与关键词；确认探针不推送。
+  - 验收：一轮告警测试与一轮内容测试成功，日志标注发送结果。
+- [ ] **调度 runner 运行观测**
+  - 检查 `scripts/data/.run/*.json` 状态（`status/exit/started_at/finished_at/canary/degraded`）与 `scripts/data/scheduled/*.log`；核对 08:00–08:45 次日兜底先于当日槽位。
+  - 可选增强：为长任务增加单任务超时（当前 runner 子进程无硬超时，避免 `backtest` 等拖住整天心跳）。
+- [ ] **历史日兜底（可选）**
+  - `close_snapshot` / `premarket_card` 当前不支持 `TARGET_DATE=上一交易日` 重建，`backfill_at` 保持 `null`；若需要次日兜底，先在 `market_anchor` / 数据层支持历史日指数、宽度与板块 ETF 数据，再启用。
+- [ ] **`close_snapshot` 下游消费扩展（按需）**
+  - 目前 `market_anchor --from-close-snapshot` 与 `post_review` 已消费；`screener` 文档约定 16:30 可优先读快照 but 实际脚本仍按自身 regime/K 线计算。若要让 `screener` 自动消费快照，需要在 CLI 增加快照入口并补口径标注测试。
+
+## P2 / 发布收尾
+
+- [ ] **版本发布**
+  - 当前累计改动尚未发版；按 [release-process.md](release-process.md) 整理 `CHANGELOG [Unreleased]`、用 `scripts/dev/release.py X.Y.Z` 同步版本/日期、跑门禁、打 tag 并推送触发 npm/GitHub Release。
+  - 验收：`validate`/`test`/`publish`/`github-release` 全绿；npm 可见新版本。
+- [ ] **发版后复跑检查**
+  - `python3 scripts/dev/check_skill_orchestration.py --ci`
+  - `python3 scripts/dev/eval_skill_triggers.py --check-dataset`
+  - `python3 scripts/dev/gen_scheduling_docs.py --check`
+  - `python3 scripts/dev/sync_ci_precommit.py --check`
+  - `python3 -m pytest tests/ -q -m "not network"`（或 CI 三版本矩阵）
+
+## 变更记录
+
+| 日期 | 事项 |
+| --- | --- |
+| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项 |

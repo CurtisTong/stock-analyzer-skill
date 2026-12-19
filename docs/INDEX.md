@@ -6,7 +6,7 @@
 
 > 适用文档：stock-analyzer-skill v1.38.0
 >
-> 上次核对：2026-12-19。`docs/` 共 **91 份** Markdown 文档，其中活跃 **54 份**，历史归档 **37 份**。本索引 **142 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
+> 上次核对：2026-12-19。`docs/` 共 **92 份** Markdown 文档，其中活跃 **55 份**，历史归档 **37 份**。本索引 **143 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
 
 ---
 
@@ -133,6 +133,7 @@
 | [strategy-validation.md](strategy-validation.md) | 决策（OOS 验证口径 + 一键重跑 + walk-forward 历史截止 `--eval-end-date/--oos-end-date`） | 发版时 |
 | [../methodology.md](../methodology.md) | 决策 | 季度 |
 | [scheduling.md](scheduling.md) | 维护（调度设计） | 季度 |
+| [next-tasks.md](next-tasks.md) | 维护（后续任务与待办清单） | 每次推进后 |
 | [release-process.md](release-process.md) | 维护（发布与补发：OIDC / NPM_TOKEN 兜底 / 故障恢复 / 回滚） | 发版时 |
 | [graphify-update-shrink-guard.md](graphify-update-shrink-guard.md) | 维护（graphify `--update` 误触缩水保护的上游 issue 草稿，含根因与修法建议） | 一次性 |
 | [persona.md](persona.md) | 审查 | 季度 |
