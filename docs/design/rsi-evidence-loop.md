@@ -177,18 +177,9 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 
 详见 §8。walk-forward 是**独立证据通道**：不写 `rsi-decision.json`、不自动改配置。
 
-### 3.7 提醒去重（P3）
+### 3.7 提醒去重（已移除）
 
-`rsi_alert.py --send` 默认只发水位线之后的新事件，水位线在
-`scripts/data/rsi_alert_state.json`（gitignore）；首次运行会发全部历史事件，
-之后不会重复轰炸。需要重发/清空时显式使用：
-
-```bash
-python3 scripts/rsi_alert.py sh600989 --send --all      # 重发全部
-python3 scripts/rsi_alert.py sh600989 --reset-state     # 清空该代码水位线
-```
-
-dry-run 默认仍展示全部历史；`--only-new` 可只看水位线之后的新事件。
+原 `rsi_alert.py --send` 的提醒去重机制已于 2026-12-19 随消息推送模块整体移除。
 
 ## 4. 决策记录字段（schema v3）
 

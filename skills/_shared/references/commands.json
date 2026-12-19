@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-18T15:45:18Z",
+    "generated_at": "2026-12-19T02:45:57Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 55,
+    "count": 54,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2906,115 +2906,6 @@
           "required": false,
           "action": "store_true",
           "help": "调试模式：异常时打印完整 traceback（设 STOCK_DEBUG=1 等效）"
-        }
-      ]
-    },
-    {
-      "name": "rsi_alert",
-      "path": "scripts/rsi_alert.py",
-      "description": "RSI 事件提醒 CLI（P3 生产入口）",
-      "cli": true,
-      "flags": [
-        "-j",
-        "--json",
-        "--days",
-        "--board",
-        "--st",
-        "--send",
-        "--state",
-        "--only-new",
-        "--all",
-        "--reset-state",
-        "--include-warmup"
-      ],
-      "params": [
-        {
-          "flags": [
-            "-j",
-            "--json"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "输出 JSON"
-        },
-        {
-          "flags": [
-            "--days"
-          ],
-          "required": false,
-          "default": 250,
-          "type": "int",
-          "help": "回看日线根数（默认 250）"
-        },
-        {
-          "flags": [
-            "--board"
-          ],
-          "required": false,
-          "default": "",
-          "choices": [
-            "",
-            "主板",
-            "创业板",
-            "科创板",
-            "北交所"
-          ],
-          "help": "板块（默认按代码前缀推断；影响涨跌停失真判定）"
-        },
-        {
-          "flags": [
-            "--st"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "标记为 ST 标的（代码无法识别，需手动指定）"
-        },
-        {
-          "flags": [
-            "--send"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "经 NotificationManager 推送（默认只发新事件）"
-        },
-        {
-          "flags": [
-            "--state"
-          ],
-          "required": false,
-          "help": "推送水位线文件（默认 scripts/data/rsi_alert_state.json）"
-        },
-        {
-          "flags": [
-            "--only-new"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "dry-run 也只显示水位线之后的新事件"
-        },
-        {
-          "flags": [
-            "--all"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "忽略水位线，重发全部历史事件（默认关闭）"
-        },
-        {
-          "flags": [
-            "--reset-state"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "清除给定代码的水位线后退出"
-        },
-        {
-          "flags": [
-            "--include-warmup"
-          ],
-          "required": false,
-          "action": "store_true",
-          "help": "包含预热期（前 warmup_warn_bars 根）事件（默认过滤，减少数据降级噪音）"
         }
       ]
     },

@@ -281,7 +281,7 @@ sh600989      22.36    20.7    79.3     4.2   49.3  筹码在脚下
 
 ### 风险预警规则
 
-> 权威阈值表：`../_shared/references/alert-thresholds.md`（与 `portfolio-web` 后台监控共享）。
+> 权威阈值表：`../_shared/references/alert-thresholds.md`。
 
 | 预警 | 条件 | 操作建议 |
 | --- | --- | --- |

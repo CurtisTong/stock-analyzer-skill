@@ -96,7 +96,6 @@ jobs:
             scripts/strategies/ \
             scripts/data/ \
             scripts/portfolio/ \
-            scripts/monitor/ \
             scripts/backtest/ \
             scripts/config/ \
             scripts/dev/ \

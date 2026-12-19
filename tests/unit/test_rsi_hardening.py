@@ -4,7 +4,7 @@
 - extreme 失真字段必须参与反转信号抑制（不再只消费 persistent）
 - 评分门槛默认 opt-in，顺序修复在默认路径不生效（文档与实现一致）
 - 背离事件统一入口（cooldown 不再双实现）+ config={} 边界 + sh689 板限
-- 提醒入口携带失真/质量警示，与报告同源
+- 事件携带失真/质量警示，与报告同源
 """
 
 from __future__ import annotations
@@ -13,11 +13,9 @@ from copy import deepcopy
 
 import pytest
 
-import monitor.rsi_alerts as alerts_mod
 import rsi_event_study as study
 import technical.rsi as rsi_mod
 from config.rsi import RSI_CONFIG_DEFAULTS, get_rsi_config
-from monitor.rsi_alerts import build_rsi_alerts, format_rsi_alert
 from technical.rsi import (
     _board_limit_ratio,
     detect_divergence,
@@ -115,42 +113,7 @@ class TestDivergenceBoundaries:
         assert study._project_divergence_events is rsi_divergence_events
 
 
-class TestAlertDistortionProtection:
-    def test_distorted_event_gets_warning(self):
-        events = [
-            {
-                "type": "oversold_enter",
-                "index": 5,
-                "value": 25.0,
-                "confirmed_at": 5,
-                "lag": 0,
-                "distorted": True,
-                "degraded": ["raw_adjust"],
-            }
-        ]
-        result = build_rsi_alerts("sh600989", [10.0] * 40, events=events)
-        assert result[0]["distorted"] is True
-        assert "失真警示" in result[0]["title"]
-        assert "数据降级" in result[0]["title"]
-        title, content = format_rsi_alert(result)
-        assert "RSI 事件提醒" in title
-        assert "失真警示" in content
-        assert "数据降级" in content
-
-    def test_build_alerts_passes_board_and_st(self, monkeypatch):
-        seen = {}
-
-        def fake(closes, **kwargs):
-            seen.update(kwargs)
-            return []
-
-        monkeypatch.setattr(alerts_mod, "rsi_events", fake)
-        build_rsi_alerts("sh688981", [10.0] * 40, board="科创板", is_st=True, bars=[{"adjust": "qfq"}])
-        assert seen["code"] == "sh688981"
-        assert seen["board"] == "科创板"
-        assert seen["is_st"] is True
-        assert seen["bars"] == [{"adjust": "qfq"}]
-
+class TestEventDistortionProtection:
     def test_rsi_events_attaches_distortion_when_code_given(self):
         closes = [100.0] * 30 + [100.0 * (1 - 0.02 * i) for i in range(1, 31)]
         events = rsi_events(closes, code="sh600989", board="主板", bars=[{"adjust": "raw"}])

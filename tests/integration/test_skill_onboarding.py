@@ -134,7 +134,8 @@ class TestInstall(unittest.TestCase):
 class TestOnboardingExamples(unittest.TestCase):
     def test_practice_stays_in_simulation(self):
         lesson = (ROOT / "skills/learn/SKILL.md").read_text()
-        self.assertIn("/portfolio-web --virtual --no-notify", lesson)
+        self.assertIn("/portfolio-web --virtual", lesson)
+        self.assertNotIn("--no-notify", lesson)
         self.assertNotIn("`/portfolio-web`", lesson)
         self.assertIn("--no-record", lesson)
         self.assertNotRegex(lesson, r"/stock \S+ debate")

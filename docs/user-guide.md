@@ -14,7 +14,7 @@
 | 分析财务质量 | `/research financial 分析贵州茅台的财务质量` | 利润能否转化为经营现金流 |
 | 筛选候选股 | `/screener --strategy balanced --top 5` | 哪些股票通过筛选，哪些被剔除，原因是什么 |
 | 检验选股策略 | `/backtest --all --benchmark sh000300` | 计入交易成本后的收益、最大回撤与基准差异 |
-| 在浏览器中练习记账 | `/portfolio-web --virtual --no-notify` | 是否为模拟账户，通知是否已关闭 |
+| 在浏览器中练习记账 | `/portfolio-web --virtual` | 是否为模拟账户 |
 | 用自然语言记账 | “在模拟盘记录买入 100 股贵州茅台，每股 1,200 元” | 确认前核对账户、代码、数量和单价 |
 | 理解指标 | `/learn 什么是市盈率` | 计算口径、适用范围和常见误读 |
 | 查找其他命令 | `/stock-help` | 按场景定位技能和参数 |
@@ -147,13 +147,13 @@ python3 scripts/portfolio_review.py nav --input tests/fixtures/portfolio_nav.jso
 
 ### 在浏览器中录入
 
-在对话框输入 `/portfolio-web --virtual --no-notify`，或在终端启动本地服务。
+在对话框输入 `/portfolio-web --virtual`，或在终端启动本地服务。
 
 ```bash
-python3 scripts/portfolio_web.py --virtual --no-notify
+python3 scripts/portfolio_web.py --virtual
 ```
 
-按启动提示在本机浏览器访问 [127.0.0.1:8765](http://127.0.0.1:8765/)。此示例使用模拟盘并关闭持仓变更通知。终端前台运行时，按 `Ctrl+C` 停止服务。访问令牌、含令牌的网址和持仓文件均应保密。
+按启动提示在本机浏览器访问 [127.0.0.1:8765](http://127.0.0.1:8765/)。此示例使用模拟盘，数据只写入本地文件，不会外发。终端前台运行时，按 `Ctrl+C` 停止服务。访问令牌、含令牌的网址和持仓文件均应保密。
 
 ## 股票池与多因子选股
 

@@ -8,7 +8,6 @@ import random
 import pytest
 
 from config.rsi import get_rsi_config
-from monitor.rsi_alerts import build_rsi_alerts, format_rsi_alert, send_rsi_alerts
 from technical.report import _render_rsi_section
 from technical.rsi import (
     _detect_divergence,
@@ -240,34 +239,6 @@ class TestRsiReport:
         assert "底背离" in text
         assert "趋势回调" in text
         assert "raw_adjust" in text
-
-
-class TestRsiAlertsP3:
-    def test_build_and_format(self):
-        events = [
-            {"index": 10, "type": "oversold_enter", "value": 28.0, "confirmed_at": 10, "lag": 0},
-            {"index": 20, "type": "divergence_bottom_confirmed", "value": 35.0, "confirmed_at": 20, "lag": 5},
-            {"index": 30, "type": "overbought_exit", "value": 60.0, "confirmed_at": 30, "lag": 0},
-        ]
-        alerts = build_rsi_alerts("sh600989", [], events=events)
-        assert len(alerts) == 3
-        title, content = format_rsi_alert(alerts, name="宝丰能源")
-        assert "宝丰能源" in title
-        assert "底背离" in content
-
-    def test_send(self):
-        class _Manager:
-            def __init__(self):
-                self.sent = []
-
-            def send(self, title, content):
-                self.sent.append((title, content))
-
-        manager = _Manager()
-        events = [{"index": 10, "type": "oversold_enter", "value": 28.0, "confirmed_at": 10, "lag": 0}]
-        count = send_rsi_alerts(manager, "sh600989", [], config=None, name="测试", events=events)
-        assert count == 1
-        assert manager.sent
 
 
 class TestRsiAdaptiveThresholdsP2:

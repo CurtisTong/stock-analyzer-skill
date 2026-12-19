@@ -52,6 +52,5 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 -c *) Bash(python3 
 
 > 📜 **免责声明**：本工具非证券投资咨询业务持牌机构，输出为数据汇总与个人研判参考，**不构成投资建议**。投资有风险，决策需谨慎。
 
-- 持仓记录为**本地 JSON**（`scripts/data/portfolio.json`；`--virtual` 模式 `portfolio_virtual.json`），本 skill 只做自然语言 → 命令映射，读写都发生在本地。
-- 可选的持仓变更推送（Bark / 企业微信 / 钉钉，见 `scripts/config/notification.yaml`）会把代码、数量、成本等数据外发到对应第三方通道；未配置则不外发。请勿把 `portfolio.json` 提交到公开仓库或分享。
+- 持仓记录为**本地 JSON**（`scripts/data/portfolio.json`；`--virtual` 模式 `portfolio_virtual.json`），本 skill 只做自然语言 → 命令映射，读写都发生在本地，不向第三方外发。请勿把 `portfolio.json` 提交到公开仓库或分享。
 - 本 skill 不做任何收益承诺；NL 解析结果与执行结果都需用户复核。

@@ -29,7 +29,7 @@
     python3 scripts/dev/scheduled_task.py --tick --dry-run # 空跑：只打日志，不执行
 
 退出码：0 成功/跳过；2 数据未就绪；3 有任务失败。
-P0 阶段只打日志，不推微信（`--push` 预留，P1 接 `monitor/push_wechat.py`）。
+P0 阶段只打日志，不推送外部消息（`--push` 预留）。
 
 ⚠️ 跑批正确性**禁止**复用 `technical/core.py:stale_trading_days()` 当门槛：
 它 >3 个交易日才告警，是为「提示用户」设的，1 天滞后它会放行——详见
@@ -323,7 +323,7 @@ def decide(
 
 
 def _notify(message: str, enable_push: bool) -> None:
-    """失败/告警通知。P0 只打日志；P1 接 monitor/push_wechat.py。"""
+    """失败/告警通知。P0 只打日志；消息推送模块已移除。"""
     print(f"ALERT {message}", flush=True)
     if not enable_push:
         return

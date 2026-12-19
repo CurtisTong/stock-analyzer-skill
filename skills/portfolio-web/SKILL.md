@@ -1,8 +1,8 @@
 ---
 name: portfolio-web
-description: 启动或排查本地持仓 Web 录入服务，说明 HTTP API、鉴权、虚拟持仓与通知配置。普通持仓查询和健康检查用 portfolio。
+description: 启动或排查本地持仓 Web 录入服务，说明 HTTP API、鉴权与虚拟持仓。普通持仓查询和健康检查用 portfolio。
 version: 1.38.0
-allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./scripts/config/notification.yaml) Read(./skills/_shared/references/*.md)
+allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./skills/_shared/references/*.md)
 ---
 
 # Portfolio Web Service
@@ -17,7 +17,6 @@ allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http:/
 /portfolio-web                             # 启动 Web 服务（默认 127.0.0.1:8765）
 /portfolio-web --port 9000                 # 指定端口
 /portfolio-web --no-open                   # 启动后不自动打开浏览器（默认自动打开）
-/portfolio-web --no-notify                 # 启动时不推送通知
 /portfolio-web --virtual                   # 启动虚拟持仓模式（portfolio_virtual.json）
 ```
 
@@ -72,27 +71,5 @@ curl -X POST http://127.0.0.1:8765/api/positions \
 
 - 持仓记录为**本地 JSON**（`scripts/data/portfolio.json`；`--virtual` 模式写 `portfolio_virtual.json`，与实盘隔离），不进入任何远端数据库；请勿把它提交到公开仓库或分享给他人。
 - Web 服务默认只监听 `127.0.0.1:8765` 并强制 Bearer 认证；`--allow-public-bind` 仅放开 Origin 校验，仍强制 token，公网暴露风险由使用者承担。
-- **唯一外发通道是可选的持仓变更通知**：配置 `scripts/config/notification.yaml` 的 Bark / 企业微信 / 钉钉后，推送内容会包含股票代码、数量、成本等持仓信息，经第三方服务外发；未配置通道则完全不外发（`--no-notify` 可显式跳过）。
+- 本服务不向任何第三方外发持仓数据：持仓只写入本地 JSON，无消息推送通道。
 - API 返回值是数据汇总，不构成交易指令；本服务不连接券商、不代下单。
-
-## 推送通知配置
-
-Web 服务在持仓 CRUD（加仓/减仓/清仓等）时会通过 `NotificationManager` 异步推送通知。
-配置位于 `scripts/config/notification.yaml`，支持 3 个通道：
-
-| 通道 | 启用方式 | 必填字段 |
-|------|---------|---------|
-| Bark | `bark.enabled: true` | `bark.key`（Bark 推送 Key，iOS 设备上 Bark App 获取） |
-| 企业微信 | `wechat_work.enabled: true` | `wechat_work.key`（群机器人 Webhook Key） |
-| 钉钉 | `dingtalk.enabled: true` | `dingtalk.token` + `dingtalk.secret`（加签模式） |
-
-> `notification.yaml` 的 `rules:` 段当前无消费方（盘中规则预警能力未接线），
-> 仅 `channels/throttle/logging` 三段生效；配置 `webhook.enabled` 亦无效（无此通道）。
-
-未配置任何通道时，`/portfolio-web` 启动时会输出 `⚠ 未配置通道`，但服务正常运行。
-`--no-notify` 参数完全跳过通知推送（不读 yaml、不实例化 manager）。
-
-频率控制：`throttle.dedup_window`（默认 15 分钟）+ `throttle.daily_limit`（默认 20 条/天）+
-`throttle.quiet_hours`（默认 `15:05-09:25` 非交易时段静默——**静默期内所有持仓 CRUD 推送被丢弃**，
-早盘录入若未收到通知属预期行为，可按需改小窗口）。
-紧急消息（`urgent=True`）绕过每日上限但仍受去重窗口限制。

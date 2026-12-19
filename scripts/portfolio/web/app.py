@@ -40,11 +40,8 @@ from .utils import (
     _collect_code_name_map,
     _ensure_token,
     _err,
-    _format_notify,
-    _get_notifier,
     _get_pm,
     _log_lock,
-    _notify_async,
     _ok,
     _reset_pm_for_tests,
     _server_start,
@@ -379,12 +376,6 @@ class Handler(BaseHTTPRequestHandler):
         status = HTTPStatus.OK if result.get("ok") else self._status_from_error(result)
         self._write_json(status, result)
 
-        if result.get("ok") and body.get("action") and not pm.is_virtual:
-            title, body_text = _format_notify(body["action"], result, body)
-            # 稳定去重 key：剔除动态数量/价格，保留 action+code
-            throttle_key = f"portfolio_web:{body['action']}:{body.get('code', '')}"
-            _notify_async(title, body_text, throttle_key=throttle_key)
-
     def _status_from_error(self, result: dict) -> HTTPStatus:
         """从错误结果中提取 HTTP 状态码。"""
         code = result.get("code") or 400
@@ -400,19 +391,13 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             pm = self.server.portfolio
             is_example = pm.is_example
-        from .utils import _notify_enabled
 
-        nm = _get_notifier() if not pm.is_virtual else None
         payload = {
             "ok": True,
             "version": VERSION,
             "uptime_sec": round(time.time() - _server_start, 1),
             "example": is_example,
             "virtual": pm.is_virtual,
-            "notify": {
-                "enabled": _notify_enabled and not pm.is_virtual,
-                "channels": nm.get_active_channels() if nm else [],
-            },
         }
         self._write_json(HTTPStatus.OK, payload)
 
@@ -579,13 +564,6 @@ def main():
         help="启动后不自动打开浏览器（默认自动打开）",
     )
     parser.add_argument(
-        "--notify",
-        action="store_true",
-        default=True,
-        help="启用持仓变更推送（默认开启，自动读取 notification.yaml）",
-    )
-    parser.add_argument("--no-notify", dest="notify", action="store_false", help="禁用持仓变更推送")
-    parser.add_argument(
         "--allow-public-bind",
         action="store_true",
         help="允许绑定到 0.0.0.0（默认拒绝）",
@@ -646,22 +624,6 @@ def main():
             print(f"  浏览器已打开: {masked_url}（URL 已脱敏）", flush=True)
         except Exception:
             print(f"  浏览器打开失败，请手动访问: {masked_url}", flush=True)
-
-    import portfolio.web.utils as _utils
-
-    _utils._notify_enabled = args.notify and not server.portfolio.is_virtual
-    if _utils._notify_enabled:
-        nm = _get_notifier()
-        if nm:
-            channels = nm.get_active_channels()
-            print(f"  通知推送: ✅ 已接入 ({', '.join(channels)})", flush=True)
-        else:
-            print(
-                "  通知推送: ⚠ 未配置通道（编辑 scripts/config/notification.yaml 开启）",
-                flush=True,
-            )
-    else:
-        print("  通知推送: ❌ 已禁用", flush=True)
 
     print("  停止: Ctrl-C", flush=True)
 

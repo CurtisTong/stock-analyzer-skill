@@ -41,7 +41,7 @@
 
 ## RSI 与时间相关测试
 
-- RSI 计算统一用 `scripts/technical/rsi.py`，阈值由 `get_rsi_config()` 读取 `scripts/config/rsi.yaml`。分清 `rsi_features` 状态与 `rsi_events` 边沿事件。研究和生产共用 `detect_divergence()`，提醒入口为 `scripts/rsi_alert.py`。见 [设计与验收](docs/design/rsi-scheme-design.md)。
+- RSI 计算统一用 `scripts/technical/rsi.py`，阈值由 `get_rsi_config()` 读取 `scripts/config/rsi.yaml`。分清 `rsi_features` 状态与 `rsi_events` 边沿事件。研究和生产共用 `detect_divergence()`。见 [设计与验收](docs/design/rsi-scheme-design.md)。
 - `scripts/rsi_iteration.py --fixture` 用合成数据自检，`--check` 校验决策记录。`scripts/rsi_walk_forward.py` 做双池滚动样本外验证，不写决策记录。快照清单和打包见 `scripts/rsi_evidence.py` 与 [证据闭环](docs/design/rsi-evidence-loop.md)。
 - 测试新鲜度或过期判定时，优先注入 `today`、`as_of` 或 `checked_at`，否则冻结时钟或用相对时间构造样本。包括间接读取当前时间的调用，不用固定历史日期配真实时钟断言新鲜度。
 

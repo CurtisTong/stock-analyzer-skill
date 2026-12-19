@@ -6,7 +6,6 @@
     - scoring.yaml: 评分配置
     - limits.yaml: 涨跌停/市值限制配置
     - data_source.yaml: 数据源配置
-    - notification.yaml: 通知配置
     - macro.yaml: 宏观安全门阈值
     - rsi.yaml: RSI 阈值与周期配置（config.rsi.get_rsi_config 为唯一入口）
 
@@ -183,16 +182,3 @@ def safe_get(filename: str, key_path: str = None, default: Any = None) -> Any:
     except Exception as e:
         logger.warning("配置文件 %s 读取异常: %s", filename, e)
         return default
-
-
-def get_notification_config(key: str = None, default: Any = None) -> Any:
-    """
-    获取通知配置。
-
-    Args:
-        key: 键路径（如 "bark.url"），为空时返回整个配置
-        default: 默认值
-    """
-    if key is None:
-        return ConfigLoader.load("notification.yaml")
-    return ConfigLoader.get("notification.yaml", key, default)

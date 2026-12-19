@@ -257,7 +257,6 @@ from business import StockAnalysisService, ScreeningService, analyze
 from business.source_health import probe_sources
 from portfolio.daily import daily_review
 from backtest.cli import optimize_weights
-from monitor import NotificationManager
 from fetchers.event.eastmoney_event import EARNINGS_URL
 """
             version = json.loads((ROOT / "package.json").read_text())["version"]

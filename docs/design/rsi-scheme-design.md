@@ -477,7 +477,6 @@ data.get_kline  ──→  technical/rsi.py::rsi_features(bars=...)  # 状态（
         ├→ technical/scoring.py::_score_rsi     # P2 改造（配置+门槛+灰度）
         ├→ strategies/factors/momentum.py       # 保持动量视角，阈值改读配置
         ├→ experts/scoring/_utils.py            # 保持动量视角，补结构化证据
-        ├→ scripts/monitor/                     # P3 提醒（底背离/趋势回调事件）
         └→ scripts/indicator_env_backtest.py    # 复用 rsi_events，删掉本地边沿触发
 ```
 
@@ -674,8 +673,8 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 - [x] P2：评分门槛已实现，**默认关闭（opt-in）**——2026-11-30 整改后复跑未过验收（相关 0.964–0.976、收益/回撤劣化，见 §13.6）；自适应阈值默认关闭
 - [ ] P2：截面评分相关性 0.9957（>0.98）；T+1 评分回测 3 组参数均改善（`reports/rsi-score-backtest-2026-11-30.md`）——⚠️ **作废**：来自"关臂未真正关闭"的失效对照；整改后复跑相关 0.964–0.976、收益/回撤劣化，门槛保持默认关闭（opt-in，见 §13.6）
 - [x] P2：MACD 重叠率 22.4%、波动三分位已出报告（`reports/rsi-p2-validation-2026-11-30.md`）；自适应 OOS 未通过（保持关闭）
-- [x] P3：监控提醒（`monitor.rsi_alerts`）、快照 RSI 字段、专家证据链（`kline_features.rsi_*`）已接线
-- [x] P3：提醒生产入口 `scripts/rsi_alert.py`（dry-run 默认 / `--send` 推送），2026-11-30 补
+- [x] P3：快照 RSI 字段、专家证据链（`kline_features.rsi_*`）已接线（原监控提醒 `monitor.rsi_alerts` 已于 2026-12-19 随消息推送模块移除）
+- [x] P3：提醒生产入口 `scripts/rsi_alert.py`（2026-11-30 补，2026-12-19 随消息推送模块移除）
 - [x] 文档：`SKILL.md`、`full-template.md`、`methodology.md`、schema 描述同步
 - [x] 命令目录：`scripts/rsi_event_study.py` 已加入 `commands.json` 与 `script-catalog.md`
 - [x] 2026-11-30 可用性审查整改（8 项代码缺陷 + 证据链口径统一，见 §13.6）
@@ -727,6 +726,8 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 
 ### 13.4 P3 监控闭环（最小可用）
 
+> 2026-12-19：消息推送模块已整体移除（`scripts/monitor/`、`scripts/rsi_alert.py`、`scripts/config/notification.yaml`），下述 P3 提醒实现为历史记录；`rsi_events` 事件、快照 RSI 字段与专家证据链保留。
+
 | 文件 | 改动 |
 | --- | --- |
 | `scripts/monitor/rsi_alerts.py`（新） | `build_rsi_alerts` / `format_rsi_alert` / `send_rsi_alerts(manager,...)`；事件→可推送文案 |
@@ -735,7 +736,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | `scripts/dev/experts_cli.py` | `kline_features` 新增 `rsi_zone/rsi_divergence/rsi_trend_pullback/rsi_volatility_bucket/rsi_quality` 证据链 |
 | `tests/unit/test_rsi_p1.py` | 提醒构建/格式化/发送（fake manager）测试 |
 
-> 2026-11-30 补充：`scripts/rsi_alert.py` 默认过滤确认日 < `warmup_warn_bars`（120）的预热期事件（`filtered_warmup` 字段可观测），`--include-warmup` 可保留历史；避免把"预热不足"事件当有效提醒。测试见 `tests/unit/test_rsi_alert_warmup.py`。
+> 2026-11-30 补充：`scripts/rsi_alert.py` 默认过滤确认日 < `warmup_warn_bars`（120）的预热期事件（`filtered_warmup` 字段可观测），`--include-warmup` 可保留历史；避免把"预热不足"事件当有效提醒。该脚本已于 2026-12-19 随消息推送模块移除。
 
 ### 13.5 验证结果
 

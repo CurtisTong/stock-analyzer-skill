@@ -117,7 +117,7 @@
 ```text
 /portfolio-web                       # 默认实盘持仓，监听 127.0.0.1:8765
 /portfolio-web --port 9000           # 指定端口
-/portfolio-web --virtual --no-notify # 模拟盘练习，关闭通知
+/portfolio-web --virtual   # 模拟盘练习
 ```
 
 API 需 Bearer token（`~/.config/stock-analyzer/portfolio_web.token`），详见其 SKILL.md。
@@ -165,7 +165,7 @@ NL → `/portfolio` 标准命令映射；执行仍由 `/portfolio` 完成。
 
 1. `/market quick` — 了解隔夜消息和市场预期
 2. `/portfolio health` — 检查持仓健康状态
-3. `/portfolio-web` — 启动 Web 录入服务（持仓 CRUD + 推送通道）
+3. `/portfolio-web` — 启动本地 Web 录入服务（持仓 CRUD）
 
 ### 盘后（收盘后）
 

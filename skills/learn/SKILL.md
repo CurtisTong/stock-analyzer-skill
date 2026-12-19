@@ -184,7 +184,7 @@ version: 1.38.0
 
 现在请尝试建立模拟盘：
 
-- 用 `/portfolio-web --virtual --no-notify` 启动模拟盘，并关闭通知。未指定 `--virtual` 时默认打开实盘持仓。
+- 用 `/portfolio-web --virtual` 启动模拟盘。未指定 `--virtual` 时默认打开实盘持仓。
 - 确认启动信息显示“虚拟持仓（模拟盘）”后，再录入练习数据。
 - 记录买入理由和目标价。
 

@@ -191,7 +191,7 @@ python3 -m pip install 'PyYAML>=6.0'
 
 首次练习可在对话框输入 `/portfolio add sh600989 1000 18.50 --virtual`，按提示核对后，用 `/portfolio health --virtual` 查看模拟持仓。重复录入同一股票会增加持股数量。实盘与模拟盘分别保存在本地，示例持仓仅用于演示。
 
-也可以在终端运行 `python3 scripts/portfolio_web.py --virtual --no-notify`，按启动提示访问[本地持仓页面](http://127.0.0.1:8765/)。该命令使用模拟盘并关闭变更通知。请勿分享访问令牌或包含令牌的地址。
+也可以在终端运行 `python3 scripts/portfolio_web.py --virtual`，按启动提示访问[本地持仓页面](http://127.0.0.1:8765/)。该命令使用模拟盘。请勿分享访问令牌或包含令牌的地址。
 
 ### 为什么报告缺少数据？
 
@@ -231,7 +231,7 @@ python3 scripts/finance.py -c 600519,000001 --periods 4 -j --json-envelope
 | `scripts/common/` | 网络请求、缓存、限流和异常处理 |
 | `scripts/config/`、`scripts/data/` | 评分配置、数据源配置、股票池与本地数据 |
 | `scripts/strategies/`、`scripts/technical/` | 策略权重、因子和技术指标 |
-| `scripts/portfolio/`、`scripts/monitor/` | 持仓管理、网页服务与通知 |
+| `scripts/portfolio/` | 持仓管理与本地网页服务 |
 | `experts/` | 各研究角色的分析规则、投票与校准 |
 
 数据获取模块包含 40 个 fetcher 类，覆盖行情、K 线、财报、历史估值等 12 个数据域。按继承关系划分，核心故障转移链 38 个类直接继承 `BaseFetcher`，其余 2 个类间接继承。架构表中的“核心链 38”统计的是实现类数量，同一家数据提供方可以对应多个类。详见[产品架构](docs/product-architecture.md)。

@@ -63,8 +63,7 @@ stock-analyzer-skill/
 │   │   ├── loader.py              # YAML 配置加载器
 │   │   ├── data_source.yaml       # 数据源端点
 │   │   ├── scoring.yaml           # 评分权重（含辅助因子）
-│   │   ├── limits.yaml            # 限流配置
-│   │   └── notification.yaml      # 通知通道配置
+│   │   └── limits.yaml            # 限流配置
 │   │   # 行业阈值不在此目录：实际文件是 scripts/data/industry_thresholds.json
 │   ├── data/                       # 数据层
 │   │   ├── types.py               # 数据类型（含 goodwill/pledge_ratio，v1.3.1）
@@ -117,13 +116,6 @@ stock-analyzer-skill/
 │   │   ├── xianduan.py / zhongshu.py / macd.py
 │   │   ├── beichi.py / maidian.py
 │   │   └── __init__.py
-│   ├── monitor/                    # 消息推送（NotificationManager + 多通道）
-│   │   ├── health.py              # 健康检查（v1.3.1 支持 --cleanup）
-│   │   ├── manager.py             # 监控管理器
-│   │   └── channels/              # 通知渠道
-│   │       ├── base.py / bark.py
-│   │       ├── wechat.py          # 企业微信（v1.3.1）
-│   │       └── dingtalk.py        # 钉钉（v1.3.1）
 │   ├── portfolio/                  # 持仓管理（v1.16.0 部分拆分：analytics.py + rebalance.py）
 │   │   ├── manager.py              # 账户读写、并发校验和撤销
 │   │   ├── analytics.py            # to_dict / summary / risk_summary / attribution_report

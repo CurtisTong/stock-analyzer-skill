@@ -3,9 +3,7 @@
 覆盖 check_cache_status + format_sources_table。
 不发起真实网络请求。
 
-注意：scripts/monitor.py 是顶层模块而非包，但 Python "包优先于同名模块" 的
-import 规则会优先加载 scripts/monitor/ 包。为避免命名冲突，本测试使用
-importlib 直接加载顶层 monitor.py 源码。
+本测试使用 importlib 直接加载顶层 monitor.py 源码，隔离模块缓存与导入路径。
 
 按 FRAMEWORK.md 规范：覆盖 cache 统计 + 表格格式化 + 数据源扫描。
 """

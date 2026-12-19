@@ -27,7 +27,7 @@ sys.path.insert(0, str(PKG_ROOT))
 
 
 def _load_top_module(name: str):
-    """按文件路径加载顶层脚本（避开 monitor 包同名冲突）。"""
+    """按文件路径加载顶层脚本。"""
     spec = importlib.util.spec_from_file_location(name, PKG_ROOT / "scripts" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

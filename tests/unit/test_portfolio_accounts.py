@@ -212,7 +212,7 @@ def test_long_history_and_partial_sales(tmp_path):
     pm.add_position(OTHER, "合成", 10, 100)
 
 
-def test_virtual_post_never_sends_live_notification(tmp_path, monkeypatch):
+def test_virtual_post_writes_only_virtual_file(tmp_path):
     pm = account(tmp_path, "portfolio_virtual.json")
     handler = SimpleNamespace(
         server=SimpleNamespace(portfolio=pm),
@@ -226,10 +226,7 @@ def test_virtual_post_never_sends_live_notification(tmp_path, monkeypatch):
         ).encode(),
         _write_json=Mock(),
     )
-    notify = Mock()
-    monkeypatch.setattr(app, "_notify_async", notify)
     app.Handler.do_POST(handler)
     assert handler._write_json.call_args.args[1]["ok"]
     assert pm.get_position(CODE)["quantity"] == 100
     assert not (tmp_path / "portfolio.json").exists()
-    notify.assert_not_called()

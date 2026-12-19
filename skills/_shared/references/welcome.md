@@ -19,7 +19,7 @@
 | 深入分析指定个股，和同业比较 | `/sector 医药 stock 恒瑞医药` |
 | 在板块内按策略筛选候选股 | `/screener --sector 医药` |
 | 看持仓风险 | `/portfolio health` |
-| 用模拟盘练习录入，关闭通知 | `/portfolio-web --virtual --no-notify` |
+| 用模拟盘练习录入 | `/portfolio-web --virtual` |
 | 听长短线专家讨论 | “请试算 sh600519 的专家圆桌，不记录预测” |
 | 做财务建模 | `/research financial 贵州茅台` |
 | 理解回测概念 | `/learn 什么是回测` |
