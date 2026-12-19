@@ -69,6 +69,7 @@
 - **rsi**: add scheduled refresh and auto config apply
 - **screener**: add industry-neutral ranking, deferred event scoring, and time OOS evidence
 - **screener**: add broker sector pool and surface constraint rejections
+- **skills**: complete orchestration hardening and scheduling config
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
