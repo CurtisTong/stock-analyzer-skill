@@ -72,6 +72,7 @@
 - **skills**: complete orchestration hardening and scheduling config
 - **scheduler**: complete follow-up gates, probe wiring, and eval workflow
 - **scheduler**: hand off close snapshot slot to runner
+- **scheduler**: complete P0-P1 slot owners, snapshot reuse, and content push
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
