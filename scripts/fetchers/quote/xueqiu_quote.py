@@ -4,6 +4,7 @@ import logging
 
 
 from common import BaseFetcher, NOT_HANDLED, http_get_with_headers, plain_code, to_float
+from common.exceptions import HTTPStatusError, NetworkError, ParseError, RateLimitError
 from common.exceptions.silent_fallback import log_silent_fallback
 from common.fetcher_base import _NotHandled
 
@@ -91,6 +92,10 @@ class XueqiuQuoteFetcher(BaseFetcher):
 
             data = json.loads(raw)
             return _parse_quote(data, expected_symbol=symbol)  # P1-12：校验返回 code
+        except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
+            # 网络/限速/HTTP/解析异常必须向上抛：交给统一 failover 计熔断/退避/风控，
+            # 不能吞成 None 冒充“无数据”（旧实现导致雪球故障永远不被熔断）。
+            raise
         except Exception as e:
             log_silent_fallback("xueqiu_quote.fetch", e)
             logger.debug("xueqiu_quote 获取失败 %s: %s", code, e)

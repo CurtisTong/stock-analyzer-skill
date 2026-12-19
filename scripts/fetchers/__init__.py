@@ -2,8 +2,10 @@
 数据源集合：自动发现并加载可用的数据源。
 依赖包未安装时自动跳过对应数据源。
 
-v1.3.2 起按数据域分组（7 个数据域 × 35 个 fetcher 类），
-便于扩展时定位代码。子目录化后通过 __init__.py re-export 屏蔽 import 路径变更。
+v1.3.2 起按数据域分组（11 个工厂数据域 × 39 个 fetcher 类；另
+``fetchers/valuation_history.py`` 的 DailyBasicFetcher 为按需直调源，共 40 个
+fetcher 类 / 12 个数据域），便于扩展时定位代码。子目录化后通过 __init__.py
+re-export 屏蔽 import 路径变更。
 
 数据域分块（文件数 / fetcher 类数）：
   quote   - 实时行情        （10 文件 / 10 类：tencent/eastmoney/sina/xueqiu/ths/efinance/akshare/tushare/pytdx/yfinance）
@@ -17,7 +19,7 @@ v1.3.2 起按数据域分组（7 个数据域 × 35 个 fetcher 类），
   ipo     - 新股日历         （1 文件 / 1 类：eastmoney）
   cb      - 可转债行情       （1 文件 / 1 类：eastmoney）
   chip    - 融资融券/股东   （1 文件 / 3 类：eastmoney）
-  _common - 内部辅助        （4 文件：tushare_check/pytdx_pool/pytdx_meta/akshare_probe，非 fetcher）
+  _common - 内部辅助        （akshare_compat/akshare_probe/tushare_check/pytdx_pool/pytdx_meta/pytdx_probe，非 fetcher）
 """
 
 import logging
@@ -121,6 +123,7 @@ def get_quote_fetchers() -> list:
             if c:
                 fetchers.append(c())
 
+        fetchers = _apply_domain_source_config("quote", fetchers)
         _fetcher_cache["quote"] = fetchers
         return fetchers
 
@@ -157,6 +160,7 @@ def get_kline_fetchers() -> list:
             if c:
                 fetchers.append(c())
 
+        fetchers = _apply_domain_source_config("kline", fetchers)
         _fetcher_cache["kline"] = fetchers
         return fetchers
 
@@ -186,6 +190,7 @@ def get_finance_fetchers() -> list:
             if c:
                 fetchers.append(c())
 
+        fetchers = _apply_domain_source_config("finance", fetchers)
         _fetcher_cache["finance"] = fetchers
         return fetchers
 
@@ -483,8 +488,12 @@ def _load_source_config(section: str) -> dict:
     try:
         from config.loader import ConfigLoader
 
-        cfg = ConfigLoader.load("data_source.yaml").get(section, {})
-        _source_config_status[section] = True
+        loaded = ConfigLoader.load("data_source.yaml")
+        cfg = loaded.get(section, {}) if isinstance(loaded, dict) else {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        # 配置节缺失/非 dict 不算成功应用（避免 YAML 键拼错被静默吞掉）
+        _source_config_status[section] = bool(cfg)
         return cfg
     except Exception as e:
         # P2：此前只有 debug 级日志（默认不可见），静默退回默认优先级/超时/重试。

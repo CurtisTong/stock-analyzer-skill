@@ -292,7 +292,7 @@ class TestDataFetcherManagerFallback:
 
 
 class TestDataFetcherManagerHelpers:
-    """DataFetcherManager 的 fetch_with_fallback / fetch_with_cache_fallback 辅助方法。"""
+    """DataFetcherManager 的 fetch_with_fallback 辅助方法。"""
 
     def test_fetch_with_fallback_returns_data(self):
         """fetch 成功时返回数据。"""
@@ -664,65 +664,3 @@ class TestDataFetcherManager429Retry:
         events = [e["event"] for e in mgr.fallback_chain("600519")]
         assert events == ["429", "error"]
         assert "重试异常" in caplog.text
-
-
-# ═══════════════════════════════════════════════════════════════
-# fetch_with_cache_fallback 全分支
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestDataFetcherManagerCacheFallback:
-    """fetch_with_cache_fallback 的 fetch 命中 / 缓存命中 / 缓存损坏路径。"""
-
-    def test_fetch_hit_returns_result(self):
-        """fetch 成功直接返回（409-410 行）。"""
-        a = FakeFetcher("a_eastmoney", priority=10, behavior="data")
-        mgr = DataFetcherManager([a])
-
-        assert mgr.fetch_with_cache_fallback("600519") == {"src": "a_eastmoney"}
-
-    def test_no_prefix_returns_fallback(self):
-        """无 cache_prefix → 直接返回 fallback（411 行）。"""
-        a = FakeFetcher("a_eastmoney", priority=10, behavior="none")
-        mgr = DataFetcherManager([a])
-
-        assert mgr.fetch_with_cache_fallback("600519", fallback="F") == "F"
-
-    def test_cache_hit_returns_json(self, monkeypatch):
-        """fetch None + 缓存命中 → json.loads 返回值（412-418 行）。"""
-        import common.cache as cache_mod
-
-        a = FakeFetcher("a_eastmoney", priority=10, behavior="none")
-        mgr = DataFetcherManager([a])
-        monkeypatch.setattr(cache_mod, "cache_key_for_stock", lambda *a, **k: "k")
-        monkeypatch.setattr(cache_mod, "get", lambda key, ttl: b'{"v": 1}')
-
-        assert mgr.fetch_with_cache_fallback("600519", cache_prefix="pfx") == {"v": 1}
-
-    def test_cache_miss_returns_fallback(self, monkeypatch):
-        """fetch None + 缓存未命中 → fallback（414 行）。"""
-        import common.cache as cache_mod
-
-        a = FakeFetcher("a_eastmoney", priority=10, behavior="none")
-        mgr = DataFetcherManager([a])
-        monkeypatch.setattr(cache_mod, "cache_key_for_stock", lambda *a, **k: "k")
-        monkeypatch.setattr(cache_mod, "get", lambda key, ttl: None)
-
-        assert mgr.fetch_with_cache_fallback("600519", cache_prefix="pfx", fallback="F") == "F"
-
-    def test_cache_corrupt_returns_fallback(self, monkeypatch, caplog):
-        """缓存损坏（非 JSON）→ warning + fallback（419-420 行）。"""
-        import logging
-
-        import common.cache as cache_mod
-
-        a = FakeFetcher("a_eastmoney", priority=10, behavior="none")
-        mgr = DataFetcherManager([a])
-        monkeypatch.setattr(cache_mod, "cache_key_for_stock", lambda *a, **k: "k")
-        monkeypatch.setattr(cache_mod, "get", lambda key, ttl: b"not-json")
-
-        with caplog.at_level(logging.WARNING, logger="common.fetcher_base"):
-            result = mgr.fetch_with_cache_fallback("600519", cache_prefix="pfx", fallback="F")
-
-        assert result == "F"
-        assert "缓存数据损坏" in caplog.text

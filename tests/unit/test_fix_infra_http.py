@@ -144,3 +144,68 @@ class TestP2MaxRetriesPassthrough:
         monkeypatch.setattr(http, "_http_get_internal", fake_internal)
         http.http_get("http://example.com", max_retries=7)
         assert seen["max_retries"] == 7, "requests 缺失时 stdlib 路径也必须消费 max_retries"
+
+
+class TestHttpYamlConfig:
+    """http.* 死配置接通：user_agent / max_redirects / read_timeout。"""
+
+    def test_load_http_config_reads_yaml_and_coerces(self, monkeypatch):
+        from config.loader import ConfigLoader
+
+        monkeypatch.setattr(
+            ConfigLoader,
+            "load",
+            staticmethod(
+                lambda *a, **k: {
+                    "http": {"user_agent": " CustomUA/1.0 ", "max_redirects": "4", "read_timeout": "25"}
+                }
+            ),
+        )
+        cfg = http._load_http_config()
+        assert cfg == {"user_agent": "CustomUA/1.0", "max_redirects": 4, "read_timeout": 25}
+
+    def test_load_http_config_invalid_values_fallback(self, monkeypatch):
+        from config.loader import ConfigLoader
+
+        monkeypatch.setattr(
+            ConfigLoader,
+            "load",
+            staticmethod(
+                lambda *a, **k: {
+                    "http": {"user_agent": "", "max_redirects": "bad", "read_timeout": -1}
+                }
+            ),
+        )
+        cfg = http._load_http_config()
+        assert cfg == http._HTTP_CONFIG_DEFAULTS
+
+    def test_http_get_default_timeout_uses_yaml_read_timeout(self, monkeypatch):
+        seen = []
+
+        def fake_requests(url, headers=None, timeout=10, max_retries=3):
+            seen.append(timeout)
+            return b"ok"
+
+        monkeypatch.setattr(http, "_HAS_REQUESTS", True)
+        monkeypatch.setattr(http, "_http_get_requests", fake_requests)
+        monkeypatch.setattr(
+            http,
+            "_load_http_config",
+            lambda: {"user_agent": "UA", "max_redirects": 3, "read_timeout": 17},
+        )
+
+        assert http.http_get("http://example.com") == b"ok"
+        assert http.http_get("http://example.com", timeout=3) == b"ok"
+        assert http.http_get_with_headers("http://example.com", {}) == b"ok"
+        assert seen == [17, 3, 17]
+
+    @pytest.mark.skipif(not http._HAS_REQUESTS, reason="requests 未安装")
+    def test_session_applies_user_agent_and_max_redirects(self, monkeypatch):
+        monkeypatch.setattr(
+            http,
+            "_load_http_config",
+            lambda: {"user_agent": "CustomUA/1.0", "max_redirects": 2, "read_timeout": 15},
+        )
+        session = http._get_session(3)
+        assert session.max_redirects == 2
+        assert session.headers["User-Agent"] == "CustomUA/1.0"

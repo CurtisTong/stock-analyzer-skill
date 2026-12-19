@@ -30,6 +30,48 @@ except ImportError:
     _HAS_REQUESTS = False
 
 from common.exceptions import RateLimitError, NetworkError, HTTPStatusError
+from common.exceptions.silent_fallback import log_silent_fallback
+
+# ---------- HTTP 配置（data_source.yaml → http.*） ----------
+# 此前 http.user_agent / http.max_redirects / http.read_timeout 是死配置；
+# 统一在此读取并应用：Session 头部/重定向上限 + http_get 默认读超时。
+_HTTP_CONFIG_DEFAULTS = {
+    "user_agent": "stock-analyzer-skill/1.0",
+    "max_redirects": 5,
+    "read_timeout": 10,
+}
+
+
+def _load_http_config() -> dict:
+    """读取 data_source.yaml 的 http 配置，非法值退回默认（不阻断取数）。"""
+    cfg = dict(_HTTP_CONFIG_DEFAULTS)
+    try:
+        from config.loader import ConfigLoader
+
+        raw = ConfigLoader.load("data_source.yaml").get("http", {})
+        if isinstance(raw, dict):
+            ua = raw.get("user_agent")
+            if isinstance(ua, str) and ua.strip():
+                cfg["user_agent"] = ua.strip()
+            for key in ("max_redirects", "read_timeout"):
+                try:
+                    value = int(raw.get(key))
+                except (TypeError, ValueError):
+                    continue
+                if value > 0:
+                    cfg[key] = value
+    except Exception as e:
+        log_silent_fallback("http._load_http_config", e)
+        logger.debug("读取 http 配置失败，使用默认值: %s", e)
+    return cfg
+
+
+def _resolve_timeout(timeout: int | None) -> int:
+    """调用方未显式传 timeout 时消费 http.read_timeout。"""
+    if timeout is not None:
+        return timeout
+    return int(_load_http_config()["read_timeout"])
+
 
 # ---------- requests 连接池（可选） ----------
 # P2 #4(4.1): 进程级共享 Session 不保证线程安全（screener 用线程池并发）。
@@ -58,8 +100,10 @@ def _get_session(max_retries: int = 3):
     if session is not None:
         return session
 
+    http_cfg = _load_http_config()
     session = _requests.Session()
-    session.max_redirects = 5  # 限制重定向次数，防止循环攻击
+    # 限制重定向次数（YAML http.max_redirects，默认 5），防止循环攻击
+    session.max_redirects = int(http_cfg["max_redirects"])
     # max_retries 语义 = 总尝试次数；urllib3 total = 重试次数（首尝试之外）
     retry = Retry(
         total=max(0, max_retries - 1),
@@ -73,7 +117,7 @@ def _get_session(max_retries: int = 3):
     )
     session.mount("http://", adapter)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "stock-analyzer-skill/1.0"})
+    session.headers.update({"User-Agent": str(http_cfg["user_agent"])})
     sessions[max_retries] = session
     return session
 
@@ -256,6 +300,12 @@ def _http_get_internal(
                 _invalidate_connection(url, conn)
                 conn = None
                 return e.truncated
+            except (RateLimitError, HTTPStatusError):
+                # 业务/限速错误：响应已读/连接状态不可假定干净，关闭而不是把
+                # 半读连接遗弃（旧实现既未回池也未显式关闭，频繁 4xx/429 泄漏连接）
+                _invalidate_connection(url, conn)
+                conn = None
+                raise
             _return_connection(key, conn)
             return result
         except RateLimitError:
@@ -287,7 +337,7 @@ def _http_get_requests(
 ) -> bytes:
     """requests 版本的 GET 请求（线程私有连接池 + 自动编码）。
 
-    跟随重定向（最多 5 次，与 http.client 路径保持一致）。
+    跟随重定向（上限取 data_source.yaml http.max_redirects）。
     P2 #5(4.1): max_retries 透传到 Session 的 urllib3 Retry，不再硬编码 total=3。
     """
     session = _get_session(max_retries)
@@ -311,16 +361,18 @@ def _http_get_requests(
     return content
 
 
-def http_get(url: str, timeout: int = 10, max_retries: int = 3) -> bytes:
+def http_get(url: str, timeout: int | None = None, max_retries: int = 3) -> bytes:
     """GET 请求，指数退避重试，连接池复用。429 立即抛出不重试。
 
     优先使用 requests（可选依赖），缺失时降级为 http.client。
     4xx 业务错误不降级，直接抛出。
+    timeout 未显式传入时使用 data_source.yaml http.read_timeout。
 
     P2 #5(4.1): max_retries 在两条路径都生效——requests 路径据此构造 Retry，
     stdlib 路径（requests 缺失时）也用同一个值。requests 已耗尽重试后仅做
     1 次 stdlib 兜底，避免重试次数叠加形成超时风暴。
     """
+    timeout = _resolve_timeout(timeout)
     if _HAS_REQUESTS:
         try:
             return _http_get_requests(url, timeout=timeout, max_retries=max_retries)
@@ -348,13 +400,15 @@ def http_get(url: str, timeout: int = 10, max_retries: int = 3) -> bytes:
 def http_get_with_headers(
     url: str,
     headers: dict[str, str] | None = None,
-    timeout: int = 10,
+    timeout: int | None = None,
     max_retries: int = 3,
 ) -> bytes:
     """带自定义 headers 的 GET 请求（用于新浪等需要 Referer 的源）。
 
+    timeout 未显式传入时使用 data_source.yaml http.read_timeout。
     P2 #5(4.1): 与 http_get 一致透传 max_retries；线程私有 Session（#4）。
     """
+    timeout = _resolve_timeout(timeout)
     if _HAS_REQUESTS:
         try:
             return _http_get_requests(url, headers=headers, timeout=timeout, max_retries=max_retries)

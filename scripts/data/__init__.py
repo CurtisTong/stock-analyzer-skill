@@ -203,6 +203,10 @@ def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, 
     if not isinstance(result, dict):
         return None, chain
 
+    # 行业补全只在“真实取数成功”时做一次并随结果落缓存；
+    # _dict_to_quote 保持纯转换（缓存命中不再触发 akshare 联网）。
+    result = _attach_industry(result, code)
+
     # P1（2026-11-27 review §4.3）：取数时刻在**进入缓存之前**固化。
     # 直连路径（use_cache=False）与缓存写盘共用同一份 dict，保证两条路径的
     # fetch_time 都是"数据取回时刻"，而不是"解析/读取时刻"。
@@ -228,47 +232,118 @@ def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, 
 _TENCENT_BATCH_THRESHOLD = 200
 
 
-def _get_quotes_tencent_batch(codes: list) -> dict:
-    """腾讯批量取行情，返回 {**请求侧归一化 code**: Quote}；失败返回空 dict（不抛）。
+def _get_quotes_tencent_batch(codes: list, use_cache: bool = True) -> dict:
+    """腾讯批量取行情，返回 {**请求侧归一化 code**: Quote}；失败返回已有缓存/空 dict。
 
-    P1-3（2026-11-30 review §13.5-2）：``fetch_many`` 的回包按**裸 6 位代码**索引，
-    且同一 6 位代码在沪深二义（sh000001 上证指数 / sz000001 平安银行）。这里必须
-    用"请求侧归一化代码"回填 key 与 Quote.code，否则批量路径会把指数行情挂到
-    平安银行身份上。
+    批量路径与逐只路径共享同一套保护：
+    - 通过 ``invoke_fetcher_with_guards`` 接入熔断器 / RateLimiter / 风控面冷却 /
+      MetricsCollector（旧实现直接 ``TencentQuoteFetcher().fetch_many`` 完全旁路）；
+    - 使用 manager 中的 tencent_quote 实例（带 YAML 配置的 timeout/breaker）；
+    - ``use_cache=True`` 时复用已带 fetch_time 的有效单只缓存，新取回结果同样回写缓存；
+    - P1-3（2026-11-30 review §13.5-2）：``fetch_many`` 的回包按**裸 6 位代码**索引，
+      且同一 6 位代码在沪深二义（sh000001 上证指数 / sz000001 平安银行）。这里必须
+      用“请求侧归一化代码”回填 key 与 Quote.code。
     """
     from common import normalize_quote_code, plain_code
+    from common.fetcher_base import invoke_fetcher_with_guards
+    from common.exceptions.silent_fallback import log_silent_fallback
 
+    out: dict = {}
     try:
-        from fetchers.quote.tencent_quote import TencentQuoteFetcher
-
         normalized = [normalize_quote_code(c) for c in codes]
+        pending: list[str] = []
+        if use_cache:
+            ttl = get_config().quote_cache_ttl
+            try:
+                from .config import get_quote_cache_ttl
+
+                ttl = get_quote_cache_ttl()
+            except Exception as exc:
+                log_silent_fallback("data._get_quotes_tencent_batch.cache_ttl", exc)
+            for requested in normalized:
+                key = cache.cache_key_for_stock("quote", requested)
+                cached = cache.get_json(key, ttl)
+                # 旧缓存无 fetch_time 时不可信（不能把读取时刻当取数时刻），批量重新取数
+                if isinstance(cached, dict) and cached.get("fetch_time"):
+                    try:
+                        stamped_cached = {**cached, "source": cached.get("source") or "tencent"}
+                        quote = _dict_to_quote(stamped_cached, requested)
+                        quote.fetch_time = cached.get("fetch_time") or quote.fetch_time
+                        cached_chain = cached.get("_fallback_chain")
+                        chain = cached_chain if isinstance(cached_chain, list) else None
+                        quote.evidence = QuoteEvidence(quote.source, chain, cache_hit=True)
+                        out[requested] = quote
+                        continue
+                    except Exception as exc:
+                        log_silent_fallback("data._get_quotes_tencent_batch.cache_convert", exc)
+                pending.append(requested)
+        else:
+            pending = list(normalized)
+
+        if not pending:
+            return out
+
+        # 复用 manager 里的 tencent_quote 实例（带 YAML 配置与共享熔断器）
+        _load_fetchers()
+        fetcher = None
+        if _quote_manager is not None:
+            fetcher = next(
+                (f for f in _quote_manager.fetchers if getattr(f, "name", "") == "tencent_quote"),
+                None,
+            )
+        if fetcher is None:
+            from fetchers.quote.tencent_quote import TencentQuoteFetcher
+
+            fetcher = TencentQuoteFetcher()
+
         # 裸代码 -> 请求侧归一化代码（同一批内以首次出现为准；指数与个股混批时
         # 6 位代码可能撞车，属于调用方输入错误，不在这里静默纠正）
         requested_by_plain: dict[str, str] = {}
-        for requested in normalized:
+        for requested in pending:
             requested_by_plain.setdefault(plain_code(requested), requested)
-        raw = TencentQuoteFetcher().fetch_many(normalized)
-    except Exception as exc:
-        from common.exceptions import log_silent_fallback
 
+        raw = invoke_fetcher_with_guards(fetcher, fetcher.fetch_many, pending, treat_empty=True)
+        if not isinstance(raw, dict):
+            return out
+    except Exception as exc:
         log_silent_fallback("data._get_quotes_tencent_batch", exc)
-        return {}
-    out = {}
+        return out
+
     for raw_code, d in raw.items():
+        if not isinstance(d, dict):
+            continue
         requested = requested_by_plain.get(plain_code(raw_code)) or raw_code
         try:
-            # P1（§4.3）：批量路径同样固化取数时刻（本路径不落盘，但 Quote.fetch_time
-            # 必须与真实取数时刻一致，不能被解析时刻替代）。
-            stamped = _stamp_fetch_time(d)
+            # 行业补全仅在真实取数后执行并随结果落缓存（_dict_to_quote 保持纯转换）
+            enriched = _attach_industry(d, requested)
+            # P1（§4.3）：批量路径同样固化取数时刻，缓存命中时不会被重置为读取时刻。
+            stamped = _stamp_fetch_time(enriched)
             stamped["source"] = "tencent"
+            stamped["_fallback_chain"] = []
             quote = _dict_to_quote(stamped, requested)
             quote.evidence = QuoteEvidence(quote.source, [])
-            out[normalize_quote_code(requested)] = quote
+            normalized_code = normalize_quote_code(requested)
+            out[normalized_code] = quote
+            if use_cache and quote.has_basic_data():
+                key = cache.cache_key_for_stock("quote", normalized_code)
+                cache.set_json(key, stamped)
         except Exception as exc:
-            from common.exceptions import log_silent_fallback
-
             log_silent_fallback("data._get_quotes_tencent_batch.convert", exc)
     return out
+
+
+def _get_quotes_tencent_batch_compat(normalized: list, use_cache: bool) -> dict:
+    """兼容测试/外部 monkeypatch 的 ``_get_quotes_tencent_batch(codes)`` 单参签名。"""
+    import inspect
+
+    fn = _get_quotes_tencent_batch
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "use_cache" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(normalized, use_cache=use_cache)
+    return fn(normalized)
 
 
 def get_quotes(codes: list, use_cache: bool = True) -> list:
@@ -283,7 +358,7 @@ def get_quotes(codes: list, use_cache: bool = True) -> list:
     from common import parallel_map, normalize_quote_code
 
     normalized = [normalize_quote_code(c) for c in codes]
-    batch = _get_quotes_tencent_batch(normalized) if len(codes) >= _TENCENT_BATCH_THRESHOLD else {}
+    batch = _get_quotes_tencent_batch_compat(normalized, use_cache) if len(codes) >= _TENCENT_BATCH_THRESHOLD else {}
     missing = [c for c in normalized if c not in batch]
     failures = {}
     if missing:
@@ -598,6 +673,10 @@ def get_kline(
     return bars
 
 
+# 财务降级/无效结果的短缓存 TTL（秒）：避免重复打源，又不长期固化坏数据。
+# 与空结果 zero_key 共用同一策略；有效财务主缓存仍使用 cfg.finance_cache_ttl（6h）。
+_FINANCE_SHORT_CACHE_TTL = 300
+
 # 核心字段集：判定 FinanceRecord 是否"有效数据"（非空 + 至少 1 个非零）。
 # 旧逻辑仅看 eps/roe 两个字段，在 0.01 元/股的微利股或盈亏平衡股上误判。
 # (2026-07-21): 加入 revenue_yoy / net_profit_yoy / gross_margin 多字段判定。
@@ -684,6 +763,7 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
     # 缓存键按 periods 区分（不同期数互不污染，cache_key_for_stock 自动 hash params）
     key = cache.cache_key_for_stock("finance", code, periods=periods)
     zero_key = f"{key}_zero"
+    degraded_key = f"{key}_degraded"
 
     if use_cache:
         cached = cache.get_json(key, cfg.finance_cache_ttl)
@@ -697,9 +777,16 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
         # 原实现把 zero_key 检查嵌在 `if cached:` 内且用 `if zero_cached:` 判空，
         # 而写入的是 []——主 key 未命中（全源失败路径只写 zero_key）时永远不会读，
         # 空列表又 falsy，导致 5 分钟短缓存双重失效，全市场预取放大为雪崩重试。
-        zero_cached = cache.get_json(zero_key, 300)  # 5 分钟短缓存
+        zero_cached = cache.get_json(zero_key, _FINANCE_SHORT_CACHE_TTL)
         if isinstance(zero_cached, list):
             records, meta = _finance_records(zero_cached, periods, cached=True)
+            meta.is_degraded = True
+            return records, meta
+        # 降级/无效记录（字段解析失败或核心字段全零）写短 TTL 缓存，避免每次重打源；
+        # 仍保留原始结果重算 meta，cache_hit=True 标明来自缓存。
+        degraded_cached = cache.get_json(degraded_key, _FINANCE_SHORT_CACHE_TTL)
+        if isinstance(degraded_cached, list) and degraded_cached:
+            records, meta = _finance_records(degraded_cached, periods, cached=True)
             meta.is_degraded = True
             return records, meta
 
@@ -729,6 +816,10 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
 
     records, meta = _finance_records(result, periods, cached=False)
     if not _is_valid_records(records) or meta.degraded_fields:
+        # 降级/无效结果不能进主缓存（长期固化坏数据），但也不能每次穿透重打源：
+        # 写 5 分钟短缓存，过期后自动重新尝试恢复。
+        if use_cache:
+            cache.set_json(degraded_key, result)
         return records, meta
 
     if use_cache and records:
@@ -741,6 +832,20 @@ def get_finance(code: str, use_cache: bool = True, periods: int = 4) -> tuple[li
 
 
 # ---------- 内部转换函数（使用 common.to_float / common.to_int） ----------
+
+
+def _attach_industry(d: dict, quote_code: str) -> dict:
+    """在真实取数成功后补全行业字段（缺失时查 akshare，60 天缓存），返回新 dict。
+
+    放在 data 层取数路径而非 ``_dict_to_quote``：后者是纯映射函数，
+    必须在缓存命中/批量转换时保持无网络副作用。
+    """
+    if not isinstance(d, dict) or d.get("industry"):
+        return d
+    industry = _resolve_industry(d, quote_code)
+    if not industry:
+        return d
+    return {**d, "industry": industry}
 
 
 def _resolve_industry(d: dict, quote_code: str) -> str:
@@ -893,7 +998,8 @@ def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
         is_suspended=bool(d.get("is_suspended", False)),
         limit_up=to_float(d.get("limit_up")),
         limit_down=to_float(d.get("limit_down")),
-        industry=_resolve_industry(d, quote_code),
+        # 纯映射：行业由上层 _attach_industry（取数时）补全并缓存，转换阶段不触网
+        industry=str(d.get("industry", "") or ""),
         is_minimal=is_minimal,  # P1-7
         is_realtime=bool(d.get("is_realtime", not is_minimal)),  # P1-7
         missing_fields=missing_fields,  # P2-1 残余：缺失语义（float 字段仍 0.0 占位）

@@ -85,7 +85,7 @@ class TestBackoff:
             backoff_window=10.0,
         )
         # 标记 3 次连续 429
-        rl._backoff_state["eastmoney"] = (time.time(), 3)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 3)
         # cap=base=0.05，所以 backoff=min(0.05*2^2, 0.05)=0.05
         # 距上次 429 已经 0s，所以应 sleep ~0.05s
         start = time.time()
@@ -103,7 +103,7 @@ class TestBackoff:
             backoff_window=0.1,  # 窗口仅 0.1s
         )
         # 标记过去时间
-        rl._backoff_state["eastmoney"] = (time.time() - 1.0, 5)
+        rl._backoff_state["eastmoney"] = (time.monotonic() - 1.0, 5)
         # 下次 acquire：elapsed > window → 重置，不 sleep
         start = time.time()
         rl.acquire("eastmoney")
@@ -120,8 +120,8 @@ class TestResetAndStats:
     def test_reset_provider(self):
         """reset(provider) 清除单个 provider 状态。"""
         rl = RateLimiter()
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
-        rl._backoff_state["akshare"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
+        rl._backoff_state["akshare"] = (time.monotonic(), 1)
         rl.reset("eastmoney")
         assert "eastmoney" not in rl._backoff_state
         assert "akshare" in rl._backoff_state
@@ -129,15 +129,15 @@ class TestResetAndStats:
     def test_reset_all(self):
         """reset() 不传参 → 清空所有。"""
         rl = RateLimiter()
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
-        rl._backoff_state["akshare"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
+        rl._backoff_state["akshare"] = (time.monotonic(), 1)
         rl.reset()
         assert rl._backoff_state == {}
 
     def test_stats_format(self):
         """stats() 返回结构化字段。"""
         rl = RateLimiter()
-        rl._backoff_state["eastmoney"] = (time.time(), 2)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 2)
         s = rl.stats()
         assert s["max_concurrent"] == 8
         assert "eastmoney" in s["backoff_state"]
@@ -190,12 +190,12 @@ class TestRateLimiterProviderDisabled:
 
     def test_disabled_returns_true_within_window(self):
         rl = RateLimiter(backoff_window=30.0)
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
         assert rl.is_provider_disabled("eastmoney") is True
 
     def test_disabled_returns_false_after_window_expires(self):
         rl = RateLimiter(backoff_window=0.1)
-        rl._backoff_state["eastmoney"] = (time.time() - 1.0, 1)  # 1 秒前
+        rl._backoff_state["eastmoney"] = (time.monotonic() - 1.0, 1)  # 1 秒前
         assert rl.is_provider_disabled("eastmoney") is False
 
 
@@ -276,12 +276,15 @@ class TestP1BackoffPermitLeak:
         """只替换 rate_limiter 模块看到的 time，避免污染全局 time.sleep。"""
         from types import SimpleNamespace
 
-        monkeypatch.setattr("common.rate_limiter.time", SimpleNamespace(sleep=fn, time=time.time))
+        monkeypatch.setattr(
+            "common.rate_limiter.time",
+            SimpleNamespace(sleep=fn, monotonic=time.monotonic, time=time.time),
+        )
 
     def test_slot_backoff_interrupt_does_not_leak_permit(self, monkeypatch):
         """退避期间 KeyboardInterrupt：尚未拿槽，permit 必须完好。"""
         rl = RateLimiter(max_concurrent=1, backoff_base=1.0, backoff_cap=1.0, backoff_window=30.0)
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
 
         def boom(_seconds):
             raise KeyboardInterrupt("interrupted during backoff")
@@ -296,7 +299,7 @@ class TestP1BackoffPermitLeak:
     def test_acquire_backoff_interrupt_does_not_leak_permit(self, monkeypatch):
         """acquire() 路径同样：退避中断不占槽。"""
         rl = RateLimiter(max_concurrent=1, backoff_base=1.0, backoff_cap=1.0, backoff_window=30.0)
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
 
         def boom(_seconds):
             raise KeyboardInterrupt("interrupted during backoff")
@@ -310,7 +313,7 @@ class TestP1BackoffPermitLeak:
     def test_backoff_sleep_happens_before_holding_slot(self, monkeypatch):
         """退避 sleep 期间不应持有 permit（旧实现把并发压到 ~1）。"""
         rl = RateLimiter(max_concurrent=1, backoff_base=0.05, backoff_cap=0.05, backoff_window=30.0)
-        rl._backoff_state["eastmoney"] = (time.time(), 1)
+        rl._backoff_state["eastmoney"] = (time.monotonic(), 1)
         observed: list[int] = []
 
         def recording_sleep(seconds):

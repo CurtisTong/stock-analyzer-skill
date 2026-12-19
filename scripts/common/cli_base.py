@@ -202,7 +202,18 @@ def emit_error(message: str, json_output: bool, *, code: str = "no_data", exit_c
 # 行情降级链里表示「取数失败」的事件（见 DataFetcherManager._record_fallback）。
 # 出现任一即视为探测不可用（未知）；只有纯 "empty" 事件才说明接口正常但查无标的。
 _PROBE_FAILURE_EVENTS = frozenset(
-    {"error", "429", "429_retry", "http_error", "timeout", "network", "risk_group_cooldown"}
+    {
+        "error",
+        "429",
+        "429_retry",
+        "http_error",
+        "timeout",
+        "network",
+        "risk_group_cooldown",
+        "circuit_open",
+        "rate_limiter_skip",
+        "not_handled",
+    }
 )
 
 

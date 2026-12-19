@@ -106,21 +106,31 @@ def get(key: str, ttl_seconds: int) -> Optional[bytes]:
     """读取缓存，TTL 超时返回 None。
 
     v2.4.0: TTL 加抖动（+0~10%），防止大量缓存同时过期（雪崩）。
+    多进程共享目录时文件可能在 exists/stat/read 之间被清理，统一按缓存未命中
+    处理（不能把 FileNotFoundError 冒泡成取数失败）。
     """
     _validate_key(key)
     _ensure_dir()
     f = CACHE_DIR / f"{key}.cache"
-    if not f.exists():
+    try:
+        mtime = f.stat().st_mtime
+    except FileNotFoundError:
         return None
     # TTL 抖动：基于 key 的确定性偏移（0~10%），避免雪崩
     # 用 hashlib.sha256 替代内置 hash()，后者受 PYTHONHASHSEED 随机化影响，
     # 跨进程/重启抖动值不一致，与"确定性偏移"目标矛盾
     jitter = (int(hashlib.sha256(key.encode()).hexdigest(), 16) % 100) / 1000.0
     effective_ttl = ttl_seconds * (1 + jitter)
-    if time.time() - f.stat().st_mtime > effective_ttl:
-        f.unlink(missing_ok=True)
+    if time.time() - mtime > effective_ttl:
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
         return None
-    return f.read_bytes()
+    try:
+        return f.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def put(key: str, data: bytes) -> None:

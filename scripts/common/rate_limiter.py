@@ -19,9 +19,8 @@ interrupt 不再泄漏 permit，也不再持槽 sleep 压垮并发。
 - (2026-11-29) ``min_interval``：同一 provider 两次请求之间的最小间隔，
   用于全市场批量抓取时显式限速（对应调研报告「批量逐股 sleep」）。
   默认 0（行为不变），可按 provider 覆盖。
-- 时钟口径：新增的 ``min_interval`` 节流用 ``time.monotonic()``；既有的
-  429 退避（``_backoff_state``）仍是 ``time.time()``（历史实现，本次未改，
-  避免影响既有测试与监控口径）。
+- 时钟口径：``min_interval`` 节流与 429 退避（``_backoff_state``）统一使用
+  ``time.monotonic()``，不受系统校时（NTP）跳变影响。
 
 线程安全：所有内部状态用 threading.Lock 保护。
 """
@@ -129,7 +128,7 @@ class RateLimiter:
             if state is None:
                 return 0.0
             last_429_time, consecutive = state
-            elapsed = time.time() - last_429_time
+            elapsed = time.monotonic() - last_429_time
             if elapsed >= self.backoff_window:
                 self._backoff_state.pop(provider, None)
                 return 0.0
@@ -205,14 +204,14 @@ class RateLimiter:
         with self._backoff_lock:
             state = self._backoff_state.get(provider)
             if state is None:
-                self._backoff_state[provider] = (time.time(), 1)
+                self._backoff_state[provider] = (time.monotonic(), 1)
             else:
                 last_time, consecutive = state
                 # 若距上次第 1 次 429 超过窗口，重置计数
-                if time.time() - last_time > self.backoff_window:
-                    self._backoff_state[provider] = (time.time(), 1)
+                if time.monotonic() - last_time > self.backoff_window:
+                    self._backoff_state[provider] = (time.monotonic(), 1)
                 else:
-                    self._backoff_state[provider] = (time.time(), consecutive + 1)
+                    self._backoff_state[provider] = (time.monotonic(), consecutive + 1)
 
     @contextmanager
     def slot(self, provider: str) -> Iterator[None]:
@@ -256,7 +255,7 @@ class RateLimiter:
             if state is None:
                 return False
             last_429_time, _consecutive = state
-            return (time.time() - last_429_time) < self.backoff_window
+            return (time.monotonic() - last_429_time) < self.backoff_window
 
     def reset(self, provider: str = "") -> None:
         """重置 provider（或全部）的限流状态，主要用于测试。"""
@@ -275,7 +274,7 @@ class RateLimiter:
         """返回当前限流状态（用于监控/调试）。"""
         with self._backoff_lock:
             backoff_state = {
-                p: {"consecutive_429": c, "elapsed": time.time() - t} for p, (t, c) in self._backoff_state.items()
+                p: {"consecutive_429": c, "elapsed": time.monotonic() - t} for p, (t, c) in self._backoff_state.items()
             }
         with self._pace_lock:
             next_allowed = dict(self._next_allowed)
