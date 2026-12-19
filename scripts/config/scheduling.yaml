@@ -10,14 +10,14 @@ slots:
     title: "隔夜外盘"
     who: "宏观"
     slot_minutes: 3
-    content_owner: "待定（宏观）"
-    runner_state: not_connected
-    runner_note: "未接"
-    runner_command: null
-    deadline: "08:00"
+    content_owner: "runner（隔夜外盘）"
+    runner_state: owner
+    runner_note: "`overnight_external`（隔夜外盘落盘/按需推内容）"
+    runner_command: ["scripts/dev/overnight_external.py"]
+    deadline: "07:50"
     require_data_date: false
     backfill_at: null
-    notes: "美股指数当前 degraded；内容权未定前 runner 不接"
+    notes: "美股/VIX 可选源失败只标注 degraded，不阻塞后续槽位"
   - name: backfill_prev_day
     at: "08:00"
     title: "上一交易日兜底"
@@ -31,45 +31,45 @@ slots:
     require_data_date: false
     backfill_at: null
     notes: "必须早于 08:45"
-  - name: premarket_probe
+  - name: premarket
     at: "08:45"
     title: "盘前策略卡"
     who: "宏观"
     slot_minutes: 5
-    content_owner: "DSH schedule（宏观）"
-    runner_state: probe
-    runner_note: "`premarket_probe` 探针（Qu 取数冒烟）"
-    runner_command: ["scripts/quote.py", "sh000001,sz399001,sh000300", "-j"]
+    content_owner: "runner（盘前策略卡）"
+    runner_state: owner
+    runner_note: "`premarket`（盘前策略卡落盘/按需推内容；DSH 旧调度已清空并移交）"
+    runner_command: ["scripts/dev/premarket_card.py"]
     deadline: "09:15"
     require_data_date: false
     backfill_at: null
-    notes: "内容权在 DSH，runner 只跑取数探针，不推送"
+    notes: "DSH active=0 已核验；runner 接管盘前策略卡，数据缺失显式降级"
   - name: gap_check
     at: "09:30"
     title: "跳空检查 + breadth"
     who: "操盘/宏观"
     slot_minutes: 5
-    content_owner: "待定（DSH 现有）"
+    content_owner: "待定（需 portfolio.json/条件单输入）"
     runner_state: not_connected
-    runner_note: "未接"
+    runner_note: "未接（前提未就绪）"
     runner_command: null
     deadline: "10:00"
     require_data_date: false
     backfill_at: null
-    notes: "quote 带不出宽度，需单独调 `market_breadth.py`"
+    notes: "quote 带不出宽度；portfolio.json 就绪前只能跑条件单，暂不接 runner"
   - name: tail_decision
     at: "14:30"
     title: "尾盘决策 + breadth"
     who: "操盘/宏观"
     slot_minutes: 5
-    content_owner: "待定（DSH 现有）"
+    content_owner: "待定（需 portfolio.json/条件单输入）"
     runner_state: not_connected
-    runner_note: "未接"
+    runner_note: "未接（前提未就绪）"
     runner_command: null
     deadline: "15:00"
     require_data_date: false
     backfill_at: null
-    notes: ""
+    notes: "portfolio.json 就绪前只能跑条件单，暂不接 runner"
   - name: close_snapshot
     at: "15:05"
     title: "收盘快照（合并 job）"
@@ -88,63 +88,63 @@ slots:
     title: "止损复核"
     who: "操盘"
     slot_minutes: 10
-    content_owner: "待定（DSH 现有）"
+    content_owner: "待定（需 portfolio.json）"
     runner_state: not_connected
-    runner_note: "未接"
+    runner_note: "未接（前提未就绪）"
     runner_command: null
     deadline: "15:30"
     require_data_date: false
     backfill_at: null
-    notes: "与条件单判定分开，口径不同"
+    notes: "与条件单判定分开；portfolio.json 就绪前暂不接 runner"
   - name: screener
     at: "16:30"
     title: "全池选股"
     who: "策略"
     slot_minutes: 35
-    content_owner: "待定（策略建议 runner/P1）"
-    runner_state: not_connected
-    runner_note: "未接"
-    runner_command: null
+    content_owner: "runner（策略选股）"
+    runner_state: owner
+    runner_note: "`screener`（scheduled_job 落盘，不发群）"
+    runner_command: ["scripts/dev/scheduled_job.py", "--name", "screener", "scripts/screener.py", "--strategy", "balanced", "--top", "10", "--snapshot", "-j"]
     deadline: "19:00"
     require_data_date: true
-    backfill_at: "08:00"
-    notes: "16:00–19:00 探测窗口，幂等键以 16:30 首槽为准；末根日期齐才跑"
+    backfill_at: null
+    notes: "16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底"
   - name: backtest
     at: "17:00"
     title: "OOS 回测"
     who: "策略"
     slot_minutes: 15
-    content_owner: "待定（策略）"
-    runner_state: not_connected
-    runner_note: "未接"
-    runner_command: null
-    deadline: "17:30"
+    content_owner: "runner（策略回测）"
+    runner_state: owner
+    runner_note: "`backtest`（scheduled_job 落盘，不发群）"
+    runner_command: ["scripts/dev/scheduled_job.py", "--name", "backtest", "scripts/backtest.py", "--strategy", "balanced", "--walk-forward", "--train-weights", "-j"]
+    deadline: "17:45"
     require_data_date: true
     backfill_at: null
-    notes: "落文件不推送"
+    notes: "落 scripts/data/scheduled/backtest.json，不推送"
   - name: factor_ic
     at: "17:30"
     title: "因子 IC"
     who: "策略"
     slot_minutes: 5
-    content_owner: "待定（策略）"
-    runner_state: not_connected
-    runner_note: "未接"
-    runner_command: null
+    content_owner: "runner（因子 IC）"
+    runner_state: owner
+    runner_note: "`factor_ic`（scheduled_job 落盘，不发群）"
+    runner_command: ["scripts/dev/scheduled_job.py", "--name", "factor_ic", "scripts/factor_ic.py", "--strategy", "balanced", "--days", "120", "-j"]
     deadline: "18:00"
     require_data_date: true
     backfill_at: null
-    notes: "落文件不推送"
+    notes: "落 scripts/data/scheduled/factor_ic.json，不推送"
   - name: post_review
     at: "18:30"
     title: "盘后复盘"
     who: "宏观"
     slot_minutes: 10
-    content_owner: "待定（DSH 现有）"
-    runner_state: not_connected
-    runner_note: "未接"
-    runner_command: null
-    deadline: "19:00"
-    require_data_date: true
-    backfill_at: "08:00"
-    notes: ""
+    content_owner: "runner（盘后复盘）"
+    runner_state: owner
+    runner_note: "`post_review`（读取 15:05 快照落盘/按需推内容）"
+    runner_command: ["scripts/dev/post_review.py"]
+    deadline: "19:15"
+    require_data_date: false
+    backfill_at: null
+    notes: "复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数"

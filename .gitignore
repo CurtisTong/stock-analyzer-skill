@@ -64,6 +64,13 @@ scripts/data/securities_codes.txt
 scripts/data/all_stocks.json
 scripts/data/market_snapshot.json
 scripts/data/close_snapshot.json
+scripts/data/premarket_card.md
+scripts/data/scheduled/
+scripts/data/post_review_card.md
+scripts/data/post_review_card.json
+scripts/data/overnight_external.md
+scripts/data/overnight_external.json
+scripts/data/premarket_card.json
 scripts/data/macro_snapshot.json
 scripts/data/strategy_performance.json
 # 宏观历史快照（scripts/strategies/macro/history.py 生成，运行时产物）

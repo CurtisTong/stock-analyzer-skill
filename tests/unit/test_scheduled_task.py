@@ -330,15 +330,24 @@ def test_kline_empty_result_exits_nonzero_with_json(monkeypatch, capsys):
 
 
 def test_premarket_slot_is_registered():
-    """08:45 盘前探针（DSH owner）+ 15:05 收盘快照（runner owner）。"""
+    """08:45 盘前策略卡 + 15:05 收盘快照均由 runner 接管（DSH active=0）。"""
     names = [t.name for t in st.TASKS]
-    assert names == ["premarket_probe", "close_snapshot"], f"实际 {names}"
-    task = next(t for t in st.TASKS if t.name == "premarket_probe")
+    assert names == [
+        "overnight_external",
+        "premarket",
+        "close_snapshot",
+        "screener",
+        "backtest",
+        "factor_ic",
+        "post_review",
+    ], f"实际 {names}"
+    task = next(t for t in st.TASKS if t.name == "premarket")
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
     assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
-    assert task.backfill_at is None, "盘前探针不做次日兜底"
-    assert task.name.endswith("_probe"), "内容权在 DSH，runner 侧只能是探针"
+    assert task.backfill_at is None, "盘前策略卡不做历史日兜底"
+    assert task.probe is False
+    assert Path(task.command[1]).name == "premarket_card.py"
     close_task = next(t for t in st.TASKS if t.name == "close_snapshot")
     assert close_task.at == "15:05"
     assert close_task.probe is False, "内容权移交给 runner 后不再按 probe 抑制"
@@ -346,7 +355,7 @@ def test_premarket_slot_is_registered():
 
 
 def test_premarket_runs_on_trading_day_after_slot(tmp_path: Path):
-    task = st.TASKS[0]
+    task = next(t for t in st.TASKS if t.name == "premarket")
     now = _at("2026-11-20", 8, 50)
     assert st.decide(task, now, {}, trading=True) == "run"
     # 08:44 未到点
@@ -483,7 +492,7 @@ def test_slots_config_valid_and_tasks_derived():
     assert names == [
         "overnight_external",
         "backfill_prev_day",
-        "premarket_probe",
+        "premarket",
         "gap_check",
         "tail_decision",
         "close_snapshot",
@@ -496,12 +505,38 @@ def test_slots_config_valid_and_tasks_derived():
     assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
     assert len(set(names)) == len(names), "槽位名必须唯一"
     expected_tasks = [s["name"] for s in slots if s.get("runner_command")]
-    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe", "close_snapshot"]
+    assert (
+        [t.name for t in st.TASKS]
+        == expected_tasks
+        == [
+            "overnight_external",
+            "premarket",
+            "close_snapshot",
+            "screener",
+            "backtest",
+            "factor_ic",
+            "post_review",
+        ]
+    )
     assert [t.name for t in st.build_tasks(slots)] == expected_tasks
 
 
 def test_validate_slots_rejects_duplicate_and_invalid_ownership():
-    probe = dict(st.SLOTS[2])
+    probe = {
+        "name": "demo_probe",
+        "at": "08:45",
+        "title": "demo",
+        "who": "test",
+        "slot_minutes": 5,
+        "content_owner": "DSH",
+        "runner_state": "probe",
+        "runner_note": "probe",
+        "runner_command": ["scripts/quote.py", "-j"],
+        "deadline": "09:15",
+        "require_data_date": False,
+        "backfill_at": None,
+        "notes": "",
+    }
     with pytest.raises(ValueError, match="name 重复|时点重复"):
         st.validate_slots([probe, dict(probe)])
 
@@ -555,18 +590,19 @@ def test_scheduling_docs_tables_match_config():
 def test_main_slots_lists_all_planned_slots(capsys):
     assert st.main(["--slots"]) == st.EXIT_OK
     out = capsys.readouterr().out
-    assert "premarket_probe" in out
+    assert "close_snapshot" in out
     assert "screener" in out
     assert "not_connected" in out
     assert "mechanism" in out
 
 
 def test_tick_dry_run_with_real_tasks_writes_nothing(tmp_path: Path, capsys):
-    """dry-run 只打印，不执行探针命令、不写状态文件。"""
+    """dry-run 只打印，不执行预授权命令、不写状态文件。"""
     now = _at("2026-11-20", 8, 50)
-    assert st.tick(now, st.TASKS, tmp_path, dry_run=True) == st.EXIT_OK
+    premarket = next(t for t in st.TASKS if t.name == "premarket")
+    assert st.tick(now, (premarket,), tmp_path, dry_run=True) == st.EXIT_OK
     out = capsys.readouterr().out
-    assert "DRY-RUN premarket_probe" in out
+    assert "DRY-RUN premarket" in out
     assert not tmp_path.exists() or not any(tmp_path.iterdir())
 
 
@@ -711,3 +747,271 @@ def test_close_snapshot_main_handles_failure(tmp_path: Path, monkeypatch, capsys
     assert cs.main(["--output", str(tmp_path / "x.json")]) == 3
     captured = capsys.readouterr()
     assert "close_snapshot 失败" in captured.err
+
+
+# ---------- P0：盘前策略卡 ----------
+
+
+def test_premarket_card_capture_render_and_degrade(tmp_path: Path):
+    from dev import premarket_card as pc
+
+    def fake_analyze(**kwargs):
+        assert kwargs == {
+            "fetch_portfolio": False,
+            "fetch_rotation": False,
+            "fetch_northbound": False,
+        }
+        return {
+            "as_of": "2026-12-20T08:45:00",
+            "regime": "sideways",
+            "regime_label_zh": "震荡",
+            "regime_confidence": "medium",
+            "index_code": "sh000300",
+            "index_change_pct": 0.12,
+            "data_quality": {"degraded_fields": ["macro"]},
+        }
+
+    def fake_quotes(codes):
+        assert codes == pc.OVERNIGHT_CODES
+        return [
+            {"code": "us:^gspc", "name": "标普500", "price": 5000.0, "change_pct": 0.5},
+            {"code": "us:^vix", "name": "VIX", "price": 18.0, "change_pct": -2.0},
+        ]
+
+    out_json = tmp_path / "card.json"
+    out_md = tmp_path / "card.md"
+    rec = pc.capture_card(
+        out_json,
+        out_md,
+        analyze_fn=fake_analyze,
+        quotes_fn=fake_quotes,
+        now=datetime(2026, 12, 20, 8, 45),
+    )
+    assert rec["slot"] == "premarket" and rec["slot_at"] == "08:45"
+    assert rec["overnight"][0]["code"] == "us:^gspc"
+    md = out_md.read_text(encoding="utf-8")
+    assert "# 08:45 盘前策略卡" in md
+    assert "标普500" in md and "数据降级字段" in md
+    assert json.loads(out_json.read_text(encoding="utf-8"))["markdown"] == rec["markdown"]
+    assert "不构成投资建议" in md
+
+
+def test_premarket_card_quotes_failure_does_not_block(tmp_path: Path):
+    from dev import premarket_card as pc
+
+    def fake_analyze(**kwargs):
+        return {
+            "as_of": "2026-12-20T08:45:00",
+            "regime": "unknown",
+            "regime_label_zh": "未知",
+            "regime_confidence": "low",
+            "data_quality": {"degraded_fields": ["index"]},
+        }
+
+    def bad_quotes(codes):
+        raise RuntimeError("yfinance 429")
+
+    rec = pc.capture_card(
+        tmp_path / "c.json",
+        tmp_path / "c.md",
+        analyze_fn=fake_analyze,
+        quotes_fn=bad_quotes,
+        now=datetime(2026, 12, 20, 8, 45),
+    )
+    assert rec["overnight"] == []
+    assert "yfinance 429" in rec["overnight_error"]
+    assert "隔夜外盘数据不可用" in rec["markdown"]
+
+
+def test_premarket_and_close_snapshot_reject_historical_target_date(tmp_path: Path, monkeypatch):
+    from dev import close_snapshot as cs
+    from dev import premarket_card as pc
+
+    monkeypatch.setenv("TARGET_DATE", "2026-12-19")
+    with pytest.raises(ValueError, match="不支持历史日回补"):
+        pc.capture_card(
+            tmp_path / "c.json",
+            tmp_path / "c.md",
+            analyze_fn=lambda **kwargs: {},
+            quotes_fn=lambda codes: [],
+            now=datetime(2026, 12, 20, 8, 45),
+        )
+    with pytest.raises(ValueError, match="不支持历史日回补"):
+        cs.capture_snapshot(
+            tmp_path / "s.json",
+            analyze_fn=lambda **kwargs: {},
+            now=datetime(2026, 12, 20, 15, 5),
+        )
+
+
+# ---------- P1：close_snapshot 消费者契约 / freshness ----------
+
+
+def _write_snapshot(path: Path, captured_at: str = "2026-12-20T15:05:00+08:00", target_date: str = "2026-12-20"):
+    payload = {
+        "as_of": captured_at,
+        "regime": "sideways",
+        "regime_label_zh": "震荡",
+        "regime_confidence": "medium",
+        "index_code": "sh000300",
+        "index_change_pct": 0.12,
+        "data_quality": {"degraded_fields": []},
+    }
+    path.write_text(
+        json.dumps(
+            {
+                "slot": "close_snapshot",
+                "slot_at": "15:05",
+                "target_date": target_date,
+                "captured_at": captured_at,
+                "source": "test",
+                "payload": payload,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return payload
+
+
+def test_load_close_snapshot_valid_and_freshness(tmp_path: Path):
+    from data import close_snapshot as snap
+
+    path = tmp_path / "close_snapshot.json"
+    payload = _write_snapshot(path)
+    res = snap.load_close_snapshot(path, now=datetime(2026, 12, 20, 16, 0), expected_date="2026-12-20")
+    assert res["ok"] is True and res["stale"] is False
+    assert res["payload"] == payload
+    assert res["age_hours"] == 0.917
+
+    stale = snap.load_close_snapshot(path, now=datetime(2026, 12, 22, 9, 0))
+    assert stale["ok"] is False and stale["stale"] is True and stale["reason"].startswith("stale:")
+    mismatch = snap.load_close_snapshot(path, now=datetime(2026, 12, 20, 16, 0), expected_date="2026-12-19")
+    assert mismatch["ok"] is False and mismatch["reason"].startswith("date_mismatch:")
+    missing = snap.load_close_snapshot(tmp_path / "absent.json")
+    assert missing["ok"] is False and missing["reason"] == "missing"
+
+
+def test_load_close_snapshot_rejects_malformed(tmp_path: Path):
+    from data import close_snapshot as snap
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    assert snap.load_close_snapshot(bad)["reason"].startswith("invalid_json:")
+    bad.write_text(json.dumps({"slot": "wrong", "slot_at": "15:05", "captured_at": "x", "source": "t", "payload": {}}))
+    assert snap.load_close_snapshot(bad)["reason"] == "slot_mismatch"
+
+
+def test_market_anchor_from_close_snapshot_reuses_payload(tmp_path: Path, monkeypatch, capsys):
+    import market_anchor
+
+    path = tmp_path / "close_snapshot.json"
+    payload = _write_snapshot(path)
+    called = []
+    monkeypatch.setattr(market_anchor, "analyze", lambda **kwargs: called.append(kwargs) or {})
+    monkeypatch.setattr(
+        "dev.clock.market_now",
+        lambda: datetime(2026, 12, 20, 16, 0).replace(
+            tzinfo=__import__("datetime").timezone(__import__("datetime").timedelta(hours=8))
+        ),
+    )
+    monkeypatch.setattr("sys.argv", ["market_anchor.py", "--from-close-snapshot", "--close-snapshot", str(path), "-j"])
+    market_anchor.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out == payload
+    assert called == [], "命中快照时不得重新取数"
+
+    missing = tmp_path / "missing.json"
+    monkeypatch.setattr(
+        "sys.argv", ["market_anchor.py", "--from-close-snapshot", "--close-snapshot", str(missing), "-j"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        market_anchor.main()
+    assert exc.value.code == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["error"].startswith("close_snapshot 不可用")
+    assert out["data_quality"]["conclusions_allowed"] is False
+
+
+def test_content_push_skips_without_env(monkeypatch, capsys):
+    from dev import webhook
+
+    monkeypatch.delenv(webhook.CONTENT_WEBHOOK_ENV, raising=False)
+    assert webhook.push_content("hello") is False
+    assert "未配置" in capsys.readouterr().out
+
+
+def test_content_push_sends_when_env_configured(monkeypatch):
+    from dev import webhook
+
+    calls = []
+    monkeypatch.setenv(webhook.CONTENT_WEBHOOK_ENV, "https://example.invalid/content")
+    monkeypatch.setattr(webhook, "send_text_webhook", lambda msg, url, timeout=5.0: calls.append((msg, url)) or True)
+    assert webhook.push_content("盘前卡正文") is True
+    assert calls == [("盘前卡正文", "https://example.invalid/content")]
+
+
+# ---------- P1：其余无持仓槽位脚本 ----------
+
+
+def test_overnight_external_capture_and_render(tmp_path: Path):
+    from dev import overnight_external as oe
+
+    rec = oe.capture(
+        tmp_path / "o.json",
+        tmp_path / "o.md",
+        quotes_fn=lambda codes: [{"code": "us:^gspc", "name": "标普500", "price": 5000.0, "change_pct": 0.5}],
+        now=datetime(2026, 12, 20, 7, 20),
+    )
+    assert rec["slot"] == "overnight_external"
+    assert "标普500" in rec["markdown"]
+    assert json.loads((tmp_path / "o.json").read_text(encoding="utf-8"))["quotes"][0]["code"] == "us:^gspc"
+
+
+def test_post_review_reuses_fresh_snapshot_and_rejects_missing(tmp_path: Path, capsys):
+    from dev import post_review as pr
+
+    snap_path = tmp_path / "close_snapshot.json"
+    _write_snapshot(snap_path)
+    out_json = tmp_path / "post.json"
+    out_md = tmp_path / "post.md"
+    record, error = pr.build_review(out_json, out_md, snapshot_path=snap_path, now=datetime(2026, 12, 20, 18, 30))
+    assert error == "" and record is not None
+    assert "收盘快照摘要" in out_md.read_text(encoding="utf-8")
+    assert "数据来自 15:05 收盘快照" in record["markdown"]
+
+    assert (
+        pr.main(
+            [
+                "--output-json",
+                str(tmp_path / "p2.json"),
+                "--output-md",
+                str(tmp_path / "p2.md"),
+                "--snapshot",
+                str(tmp_path / "absent.json"),
+            ]
+        )
+        == 2
+    )
+    assert "DATA-NOT-READY" in capsys.readouterr().out
+
+
+def test_scheduled_job_writes_stdout_and_stderr(tmp_path: Path):
+    from dev import scheduled_job as sj
+
+    rc = sj.run_job("demo_help", "scripts/dev/close_snapshot.py", ["--help"], output_dir=tmp_path)
+    assert rc == 0
+    assert (tmp_path / "demo_help.out").exists() or (tmp_path / "demo_help.json").exists()
+    assert (tmp_path / "demo_help.log").exists()
+    with pytest.raises(ValueError, match="必须位于 scripts"):
+        sj.run_job("bad", "../README.md", [], output_dir=tmp_path)
+
+
+def test_all_runner_commands_target_existing_scripts():
+    for task in st.TASKS:
+        assert Path(task.command[1]).is_file(), f"{task.name}: 缺少 {task.command[1]}"
+    # scheduled_job 的第二段目标脚本也必须在 scripts/ 下存在（跳过 --name <name> 与包装器）
+    for slot in st.SLOTS:
+        cmd = slot.get("runner_command") or []
+        if cmd and cmd[0] == "scripts/dev/scheduled_job.py":
+            assert cmd[3].startswith("scripts/") and (st._REPO_ROOT / cmd[3]).is_file()

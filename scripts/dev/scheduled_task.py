@@ -55,6 +55,10 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _SCRIPTS_DIR.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from webhook import ALERT_WEBHOOK_ENV, WEBHOOK_ENV, send_text_webhook  # noqa: E402
 
 from common.exceptions.silent_fallback import log_silent_fallback  # noqa: E402
 from data.config import (  # noqa: E402
@@ -117,7 +121,7 @@ SCHEDULING_CONFIG = _HERE / "config" / "scheduling.yaml"
 RUNNER_STATES = frozenset({"probe", "owner", "not_connected", "mechanism"})
 _PROBE_SUFFIX = "_probe"
 BACKFILL_DEADLINE = "08:45"
-WEBHOOK_ENV = "STOCK_SCHEDULER_WEBHOOK_URL"
+ALERT_WEBHOOK_ENV = ALERT_WEBHOOK_ENV
 
 
 def parse_hhmm(value: str) -> dtime:
@@ -415,22 +419,8 @@ def decide(
 
 
 def _send_webhook(message: str, url: str, timeout: float = 5.0) -> bool:
-    """发送企业微信/钉钉兼容的 text webhook；仅由显式 --push + 环境变量启用。"""
-    import json
-    import urllib.request
-
-    payload = json.dumps({"msgtype": "text", "text": {"content": message}}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-    except (OSError, ValueError) as exc:
-        print(f"WARN push 发送失败: {exc}", flush=True)
-        return False
-    if not 200 <= status < 300:
-        print(f"WARN push HTTP {status}: {message}", flush=True)
-        return False
-    return True
+    """发送兼容企业微信/钉钉的 text webhook（委托 webhook.send_text_webhook）。"""
+    return send_text_webhook(message, url, timeout=timeout)
 
 
 def _notify(message: str, enable_push: bool) -> None:

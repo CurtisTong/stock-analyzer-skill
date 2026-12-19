@@ -24,6 +24,10 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _SCRIPTS_DIR.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from webhook import push_content  # noqa: E402
 
 DEFAULT_OUTPUT = _SCRIPTS_DIR / "data" / "close_snapshot.json"
 logger = logging.getLogger(__name__)
@@ -43,12 +47,18 @@ def capture_snapshot(
         fn = analyze
     else:
         fn = analyze_fn
+    captured = now or datetime.now()
+    target_date = os.environ.get("TARGET_DATE", "")
+    if target_date and target_date != captured.date().isoformat():
+        raise ValueError(
+            f"close_snapshot 不支持历史日回补：TARGET_DATE={target_date} 与当前日 {captured.date().isoformat()} 不一致"
+        )
     payload = fn(fetch_portfolio=False)
     record = {
         "slot": "close_snapshot",
         "slot_at": "15:05",
-        "target_date": os.environ.get("TARGET_DATE", ""),
-        "captured_at": (now or datetime.now()).isoformat(timespec="seconds"),
+        "target_date": target_date,
+        "captured_at": captured.isoformat(timespec="seconds"),
         "source": "market_anchor.analyze(fetch_portfolio=False)",
         "payload": payload,
     }
@@ -57,6 +67,23 @@ def capture_snapshot(
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(output)
     return record
+
+
+def render_card(record: dict[str, Any]) -> str:
+    """生成收盘快照正文（供日志/内容 webhook 消费）。"""
+    payload = record.get("payload") or {}
+    dq = payload.get("data_quality") or {}
+    lines = [
+        f"# 收盘快照 {record.get('target_date') or record.get('captured_at', '')[:10]}（{record.get('slot_at')}）",
+        f"> 生成时间：{record.get('captured_at')} | 来源：{record.get('source')}",
+        "",
+        f"- 市场状态：{payload.get('regime_label_zh', '未知')} ({payload.get('regime', 'unknown')})，"
+        f"置信度 {payload.get('regime_confidence', 'unknown')}",
+        f"- 指数：{payload.get('index_code', '-')} {payload.get('index_change_pct', '-')}%",
+        f"- 降级字段：{dq.get('degraded_fields') or []}",
+        "> AI 辅助生成，仅供参考，不构成投资建议。",
+    ]
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         f"regime={payload.get('regime')} degraded={degraded} output={args.output}",
         flush=True,
     )
+    push_content(render_card(record))
     return 0
 
 

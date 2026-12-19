@@ -112,17 +112,17 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 <!-- BEGIN GENERATED: slots -->
 | 时点 | 任务 | 谁 | 槽位 | 备注 |
 |---|---|---|---|---|
-| 07:20 | 隔夜外盘 | 宏观 | 3min | 美股指数当前 degraded；内容权未定前 runner 不接 |
+| 07:20 | 隔夜外盘 | 宏观 | 3min | 美股/VIX 可选源失败只标注 degraded，不阻塞后续槽位 |
 | 08:00 | 上一交易日兜底 | runner | 5min | 必须早于 08:45 |
-| 08:45 | 盘前策略卡 | 宏观 | 5min | 内容权在 DSH，runner 只跑取数探针，不推送 |
-| 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | quote 带不出宽度，需单独调 `market_breadth.py` |
-| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min |  |
+| 08:45 | 盘前策略卡 | 宏观 | 5min | DSH active=0 已核验；runner 接管盘前策略卡，数据缺失显式降级 |
+| 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | quote 带不出宽度；portfolio.json 就绪前只能跑条件单，暂不接 runner |
+| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min | portfolio.json 就绪前只能跑条件单，暂不接 runner |
 | 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧调度已清空 |
-| 15:10 | 止损复核 | 操盘 | 10min | 与条件单判定分开，口径不同 |
-| 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口，幂等键以 16:30 首槽为准；末根日期齐才跑 |
-| 17:00 | OOS 回测 | 策略 | 15min | 落文件不推送 |
-| 17:30 | 因子 IC | 策略 | 5min | 落文件不推送 |
-| 18:30 | 盘后复盘 | 宏观 | 10min |  |
+| 15:10 | 止损复核 | 操盘 | 10min | 与条件单判定分开；portfolio.json 就绪前暂不接 runner |
+| 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底 |
+| 17:00 | OOS 回测 | 策略 | 15min | 落 scripts/data/scheduled/backtest.json，不推送 |
+| 17:30 | 因子 IC | 策略 | 5min | 落 scripts/data/scheduled/factor_ic.json，不推送 |
+| 18:30 | 盘后复盘 | 宏观 | 10min | 复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数 |
 <!-- END GENERATED: slots -->
 
 ## 7. 槽位归属表（一个槽只允许一个内容 owner）
@@ -139,33 +139,35 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 <!-- BEGIN GENERATED: owners -->
 | 时点 | 任务 | 内容 owner | runner 侧 | 幂等键 |
 |---|---|---|---|---|
-| 07:20 | 隔夜外盘 | 待定（宏观） | 未接 | `{date}__overnight_external__0720` |
+| 07:20 | 隔夜外盘 | runner（隔夜外盘） | `overnight_external`（隔夜外盘落盘/按需推内容） | `{date}__overnight_external__0720` |
 | 08:00 | 上一交易日兜底 | runner（兜底机制） | 通用兜底（不作为独立内容槽） | `{date}__backfill_prev_day__0800` |
-| 08:45 | 盘前策略卡 | DSH schedule（宏观） | `premarket_probe` 探针（Qu 取数冒烟） | `{date}__premarket_probe__0845` |
-| 09:30 | 跳空检查 + breadth | 待定（DSH 现有） | 未接 | `{date}__gap_check__0930` |
-| 14:30 | 尾盘决策 + breadth | 待定（DSH 现有） | 未接 | `{date}__tail_decision__1430` |
+| 08:45 | 盘前策略卡 | runner（盘前策略卡） | `premarket`（盘前策略卡落盘/按需推内容；DSH 旧调度已清空并移交） | `{date}__premarket__0845` |
+| 09:30 | 跳空检查 + breadth | 待定（需 portfolio.json/条件单输入） | 未接（前提未就绪） | `{date}__gap_check__0930` |
+| 14:30 | 尾盘决策 + breadth | 待定（需 portfolio.json/条件单输入） | 未接（前提未就绪） | `{date}__tail_decision__1430` |
 | 15:05 | 收盘快照（合并 job） | runner（收盘快照） | `close_snapshot`（合并快照落盘；DSH 旧调度已移除并移交） | `{date}__close_snapshot__1505` |
-| 15:10 | 止损复核 | 待定（DSH 现有） | 未接 | `{date}__stop_review__1510` |
-| 16:30 | 全池选股 | 待定（策略建议 runner/P1） | 未接 | `{date}__screener__1630` |
-| 17:00 | OOS 回测 | 待定（策略） | 未接 | `{date}__backtest__1700` |
-| 17:30 | 因子 IC | 待定（策略） | 未接 | `{date}__factor_ic__1730` |
-| 18:30 | 盘后复盘 | 待定（DSH 现有） | 未接 | `{date}__post_review__1830` |
+| 15:10 | 止损复核 | 待定（需 portfolio.json） | 未接（前提未就绪） | `{date}__stop_review__1510` |
+| 16:30 | 全池选股 | runner（策略选股） | `screener`（scheduled_job 落盘，不发群） | `{date}__screener__1630` |
+| 17:00 | OOS 回测 | runner（策略回测） | `backtest`（scheduled_job 落盘，不发群） | `{date}__backtest__1700` |
+| 17:30 | 因子 IC | runner（因子 IC） | `factor_ic`（scheduled_job 落盘，不发群） | `{date}__factor_ic__1730` |
+| 18:30 | 盘后复盘 | runner（盘后复盘） | `post_review`（读取 15:05 快照落盘/按需推内容） | `{date}__post_review__1830` |
 <!-- END GENERATED: owners -->
 
-**当前结论**：08:45 内容权仍在 DSH（宏观那条 prompt 已带首行生成时间与交接），
-runner 只跑 `premarket_probe` 探针（不发群）。15:05 的 DSH 旧调度已于 2026-12-19
-清空（`~/.dsh/storages/schedule.json` 无 active 任务），内容权已移交给 runner：
-`close_snapshot`（`runner_state=owner`）在 15:05 执行 `scripts/dev/close_snapshot.py`，
-一次取数落 `scripts/data/close_snapshot.json`（指数/宽度/板块 ETF）供宏观与选股消费。
+**当前结论**：DSH 全部 active 调度已清空（2026-12-19 核验
+`~/.dsh/storages/schedule.json` active=0）。08:45 盘前策略卡与 15:05 收盘快照
+内容权均已移交 runner（`runner_state=owner`）：
+- 08:45 `premarket` 执行 `scripts/dev/premarket_card.py`，落 `scripts/data/premarket_card.{json,md}`；
+- 15:05 `close_snapshot` 执行 `scripts/dev/close_snapshot.py`，落 `scripts/data/close_snapshot.json`。
 其余槽位在归属定死前 runner 一律不接；交接前仍须先停旧 owner 调度。
 
 ## 8. 分期
 
 - **P0（本提交）**：`is_trading_day()`、runner、幂等+锁、退出码与日志、本文件。
   **不接任何业务槽位**，空跑一天只打日志（`--push` 默认关）。
-- **P1**：按上表逐槽接入。15:05 收盘快照已完成 DSH 旧调度清理与内容权移交，
-  runner 以 `close_snapshot`（owner）执行 `scripts/dev/close_snapshot.py`，落盘
-  `scripts/data/close_snapshot.json`；其余槽位仍保持 `not_connected`。
+- **P1**：无持仓依赖的槽位已接入 runner：07:20 `overnight_external`、08:45
+  `premarket`、15:05 `close_snapshot`、16:30 `screener`、17:00 `backtest`、
+  17:30 `factor_ic`、18:30 `post_review`；策略类槽位经 `scripts/dev/scheduled_job.py`
+  落 `scripts/data/scheduled/<name>.json`。09:30/14:30/15:10 受 `portfolio.json`
+  与条件单输入前提阻塞，保持 `not_connected`，不得在数据就绪前接入。
 - 前提：`scripts/data/portfolio.json` 尚未就绪，09:30 / 14:30 / 15:10 目前只能跑
   条件单，不得写依赖持仓的逻辑。
 
@@ -185,8 +187,26 @@ runner 只跑 `premarket_probe` 探针（不发群）。15:05 的 DSH 旧调度�
 - **告警推送（`--push`）**：仅 `--push` 且设置环境变量
   `STOCK_SCHEDULER_WEBHOOK_URL` 时发送兼容企业微信/钉钉的 text JSON webhook；
   未配置则只打印并跳过，失败只告警不覆盖任务状态。默认关闭，探针强制关闭。
-- **收盘快照落盘**：`close_snapshot`（owner）运行 `scripts/dev/close_snapshot.py`，
+- **盘前策略卡落盘**：`premarket`（owner）运行 `scripts/dev/premarket_card.py`，
+  落 `scripts/data/premarket_card.{json,md}`（运行时文件已 gitignore）；内容 webhook
+  可选由 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 配置，未配置只跳过。07:20
+  `overnight_external` 落 `scripts/data/overnight_external.{json,md}`。
+- **策略类槽位落盘**：`screener`/`backtest`/`factor_ic` 通过
+  `scripts/dev/scheduled_job.py --name <slot> -- <script> ...` 执行，stdout 为合法
+  JSON 时写 `scripts/data/scheduled/<name>.json`，否则写 `.out`，stderr 写 `.log`；
+  不推送内容，退出码原样透传给 runner。18:30 `post_review` 只读复用同日
+  `close_snapshot.json` 生成 `scripts/data/post_review_card.{json,md}`。
+- **收盘快照落盘与复用**：`close_snapshot`（owner）运行 `scripts/dev/close_snapshot.py`，
   一次调用 `market_anchor.analyze(fetch_portfolio=False)` 并将
   `{slot, slot_at, target_date, captured_at, source, payload}` 原子写入
-  `scripts/data/close_snapshot.json`（运行时文件已 gitignore）；宏观复盘与选股
-  链路读取同一份快照，不重复取数。
+  `scripts/data/close_snapshot.json`（运行时文件已 gitignore）；盘后复盘使用
+  `python3 scripts/market_anchor.py --from-close-snapshot -j`（或 `--close-snapshot PATH`）
+  读取同日快照，不重新取数；结构/新鲜度校验在 `scripts/data/close_snapshot.py`，
+  过期/日期不符返回错误（exit 2），不得静默复用旧数据。
+- **策略槽位取数时点**：`screener` 16:30 若需要市场状态，优先消费同日
+  `close_snapshot` 的 `regime`/`breadth`/`sector_strength`；若快照过期或缺失，
+  再调用 `market_anchor.py` 并标注取数时点；screener 自身评分用的 K 线/因子
+  仍按 16:30 当时池内数据独立计算，两者不混写为同一口径。
+- **次日兜底边界**：`close_snapshot` 与 `premarket_card` 不支持历史日重建，
+  其 `backfill_at` 保持 null；若误以 `TARGET_DATE=上一交易日` 运行会显式报错，
+  禁止用次日现价冒充 T 日快照。其余支持历史口径的槽位再启用 `backfill_at`。

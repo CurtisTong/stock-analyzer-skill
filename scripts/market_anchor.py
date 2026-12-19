@@ -1193,16 +1193,49 @@ def main():
     parser.add_argument("--no-rotation", action="store_true", help="跳过题材轮动（v2.7.0）")
     parser.add_argument("--no-northbound", action="store_true", help="跳过北向资金（v2.7.0）")
     parser.add_argument("--index", default="sh000300", help="大盘指数代码（默认 sh000300）")
+    parser.add_argument(
+        "--from-close-snapshot",
+        action="store_true",
+        help="读取同日 scripts/data/close_snapshot.json 复用 15:05 快照，不重新取数",
+    )
+    parser.add_argument(
+        "--close-snapshot", default=None, help="close_snapshot.json 路径（默认 scripts/data/close_snapshot.json）"
+    )
     args = parser.parse_args()
 
-    payload = analyze(
-        stock_code=args.stock_code,
-        fetch_sector=not args.no_sector,
-        fetch_portfolio=not args.no_portfolio,
-        fetch_rotation=not args.no_rotation,
-        fetch_northbound=not args.no_northbound,
-        index_code=args.index,
-    )
+    if args.from_close_snapshot:
+        from data.close_snapshot import load_close_snapshot
+
+        from dev.clock import market_now
+
+        snapshot = load_close_snapshot(args.close_snapshot, expected_date=market_now().date())
+        if not snapshot["ok"]:
+            message = f"close_snapshot 不可用: {snapshot['reason']}"
+            if args.json_output:
+                print(
+                    json.dumps(
+                        {
+                            "error": message,
+                            "data_quality": {"status": "failed", "conclusions_allowed": False},
+                            "snapshot": snapshot,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(message)
+            raise SystemExit(2)
+        payload = snapshot["payload"]
+    else:
+        payload = analyze(
+            stock_code=args.stock_code,
+            fetch_sector=not args.no_sector,
+            fetch_portfolio=not args.no_portfolio,
+            fetch_rotation=not args.no_rotation,
+            fetch_northbound=not args.no_northbound,
+            index_code=args.index,
+        )
 
     if args.json_output:
         print(json.dumps(payload, ensure_ascii=False, indent=2))

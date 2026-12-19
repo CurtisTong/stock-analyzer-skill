@@ -46,6 +46,8 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 
 ### Step 1: 获取大盘数据 + 板块 ETF + 美股参考
 
+**盘后复用**：若同一交易日已生成 `scripts/data/close_snapshot.json`（15:05 槽），优先运行 `python3 scripts/market_anchor.py --from-close-snapshot -j` 读取快照，不重复取数；快照缺失/过期/日期不符时再走下面的实时取数。`--from-close-snapshot` 失败返回 exit 2，按数据护栏标注缺口，不静默复用旧快照。
+
 **full 模式证据**：按以下来源核对，已有同一时点的有效结果可复用，互不依赖的查询可并行。
 
 1. `python3 scripts/market_anchor.py -j --no-portfolio` —— 锚定结论：regime/市场宽度/板块 ETF 强度/宏观/情绪周期/多时间框架（**内部已含** sh000300 行情与 K 线、宽度涨跌家数与 market_state，**无需再单独跑 `market_breadth.py`**）。耗时较长（多源串行），先启动。

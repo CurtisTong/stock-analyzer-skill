@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T11:31:06Z",
+    "generated_at": "2026-12-19T16:10:41Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -2036,6 +2036,8 @@
         "--no-rotation",
         "--no-northbound",
         "--index",
+        "--from-close-snapshot",
+        "--close-snapshot",
         "-j",
         "--json",
         "--sources",
@@ -2082,6 +2084,21 @@
           "required": false,
           "default": "sh000300",
           "help": "大盘指数代码（默认 sh000300）"
+        },
+        {
+          "flags": [
+            "--from-close-snapshot"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "读取同日 scripts/data/close_snapshot.json 复用 15:05 快照，不重新取数"
+        },
+        {
+          "flags": [
+            "--close-snapshot"
+          ],
+          "required": false,
+          "help": "close_snapshot.json 路径（默认 scripts/data/close_snapshot.json）"
         },
         {
           "flags": [
