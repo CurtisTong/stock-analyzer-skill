@@ -268,8 +268,8 @@ def test_synthetic_source_marked_in_note(store):
 
     assert result["synthetic"] is True
     assert "回测初始化" in result["note"] and "不是真实预测结算" in result["note"]
-    # synthetic 只影响口径提示，真实 window_results 明细仍然照常聚合。
-    assert result["experts"]["lynch"]["overall"]["hit_rate_pct"] == 100.0
+    # review P1-5：合成窗口不得进入真实绩效归因。
+    assert "lynch" not in result["experts"]
 
 
 def test_read_only_does_not_modify_file(store):

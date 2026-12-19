@@ -289,8 +289,12 @@ def format_debate_output(result: dict) -> str:
                 correct = rec.get("correct", 0)
                 # v1.24.0：events < MIN_CALIBRATION_SAMPLES 显示"样本不足"，
                 # 小样本胜率不渲染百分比（每个数字必须带样本数下限）
-                if events >= MIN_CALIBRATION_SAMPLES:
-                    rate = f"{correct/events:.0%}"
+                if events >= MIN_CALIBRATION_SAMPLES and events > 0:
+                    from experts.calibration import wilson_interval
+
+                    ci = wilson_interval(correct, events)
+                    ci_text = f"（95%区间 {ci[0]:.0%}-{ci[1]:.0%}）" if ci else ""
+                    rate = f"{correct/events:.0%}{ci_text}"
                 elif events > 0:
                     rate = "样本不足"
                 else:

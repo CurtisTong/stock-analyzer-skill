@@ -130,21 +130,29 @@ def _settlements(data: dict, cutoff: date, require_dated: bool, excluded: Counte
                 seen_votes.add(identity)
                 if pred_id:
                     seen_ids.add(id_key)
-                yield _Bucket(name, market, horizon, (due - start).days), vote["correct"], actual
+                cluster = str(pred_id) if pred_id else f"{stock}:{start.isoformat()}"
+                yield _Bucket(name, market, horizon, (due - start).days), vote["correct"], actual, cluster, start
 
 
-def _summarize(key: _Bucket, votes: list[tuple[bool, date | None]]) -> dict:
+def _summarize(key: _Bucket, votes: list[tuple[bool, date | None, str, date]]) -> dict:
     n = len(votes)
-    hits = sum(hit for hit, _ in votes)
+    hits = sum(vote[0] for vote in votes)
     enough = n >= cal.MIN_CALIBRATION_SAMPLES
     low, high = WEIGHT_BOUNDS
     weight = max(low, min(high, 1 + (2 * hits - n) / (n + PRIOR_SAMPLES))) if enough else 1.0
-    known_dates = [day for _, day in votes if day]
+    known_dates = [vote[1] for vote in votes if vote[1]]
+    clusters = {vote[2] for vote in votes}
+    prediction_days = {vote[3] for vote in votes if isinstance(vote[3], date)}
+    ci = cal.wilson_interval(hits, n) if enough else None
     return {
         **key._asdict(),
         "events": n,
         "correct": hits,
         "hit_rate_pct": round(100 * hits / n, 1) if enough else None,
+        "hit_rate_ci_low_pct": round(ci[0] * 100, 1) if ci else None,
+        "hit_rate_ci_high_pct": round(ci[1] * 100, 1) if ci else None,
+        "independent_predictions": len(clusters),
+        "prediction_days": len(prediction_days),
         "weight": round(weight, 4),
         "status": "ok" if enough else "insufficient",
         "last_settled_on": max(known_dates).isoformat() if known_dates else None,
@@ -177,16 +185,16 @@ def adaptive_calibration(
         raise ValueError("--window-days 必须为正整数")
 
     excluded: Counter[str] = Counter()
-    buckets: dict[_Bucket, list[tuple[bool, date | None]]] = {}
+    buckets: dict[_Bucket, list[tuple[bool, date | None, str, date]]] = {}
     snapshot = cal.read_calibration_snapshot()
-    for key, hit, day in _settlements(snapshot, cutoff, require_dated or cutoff < today, excluded):
+    for key, hit, day, cluster, start_day in _settlements(snapshot, cutoff, require_dated or cutoff < today, excluded):
         if (market and market != key.market_state) or (horizon and horizon != key.horizon):
             excluded["other_context"] += 1
             continue
         if window_days and window_days != key.window_days:
             excluded["other_window"] += 1
             continue
-        buckets.setdefault(key, []).append((hit, day))
+        buckets.setdefault(key, []).append((hit, day, cluster, start_day))
 
     # 明确查询的组合即使从未出现也要显示中性值，避免拿其他窗口的权重顶替。
     present = {key.expert for key in buckets}
@@ -205,8 +213,10 @@ def adaptive_calibration(
         "weight_bounds": list(WEIGHT_BOUNDS),
         "items": items,
         "excluded": dict(excluded),
+        "scorecard": cal.compute_system_scorecard(),
         "note": (
             "仅统计正式预测的专家窗口结算。旧记录缺实际结算日仅供今日查看，缺环境或期限单列，不用于圆桌加权。"
-            "样本不足时权重为 1，命中率不展示。仅供复盘，历史表现不构成投资建议。"
+            "命中率附 Wilson 95% 区间与独立预测/交易日数；样本不足时权重为 1，命中率不展示。"
+            "基准对照见 scorecard。仅供复盘，历史表现不构成投资建议。"
         ),
     }

@@ -50,7 +50,7 @@ def _price_fn(return_pct):
 class TestLessonGeneration:
     def test_wrong_settlement_generates_lesson(self, store):
         cal_mod.record_prediction("sh600519", _scores(70), "看多", timestamp=f"{_days_ago(200)} 10:00:00")
-        cal_mod.verify_predictions(get_price_fn=_price_fn(-8.0))  # 看多但下跌 → 全错
+        cal_mod.verify_predictions(get_price_fn=_price_fn(-12.0))  # 看多但下跌 → 全错
 
         for name in EXPERTS:
             rec = store["experts"][name]
@@ -65,7 +65,7 @@ class TestLessonGeneration:
 
     def test_correct_settlement_no_lesson(self, store):
         cal_mod.record_prediction("sh600519", _scores(70), "看多", timestamp=f"{_days_ago(200)} 10:00:00")
-        cal_mod.verify_predictions(get_price_fn=_price_fn(6.0))  # 看多且上涨 → 全对
+        cal_mod.verify_predictions(get_price_fn=_price_fn(10.0))  # 看多且上涨 → 全对
 
         for name in EXPERTS:
             assert store["experts"][name].get("lessons", []) == []
@@ -74,7 +74,7 @@ class TestLessonGeneration:
         """连续 8 次错误结算 → 只留最近 5 条。"""
         for i in range(8):
             cal_mod.record_prediction(f"sh{i:06d}", _scores(70), "看多", timestamp=f"{_days_ago(200 + i)} 10:00:00")
-        cal_mod.verify_predictions(get_price_fn=_price_fn(-8.0))
+        cal_mod.verify_predictions(get_price_fn=_price_fn(-12.0))
 
         for name in EXPERTS:
             lessons = store["experts"][name].get("lessons", [])
@@ -83,7 +83,7 @@ class TestLessonGeneration:
 
     def test_short_term_lesson_mentions_signal_decay(self, store):
         cal_mod.record_prediction("sh600519", _scores(70), "看多", timestamp=f"{_days_ago(200)} 10:00:00")
-        cal_mod.verify_predictions(get_price_fn=_price_fn(-8.0))
+        cal_mod.verify_predictions(get_price_fn=_price_fn(-12.0))
         topic_lesson = store["experts"]["topic_leader"]["lessons"][0]
         # 短线组措辞含"衰减/门槛"，长线组措辞含"证伪"
         assert ("衰减" in topic_lesson["improvement"]) or ("门槛" in topic_lesson["improvement"])
@@ -94,7 +94,7 @@ class TestLessonGeneration:
 class TestDebateInjectionAndRender:
     def test_run_debate_injects_lessons(self, store, monkeypatch):
         cal_mod.record_prediction("sh600519", _scores(70), "看多", timestamp=f"{_days_ago(200)} 10:00:00")
-        cal_mod.verify_predictions(get_price_fn=_price_fn(-8.0))
+        cal_mod.verify_predictions(get_price_fn=_price_fn(-12.0))
         # 重置校准 mock 指向（record 写全局真实文件之外的内存态已被 store 接管）
 
         from experts.decide import run_debate
@@ -153,7 +153,7 @@ class TestSlugging:
 
         def _price_fn(stock, start, end):
             calls["c"] += 1
-            return 6.0 if stock == "sh600519" else -4.0
+            return 10.0 if stock == "sh600519" else -12.0
 
         cal_mod.verify_predictions(get_price_fn=_price_fn)
 
@@ -161,8 +161,8 @@ class TestSlugging:
             rec = store["experts"][name]
             assert rec.get("slug_win_n", 0) == 1
             assert rec.get("slug_loss_n", 0) == 1
-            assert rec.get("slug_win_sum", 0) == pytest.approx(6.0)
-            assert rec.get("slug_loss_sum", 0) == pytest.approx(-4.0)
+            assert rec.get("slug_win_sum", 0) == pytest.approx(10.0)
+            assert rec.get("slug_loss_sum", 0) == pytest.approx(-12.0)
 
     def test_slugging_ratio(self, store):
         from experts.calibration import _slugging_from_rec

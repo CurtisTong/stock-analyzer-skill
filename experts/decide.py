@@ -74,15 +74,18 @@ def run_debate(
     """
     # 只按用户显式选择分派。双组中的实际弃权仍交给冲突裁决。
     calibration_factor = 0.0
+    calibration_weights_enabled = False
     if group is not None:
         if group not in ("long_term", "short_term"):
             raise ValueError(f"未知专家组: {group}")
         expert_results = [r for r in expert_results if r.get("group", group) == group]
     else:
         try:
-            from experts.calibration import compute_calibration_factor
+            from experts.calibration import calibration_weights_allowed, compute_calibration_factor
 
-            calibration_factor = compute_calibration_factor()
+            calibration_weights_enabled = calibration_weights_allowed()
+            if calibration_weights_enabled:
+                calibration_factor = compute_calibration_factor()
         except Exception as e:
             _logger.debug("获取校准因子失败，使用默认 0.0: %s", e)
 
@@ -155,6 +158,7 @@ def run_debate(
             veto_results=veto_results,
             risk_coefficients=risk_coefficients,
             adaptive_weights=weights,
+            apply_calibration=calibration_weights_enabled,
         )
     if preview is not None:
         result["_adaptive_calibration"] = preview
@@ -190,11 +194,18 @@ def run_debate(
             composite = result.get("composite_score") or result.get("avg_score", 0.0)
             # 落库用**原始判断分**（_original_score），而非被风险折扣/否决改写后的
             # score——校准评估的是专家自己的判断，折价分会让胜率失去意义。
+            from experts.types import ABSTAIN
+
             expert_scores = {
                 r.get("name"): r.get("_original_score", r.get("score", 50.0))
                 for r in result.get("expert_results", [])
                 if r.get("name") and r.get("score") is not None and not r.get("abstain")
             }
+            abstained_experts = [
+                r.get("name")
+                for r in expert_results
+                if r.get("name") and (r.get("abstain") or r.get("direction") == ABSTAIN or r.get("score") is None)
+            ]
             pred_id = record_prediction(
                 stock_code=stock_code,
                 expert_scores=expert_scores,
@@ -202,6 +213,8 @@ def run_debate(
                 composite_score=float(composite),
                 market_state=market,
                 horizon=horizon,
+                confidence=result.get("confidence"),
+                abstained_experts=abstained_experts,
             )
         except Exception as e:
             _logger.warning("记录预测失败（不影响 debate 结果）: %s", e)

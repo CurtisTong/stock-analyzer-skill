@@ -194,15 +194,15 @@ capped = max(0, min(100, 一致性分))
 
 ```
 # 每位专家维护 event_count / correct_count
-校准率 = correct_count / event_count  （若无历史数据则取 0.5）
-
-# 校准偏度：8 位 active 专家校准率的离散度
-校准均值 = Σ(校准率) / 8
-校准CV = 标准差 / 校准均值（校准均值>0时）
-
-# 整体可执行性修正（mean_rate=0.5 无信息时恒为 0，不因离散度负惩罚）
-校准因子 = (校准均值 - 0.5) × 2 × (1 - min(校准CV, 0.5))  # 归一化到 [-1, 1]
+# review 2026-12-19（P0-2/P0-4）：经验贝叶斯收缩，不再用跨专家 CV 惩罚
+收缩胜率 = (correct_count + 0.5 × prior) / (event_count + prior)，prior 默认 20
+# 样本数 < 10 的专家按 0.5 中性计入；无任何真实样本则校准因子 = 0
+校准因子 = clip((mean(收缩胜率) - 0.5) × 2, -1, 1)  # 正负对称
 校准调整 = 校准因子 × 10  # 贡献 ±10 分（见 §6.3）
+
+# 分组校准因子使用同一收缩公式；正负对称，长短组合计调整封顶 ±10 分
+# 校验门禁（P1-6）：仅当系统 scorecard 样本达标且 Brier Skill Score > 0 时
+# 才允许影响默认 vote_engine（config: calibration.weights_enabled=auto）
 ```
 
 ### 6.3 最终信心指数
@@ -239,8 +239,18 @@ capped = max(0, min(100, 一致性分))
       "date": "2026-11-02",
       "direction": "看多",
       "expert_scores": {"lynch": 87.5, "soros": 55.0},
+      "confidence": 72.0,
+      "probabilities": {"up": 0.72, "down": 0.14, "flat": 0.14},
+      "abstained_experts": [],
+      "rubric_version": null,
+      "model_version": null,
+      "revision": 1,
+      "superseded": [],
       "verify_after": "2026-11-16",
       "expert_horizons": {"lynch": "2027-05-01", "soros": "2027-05-01"},
+      "window_thresholds": {"2027-05-01": 8.0},
+      "window_benchmark_returns": {"2027-05-01": 2.1},
+      "window_scored_returns": {"2027-05-01": 6.4},
       "settled_experts": [],
       "verified": false
     }
@@ -256,6 +266,13 @@ capped = max(0, min(100, 一致性分))
 > 顶层分四块：`predictions`（待结算的预测记录）、`experts`（每位专家的
 > 累计胜率/赔率/教训）、`_meta`（数据来源说明）、`_migrated`（legacy 专家
 > 迁移标记）。专家条目按 active 集过滤，legacy 8 人不参与校准。
+>
+> **口径（review 2026-12-19）**：验证阈值按窗口分桶（默认短线 3% / 中期 5% /
+> 长线 8%，`scoring.yaml: calibration.calibration_thresholds_pct`）；开启基准时
+> 用相对 `benchmark_code`（默认沪深300）的超额收益判方向，基准不可得时回退
+> 绝对收益并留痕。`scorecard` 子命令/`report -j` 输出 Brier、LogLoss、可靠性分桶
+> 与恒多/恒空/恒横盘/多数类基线；样本不足不调整权重。`verify` 与 `auto` 同步都
+> 不会用少样本覆盖多端记录：同步按预测 ID 合并，冲突时拒绝自动写入。
 
 仅对已记录的预测使用校准工具回写验证结果，不手工改动校准文件。
 
@@ -270,7 +287,7 @@ capped = max(0, min(100, 一致性分))
   30 15 * * 1-5 cd /path/to/stock-analyzer-skill && python3 scripts/calibration.py verify --quiet
   ```
 
-  无网络环境可用 `--no-price` 仅标记到期（不更新校准，且不可回滚）。
+  无网络环境可用 `--no-price` 仅标记到期（不更新校准；后续带价格验证仍可正常结算）。
 
 ---
 
@@ -351,7 +368,7 @@ capped = max(0, min(100, 一致性分))
 
 独立打分前用 `python3 scripts/calibration.py lessons --limit 2` 读取近期教训，核对同类偏差是否适用于本次证据。若适用，解释对判断或分数的影响；不适用时保留本次数据支持的判断。不要为了显示已参考教训而机械改分、反向投票或套用固定话术。
 
-`experts/decide.py` 在聚合投票后把可用教训附入 `_lessons`。报告中区分引擎实际给分与补充解读，不把返回的教训当作已改变本轮量化分的证明。
+`experts/decide.py` 在聚合投票后把可用教训附入 `_lessons`。报告中区分引擎实际给分与补充解读，不把返回的教训当作已改变本轮量化分的证明。教训带 `cause_tags`/`recurrence`（同类错误复发次数）与 `horizon_bucket`，用于识别重复模式；单次结果仍需结合样本量判断，避免把噪声当规律。
 
 ### 8.1 三套否决机制
 

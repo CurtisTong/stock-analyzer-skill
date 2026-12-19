@@ -36,10 +36,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from experts.calibration import (
+    MIN_CALIBRATION_SAMPLES,
     verify_predictions,
     get_calibration,
     get_pending_predictions,
     get_kline_return,
+    get_benchmark_return,
+    benchmark_verification_enabled,
     record_prediction,
 )
 
@@ -59,6 +62,8 @@ def cmd_status(args):
             "events": events,
             "correct": correct,
             "accuracy_pct": round(correct / events * 100, 2) if events > 0 else None,
+            "status": "ok" if events >= MIN_CALIBRATION_SAMPLES else "insufficient",
+            "insufficient_sample": events < MIN_CALIBRATION_SAMPLES,
             "last_updated": rec.get("last_updated", "-") or "-",
         }
     result = {
@@ -86,7 +91,12 @@ def cmd_status(args):
     for name, rec in sorted(cal.items()):
         events = rec.get("events", 0)
         correct = rec.get("correct", 0)
-        rate = f"{correct / events * 100:.0f}%" if events > 0 else "N/A"
+        if events >= MIN_CALIBRATION_SAMPLES:
+            rate = f"{correct / events * 100:.0f}%"
+        elif events > 0:
+            rate = f"样本不足(n={events})"
+        else:
+            rate = "N/A"
         updated = rec.get("last_updated", "-") or "-"
         print(f"  {name:<25} {events:>6} {correct:>6} {rate:>8} {updated:<12}")
     return result
@@ -96,7 +106,13 @@ def cmd_verify(args):
     """批量验证到期预测。"""
     json_output = bool(getattr(args, "json_output", False))
     price_fn = None if args.no_price else get_kline_return
-    result = verify_predictions(days=args.days, get_price_fn=price_fn, mark_only=args.no_price)
+    benchmark_fn = get_benchmark_return if (not args.no_price and benchmark_verification_enabled()) else None
+    result = verify_predictions(
+        days=args.days,
+        get_price_fn=price_fn,
+        mark_only=args.no_price,
+        get_benchmark_fn=benchmark_fn,
+    )
 
     payload = {
         "command": "verify",
@@ -179,6 +195,13 @@ def cmd_import(args):
                 direction=direction,
                 composite_score=float(composite),
                 timestamp=date,
+                market_state=rec.get("market_state"),
+                horizon=rec.get("horizon"),
+                confidence=rec.get("confidence"),
+                probabilities=rec.get("probabilities"),
+                abstained_experts=rec.get("abstained_experts"),
+                rubric_version=rec.get("rubric_version"),
+                model_version=rec.get("model_version"),
             )
             imported += 1
             imported_records.append({"id": pred_id, "stock": stock, "direction": direction})

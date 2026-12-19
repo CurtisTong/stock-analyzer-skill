@@ -6,7 +6,7 @@
 
 > 适用文档：stock-analyzer-skill v1.38.0
 >
-> 上次核对：2026-12-15。`docs/` 共 **90 份** Markdown 文档，其中活跃 **54 份**，历史归档 **36 份**。本索引 **141 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
+> 上次核对：2026-12-19。`docs/` 共 **91 份** Markdown 文档，其中活跃 **54 份**，历史归档 **37 份**。本索引 **142 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
 
 ---
 
@@ -233,6 +233,7 @@
 | [technical-module-review-2026-08-27.md](archive/reviews/technical-module-review-2026-08-27.md) | 2026-08-27 | 技术分析模块审查（technical.py + 19 文件 + 195 例测试） |
 | [deep-audit-2026-08-27.md](archive/reviews/deep-audit-2026-08-27.md) | 2026-08-27 | market/sector/portfolio 模块深度审查 |
 | [deep-audit-round3-2026-08-27.md](archive/reviews/deep-audit-round3-2026-08-27.md) | 2026-08-27 | screener/backtest/stock/chan/experts 逻辑层审查 |
+| [expert-calibration-review-2026-12-19.md](archive/reviews/expert-calibration-review-2026-12-19.md) | 2026-12-19 | 专家校准模块 CR（概率记分/基准超额/Wilson 区间/收缩因子/同步合并）逐项闭环 |
 | [review-issues.md](archive/reviews/review-issues.md) | 2026-Q3 | **75 项深度审阅问题清单（P0×15 + P1×30 + P2×30，Round 11 收官归档）** |
 | [review-verification.md](archive/reviews/review-verification.md) | 2026-Q3 | **逐条源码验证报告（116 项 / 100 真实 + 12 部分真实 + 4 不真实/已修复）** |
 

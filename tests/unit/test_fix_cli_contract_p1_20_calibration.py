@@ -31,7 +31,7 @@ def _run_calibration(*args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("command", ["report", "factor", "pending", "lessons"])
+@pytest.mark.parametrize("command", ["report", "factor", "pending", "lessons", "scorecard"])
 @pytest.mark.parametrize("order", ["global_first", "subcommand_last"])
 def test_json_output_both_orders(command: str, order: str):
     """[review P1-20] -j 前置/后置都必须得到纯 JSON。"""

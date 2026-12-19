@@ -558,6 +558,7 @@ def aggregate_votes(
     veto_results: Optional[Dict[str, Dict[str, bool]]] = None,
     risk_coefficients: Optional[Dict[str, float]] = None,
     adaptive_weights: dict[str, float] | None = None,
+    apply_calibration: bool = True,
 ) -> dict:
     """整合 8 位 active 专家投票（5 长线 + 3 短线），输出最终决策（decide.md 完整规则）。
 
@@ -861,19 +862,24 @@ def aggregate_votes(
     except Exception:
         pass  # 校准模块不可用时静默跳过
 
-    if group_calibration_fn is not None:
+    if group_calibration_fn is not None and apply_calibration:
+        group_adjustment = 0.0
         for group_name, label in (("short_term", "短线组"), ("long_term", "长线组")):
             try:
                 group_cal = group_calibration_fn(group_name)
             except Exception as exc:
                 log_silent_fallback("vote_engine.aggregate_votes", exc)
                 continue  # 单组失败不影响另一组
-            if group_cal < 0:
-                # 组校准为负 -> 信心扣分（最多 -10 分，对应 group_cal ∈ [-1, 0)）
-                penalty = group_cal * 10  # group_cal=-1 -> -10
-                confidence = max(0, confidence + penalty)
-                if penalty < -2:
-                    notes.append(f"{label}校准惩罚：信心 {penalty:+.0f}（{label}历史准确率低）")
+            # review P0-4：分组校准改为正负对称奖励/惩罚，且总调整封顶 ±10 分，
+            # 避免与全局校准因子重复扣分导致约 -15 分的叠加惩罚。
+            group_adjustment += group_cal * 10
+            if group_cal < -0.2:
+                notes.append(f"{label}校准惩罚：信心 {group_cal * 10:+.0f}（{label}历史准确率低）")
+            elif group_cal > 0.2:
+                notes.append(f"{label}校准奖励：信心 {group_cal * 10:+.0f}（{label}历史准确率较高）")
+        if group_adjustment:
+            group_adjustment = max(-10.0, min(10.0, group_adjustment))
+            confidence = max(0.0, min(100.0, confidence + group_adjustment))
 
     # 巴菲特否决警示效果：降低信心指数而非改变方向
     # v2.4.0：原否决权改为警示，保留信号但不推翻投票共识

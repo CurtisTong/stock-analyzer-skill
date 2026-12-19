@@ -33,7 +33,8 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *)
 ### 历史估值与专家校准
 
 - 历史分位使用 `python3 scripts/stock.py <代码> --valuation-history --as-of YYYY-MM-DD -j`。未指定截止日且只问当前估值时取北京时间当天，标明实际观察日。有本地 CSV 或 JSON 时使用 `--history-file`。检查每个指标各自的有效样本和缺口。低分位只表示历史位置，禁止将行业相对估值或当前财报推算成多年历史。
-- 查询专家表现用 `python3 scripts/calibration.py adaptive -j`，按需加 `--market-state`、`--horizon`、`--window-days`、`--as-of`。区分投资期限与专家验证窗口，未标记的历史记录不得套用当前环境。
+- 查询专家表现用 `python3 scripts/calibration.py adaptive -j`，按需加 `--market-state`、`--horizon`、`--window-days`、`--as-of`。区分投资期限与专家验证窗口，未标记的历史记录不得套用当前环境；命中率须连同样本数、Wilson 95% 区间与基准（`calibration.py scorecard -j` 或 `report -j`）解读。
+- 系统级概率记分用 `python3 scripts/calibration.py scorecard -j`：查看 Brier/LogLoss/可靠性分桶及恒多、恒空、恒横盘、多数类基线；样本不足或 Brier Skill Score ≤ 0 时不得宣称系统已校准。
 - 只有用户明确要试算动态权重时才执行 `python3 scripts/dev/experts_cli.py <代码> --debate --adaptive --no-record -j`。可加 `--horizon` 指定期限。按 `_adaptive_calibration` 说明各专家样本与权重。仅调整组内均分，票数和否决规则不变，不写预测。普通圆桌沿用原规则。
 
 ### 研究复盘与决策记录

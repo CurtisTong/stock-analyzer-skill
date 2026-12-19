@@ -32,17 +32,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from experts.adaptive import adaptive_calibration
 from experts.calibration import (
     INVESTMENT_HORIZONS,
+    MIN_CALIBRATION_SAMPLES,
+    CALIBRATION_PRIOR_STRENGTH,
+    _pending_due_summary,
+    benchmark_verification_enabled,
     market_label,
     record_prediction,
     verify_predictions,
+    get_calibration,
     get_calibration_report,
     get_pending_predictions,
     get_prediction_history,
+    get_recording_coverage,
     normalize_history_stock,
     compute_calibration_factor,
     compute_group_calibration,
+    compute_system_scorecard,
+    get_benchmark_return,
     get_kline_return,
     get_lessons,
+    wilson_interval,
 )
 from experts.decision_journal import REVIEW_VERDICTS as _VERDICTS
 
@@ -180,7 +189,13 @@ def cmd_adaptive(args):
     low, high = report["weight_bounds"]
     print(f"截至 {report['as_of']} · 专家动态校准预览 · 最少 {report['min_samples']} 条 · 权重 {low} 至 {high}")
     for row in report["items"]:
-        rate = "样本不足" if row["hit_rate_pct"] is None else f"命中率 {row['hit_rate_pct']:.1f}%"
+        if row["hit_rate_pct"] is None:
+            rate = "样本不足"
+        else:
+            ci = ""
+            if row.get("hit_rate_ci_low_pct") is not None and row.get("hit_rate_ci_high_pct") is not None:
+                ci = f"（95%区间 {row['hit_rate_ci_low_pct']:.1f}%-{row['hit_rate_ci_high_pct']:.1f}%）"
+            rate = f"命中率 {row['hit_rate_pct']:.1f}%{ci}"
         print(
             f"{row['expert']}  {row['market_state'] or '环境未记录'}  {row['horizon'] or '期限未记录'}  "
             f"{row['window_days']} 日  命中 {row['correct']}/{row['events']}  {rate}  权重 {row['weight']:.4f}  "
@@ -209,6 +224,7 @@ def cmd_record(args):
         direction=args.direction,
         composite_score=args.composite or 0.0,
         verify_days=args.verify_days,
+        confidence=getattr(args, "confidence", None),
     )
     print(f"已记录预测: {pred_id}")
     print(f"股票: {args.stock} | 方向: {args.direction}")
@@ -235,7 +251,13 @@ def cmd_verify(args):
     # v2.4.3：默认使用真实价格回调获取实际收益率；
     # --no-price 仅标记到期（无网络环境），不更新专家校准数据
     price_fn = None if args.no_price else get_kline_return
-    result = verify_predictions(days=args.days, get_price_fn=price_fn, mark_only=args.no_price)
+    benchmark_fn = get_benchmark_return if (not args.no_price and benchmark_verification_enabled()) else None
+    result = verify_predictions(
+        days=args.days,
+        get_price_fn=price_fn,
+        mark_only=args.no_price,
+        get_benchmark_fn=benchmark_fn,
+    )
     # --quiet 输出一行摘要，便于 crontab/定时任务直接调用
     if args.quiet:
         print(
@@ -268,12 +290,31 @@ def cmd_factor(args):
     if args.json_output:
         import json as _json
 
+        calibration = get_calibration()
+        experts_detail = {}
+        for name, rec in sorted(calibration.items()):
+            events = int(rec.get("events", 0) or 0)
+            correct = int(rec.get("correct", 0) or 0)
+            ci = wilson_interval(correct, events) if events >= MIN_CALIBRATION_SAMPLES else None
+            experts_detail[name] = {
+                "events": events,
+                "correct": correct,
+                "hit_rate_pct": (
+                    round(100 * correct / events, 1) if events >= MIN_CALIBRATION_SAMPLES and events else None
+                ),
+                "hit_rate_ci_pct": [round(ci[0] * 100, 1), round(ci[1] * 100, 1)] if ci else None,
+            }
         print(
             _json.dumps(
                 {
                     "global": round(global_factor, 4),
                     "long_term": round(long_cal, 4),
                     "short_term": round(short_cal, 4),
+                    "min_samples": MIN_CALIBRATION_SAMPLES,
+                    "prior_strength": CALIBRATION_PRIOR_STRENGTH,
+                    "experts": experts_detail,
+                    "coverage": get_recording_coverage(),
+                    "scorecard": compute_system_scorecard(),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -291,6 +332,7 @@ def cmd_report(args):
     """查看校准报告。"""
     report = get_calibration_report()
     factor = compute_calibration_factor()
+    scorecard = compute_system_scorecard()
     if args.json_output:
         import json as _json
 
@@ -299,6 +341,8 @@ def cmd_report(args):
                 {
                     "report": report,
                     "calibration_factor": round(factor, 4),
+                    "scorecard": scorecard,
+                    "coverage": get_recording_coverage(),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -307,6 +351,47 @@ def cmd_report(args):
         return
     print(report)
     print(f"\n校准因子: {factor:+.4f}")
+    print(_format_scorecard(scorecard))
+
+
+def _format_scorecard(scorecard: dict) -> str:
+    """人类可读的系统级概率记分摘要。"""
+    lines = ["", "## 系统级概率记分"]
+    lines.append(
+        f"样本: {scorecard.get('samples', 0)}（方向样本 {scorecard.get('direction_samples', 0)}，"
+        f"概率样本 {scorecard.get('probability_samples', 0)}，状态 {scorecard.get('status')}）"
+    )
+    if scorecard.get("hit_rate_pct") is not None:
+        lines.append(f"方向命中率: {scorecard['hit_rate_pct']:.1f}%")
+    if scorecard.get("brier") is not None:
+        lines.append(
+            f"Brier: {scorecard['brier']:.4f}（均匀基线 {scorecard.get('brier_baseline_uniform', 0):.4f}，"
+            f"技能分 {scorecard.get('brier_skill_score', 0):+.4f}）"
+        )
+        lines.append(
+            f"LogLoss: {scorecard['log_loss']:.4f}（均匀基线 {scorecard.get('log_loss_baseline_uniform', 0):.4f}）"
+        )
+    baselines = scorecard.get("baselines") or {}
+    if baselines:
+        lines.append(
+            "基线命中率: 恒多 {:.1f}% / 恒空 {:.1f}% / 恒横盘 {:.1f}% / 多数类 {:.1f}%".format(
+                baselines.get("always_up_hit_rate_pct", 0),
+                baselines.get("always_down_hit_rate_pct", 0),
+                baselines.get("always_flat_hit_rate_pct", 0),
+                baselines.get("majority_hit_rate_pct", 0),
+            )
+        )
+    lines.append(scorecard.get("note", ""))
+    return "\n".join(lines)
+
+
+def cmd_scorecard(args):
+    """查看系统级概率记分（Brier / LogLoss / 可靠性分桶 / 基准）。"""
+    scorecard = compute_system_scorecard()
+    if args.json_output:
+        print(json.dumps(scorecard, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    print(_format_scorecard(scorecard).lstrip("\n"))
 
 
 def cmd_pending(args):
@@ -330,9 +415,10 @@ def cmd_pending(args):
         print("无待验证预测")
         return
 
+    today = date.today().isoformat()
     print(f"待验证预测: {len(pending)} 条")
     for p in pending:
-        print(f"  {p['stock']} ({p['date']}) → {p['direction']} " f"| 验证日期: {p['verify_after']}")
+        print(f"  {p['stock']} ({p['date']}) → {p['direction']} " f"| {_pending_due_summary(p, today)}")
 
 
 def cmd_lessons(args):
@@ -375,6 +461,7 @@ def main():
 
     p_record.add_argument("--market-state", help="预测时的市场环境，缺省留空")
     p_record.add_argument("--horizon", choices=INVESTMENT_HORIZONS, help="预测时的投资期限，缺省留空")
+    p_record.add_argument("--confidence", type=float, help="系统信心指数 0-100（用于概率校准记分）")
 
     adaptive = sub.add_parser("adaptive", help="只读预览分市场环境、投资期限和验证窗口的专家权重")
     adaptive.add_argument("--as-of", help="截至 YYYY-MM-DD 的实际结算，默认今天")
@@ -408,6 +495,12 @@ def main():
     # 子命令带 -j 时（report -j）照常置 True，两种顺序均输出 JSON。
     # 注意：参数写成显式关键字（而非 **kwargs），且保持在各子命令原位置，
     # gen_script_catalog 的 AST 契约提取顺序才不会漂移。
+
+    # scorecard
+    p_scorecard = sub.add_parser("scorecard", help="查看系统级概率记分（Brier/LogLoss/可靠性/基线）")
+    p_scorecard.add_argument(
+        "-j", "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS, help="输出 JSON"
+    )
 
     # report
     p_report = sub.add_parser("report", help="查看校准报告")
@@ -478,6 +571,7 @@ def main():
         "record": cmd_record,
         "verify": cmd_verify,
         "report": cmd_report,
+        "scorecard": cmd_scorecard,
         "factor": cmd_factor,
         "adaptive": cmd_adaptive,
         "pending": cmd_pending,

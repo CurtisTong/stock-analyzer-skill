@@ -177,7 +177,7 @@ python3 -m pip install 'PyYAML>=6.0'
 | 保存和查看情绪快照 | 在终端执行 `python3 scripts/sentiment_panel.py refresh`，再执行 `python3 scripts/sentiment_panel.py show` | `refresh` 会联网并保存当日快照。分析连续变化需要积累多个交易日的数据 |
 | 核对公司事件 | 在终端执行 `python3 scripts/events.py sh600519` | 查看财报披露、分红和限售解禁。事件源不可用时，需另行核实公告 |
 | 附加历史回测 | 在对话框使用 `/stock sh600519 --with-backtest` | 查看近 60 日的回测指标，注意样本长度和回撤 |
-| 跨设备同步校准记录 | 在终端执行 `python3 scripts/calibration_sync.py --auto` | 需先配置 GitHub CLI 认证。该操作会与 GitHub Gist 同步数据，使用前请确认同步范围 |
+| 跨设备同步校准记录 | 在终端执行 `python3 scripts/calibration_sync.py --auto` | 需先配置 GitHub CLI 认证。按预测 ID 合并并检测冲突（不使用条数覆盖）；校准库含个人预测历史，仅使用私人 Gist，使用前请确认同步范围 |
 
 个人台账和研究输入可保存在本机 `.local-research/` 目录，Git 和 npm 均排除该目录。示例文件只随源码提供。数据格式及限制见 [API 参考](docs/api-reference.md)。
 

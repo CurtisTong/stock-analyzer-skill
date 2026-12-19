@@ -46,6 +46,11 @@ _CALIBRATION_FILE = _PROJECT_ROOT / "data" / "expert_calibration.json"
 # 防止小样本胜率（如 3 战 3 胜 = 100%）被过度解读（对标 ai-hedge-fund scorecard 口径）。
 MIN_CALIBRATION_SAMPLES = 10
 
+# review 2026-12-19（P0-2/P0-4）：经验贝叶斯收缩先验强度。
+# 样本越少，胜率越向 0.5 收缩；公式不再使用跨专家 CV 惩罚（会误伤专业化分工）。
+CALIBRATION_PRIOR_STRENGTH = 20
+CALIBRATION_SCHEMA_VERSION = "calibration_v2"
+
 # v1.24.0：按专家角色分桶的验证窗口（自然日），替换统一 30 天窗。
 # 用错误时间窗评价专家会让长线视角被短窗噪声误伤（价值机构 30 天胜率无意义），
 # 也会给短线视角发放过长免责期。口径对标 ai-hedge-fund 的 per-analyst horizon。
@@ -109,6 +114,35 @@ def _directional_return(ret: float, expert_direction: str) -> float:
     return ret
 
 
+def _lesson_cause_tags(expert_name: str, direction: str, actual: str) -> list[str]:
+    """规则式错误标签（review P1-3）：比自由文本更利于统计重复模式。"""
+    from experts.registry import EXPERT_REGISTRY
+
+    group = ""
+    try:
+        from experts.registry import _ensure_loaded
+
+        _ensure_loaded()
+        profile = EXPERT_REGISTRY.get(expert_name)
+        if profile is not None:
+            group = getattr(profile, "group", "")
+    except Exception:
+        pass
+    if direction == NEUTRAL_DIRECTION:
+        return ["neutral_missed_trend", "volatility_condition"]
+    bullish = direction in BULLISH_DIRECTIONS
+    tags = []
+    if bullish and actual in ("下跌", "横盘"):
+        tags.append("bullish_missed")
+        tags.append("signal_decay" if group == "short_term" else "thesis_lag")
+    elif not bullish and actual in ("上涨", "横盘"):
+        tags.append("bearish_missed")
+        tags.append("premature_short" if group == "short_term" else "negative_weight_overestimated")
+    else:
+        tags.append("direction_mismatch")
+    return tags
+
+
 def _lesson_improvement(expert_name: str, direction: str, actual: str, score: float) -> str:
     """由错误形态生成改进提示（规则式，无 LLM 依赖）。
 
@@ -160,23 +194,99 @@ def _get_all_expert_names() -> list:
     return list(EXPERT_REGISTRY.keys())
 
 
-def _get_calibration_threshold() -> float:
-    """从 scoring.yaml 读取校准阈值（v1.7.1 起可配置）。
+def _threshold_bucket(days: int) -> str:
+    """把验证窗口天数映射到阈值分桶（与 get_expert_profile 的 short/mid/long 对齐）。"""
+    if days <= 30:
+        return "short"
+    if days <= 90:
+        return "medium"
+    return "long"
 
-    Returns:
-        涨跌判定阈值（%），默认 5.0（与历史行为一致）
-    """
+
+def _get_calibration_config() -> dict:
+    """读取 scoring.yaml 的 calibration 段；不可用时返回空 dict（不阻断）。"""
     try:
         from config.loader import ConfigLoader
 
         cfg = ConfigLoader.load("scoring.yaml")
-        return float(cfg.get("calibration", {}).get("calibration_threshold_pct", 5.0))
+        section = cfg.get("calibration", {})
+        return section if isinstance(section, dict) else {}
     except (KeyError, ValueError, TypeError, ImportError, ModuleNotFoundError) as e:
         # （v1.26.0）白名单补 ImportError：config.loader 位于 scripts/ 下，
-        # experts 包对它有隐式 sys.path 依赖——路径未就绪时抛 ModuleNotFoundError，
-        # 原白名单不含它，异常会冲出 verify_predictions 整体崩溃。
-        logging.getLogger(__name__).debug("校准阈值配置加载失败，使用默认 5.0%%: %s", e)
+        # experts 包对它有隐式 sys.path 依赖——路径未就绪时抛 ModuleNotFoundError。
+        logging.getLogger(__name__).debug("校准配置加载失败，使用默认值: %s", e)
+        return {}
+
+
+def _get_calibration_threshold(horizon_days: int | None = None) -> float:
+    """从 scoring.yaml 读取校准阈值（v1.7.1 起可配置；review 2026-12-19 P0-1 支持按窗口分桶）。
+
+    Args:
+        horizon_days: 验证窗口自然日数；None 时返回兜底阈值（保持旧调用兼容）。
+
+    Returns:
+        涨跌判定阈值（%），默认 5.0。
+    """
+    cal_cfg = _get_calibration_config()
+    try:
+        if horizon_days is not None:
+            thresholds = cal_cfg.get("calibration_thresholds_pct")
+            if isinstance(thresholds, dict):
+                bucket = _threshold_bucket(horizon_days)
+                value = thresholds.get(bucket, thresholds.get("mid" if bucket == "medium" else bucket))
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    if math.isfinite(float(value)) and float(value) >= 0:
+                        return float(value)
+        return float(cal_cfg.get("calibration_threshold_pct", 5.0))
+    except (KeyError, ValueError, TypeError) as e:
+        logging.getLogger(__name__).debug("校准阈值配置无效，使用默认 5.0%%: %s", e)
         return 5.0
+
+
+def _threshold_for_window(days: int) -> float:
+    """按窗口取阈值；兼容测试/旧调用对无参 `_get_calibration_threshold` 的 monkeypatch。"""
+    try:
+        return _get_calibration_threshold(days)
+    except TypeError:
+        return _get_calibration_threshold()
+
+
+def _benchmark_config() -> tuple[bool, str]:
+    """返回 (是否启用基准超额收益, 基准代码)。"""
+    cal_cfg = _get_calibration_config()
+    enabled = cal_cfg.get("benchmark_enabled", False)
+    code = cal_cfg.get("benchmark_code", "sh000300")
+    return (bool(enabled), str(code) if code else "sh000300")
+
+
+def _calibration_prior_strength() -> float:
+    cal_cfg = _get_calibration_config()
+    value = cal_cfg.get("calibration_prior_strength", CALIBRATION_PRIOR_STRENGTH)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)) and value > 0:
+        return float(value)
+    return float(CALIBRATION_PRIOR_STRENGTH)
+
+
+def wilson_interval(correct: int, events: int, z: float = 1.96) -> tuple[float, float] | None:
+    """二项比例 Wilson 95% 置信区间（返回 0-1 比例）；无样本返回 None。"""
+    if not isinstance(correct, (int, float)) or not isinstance(events, (int, float)):
+        return None
+    if events <= 0 or correct < 0 or correct > events:
+        return None
+    p = correct / events
+    denom = 1.0 + z * z / events
+    mid = (p + z * z / (2.0 * events)) / denom
+    half = z * math.sqrt(p * (1.0 - p) / events + z * z / (4.0 * events * events)) / denom
+    return max(0.0, mid - half), min(1.0, mid + half)
+
+
+def _bar_adjust(bar: object) -> str | None:
+    """从 KlineBar / dict 取复权口径，缺字段返回 None（兼容旧 fixture）。"""
+    if isinstance(bar, dict):
+        value = bar.get("adjust")
+    else:
+        value = getattr(bar, "adjust", None)
+    return value if isinstance(value, str) else None
 
 
 def _empty_data() -> dict:
@@ -238,22 +348,56 @@ def _migrate_legacy_experts(data: dict) -> dict:
         return data
 
     experts = data.get("experts", {})
+    grouped: dict[str, list[dict]] = {}
     for legacy_name, active_name in _CALIBRATION_LEGACY_TO_MERGED.items():
-        legacy = experts.get(legacy_name)
-        if legacy is None:
-            continue
+        legacy = experts.pop(legacy_name, None)
+        if isinstance(legacy, dict):
+            grouped.setdefault(active_name, []).append(legacy)
+
+    counter_fields = (
+        "events",
+        "correct",
+        "slug_win_sum",
+        "slug_win_n",
+        "slug_loss_sum",
+        "slug_loss_n",
+        "direction_return_sum",
+        "direction_return_n",
+        "synthetic_events",
+        "synthetic_correct",
+    )
+    for active_name, legacy_recs in grouped.items():
+        # review P2：同一 active 的多个 legacy 子专家往往在同一条预测上同时打分，
+        # 直接相加会重复计数同一结果。取贡献最大的一个 legacy 记录作为代表，
+        # 并合并教训列表与最新时间，避免虚增样本。
+        representative = max(
+            legacy_recs,
+            key=lambda rec: (int(rec.get("events", 0) or 0), int(rec.get("correct", 0) or 0)),
+        )
         active = experts.get(active_name)
         if active is None:
-            # active 记录不存在：直接改名
-            experts[active_name] = dict(legacy)
+            active = dict(representative)
+            active["lessons"] = []
+            experts[active_name] = active
         else:
-            # 合并 events/correct，取较新的 last_updated
-            active["events"] = active.get("events", 0) + legacy.get("events", 0)
-            active["correct"] = active.get("correct", 0) + legacy.get("correct", 0)
+            for field in counter_fields:
+                value = representative.get(field, 0)
+                if value:
+                    active[field] = active.get(field, 0) + value
             lu_active = active.get("last_updated") or ""
-            lu_legacy = legacy.get("last_updated") or ""
+            lu_legacy = representative.get("last_updated") or ""
             active["last_updated"] = max(lu_active, lu_legacy)
-        del experts[legacy_name]
+        lessons = []
+        seen = set()
+        for rec in [active, *legacy_recs]:
+            for item in rec.get("lessons") or []:
+                marker = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                if marker not in seen:
+                    seen.add(marker)
+                    lessons.append(item)
+        lessons.sort(key=lambda item: str(item.get("date", "")))
+        if lessons:
+            active["lessons"] = lessons[-MAX_LESSONS:]
 
     data["experts"] = experts
     data["_migrated"] = True
@@ -440,9 +584,23 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
     # 日线接口从当前向前取，补结算旧窗口时也要覆盖预测日。
     lookback = max(span_days, (datetime.now() - start).days)
     required_bars = max(120, int(lookback / 7 * 5 * 1.15) + 30)
-    bars = get_kline(stock_code, scale=240, datalen=required_bars)
+    # review P1-5：必须优先要求前复权（qfq），降级到不复权源会因除权除息失真。
+    try:
+        bars = get_kline(stock_code, scale=240, datalen=required_bars, adjust="qfq", strict_adjust=False)
+    except TypeError as exc:
+        if "adjust" not in str(exc) and "keyword" not in str(exc):
+            raise
+        # 兼容旧测试/旧调用的简化 get_kline(code, scale, datalen) 签名。
+        bars = get_kline(stock_code, scale=240, datalen=required_bars)
     if not bars:
         raise ValueError(f"获取 {stock_code} K 线数据为空")
+    actual_adjust = _bar_adjust(bars[0]) if bars else None
+    if actual_adjust in ("none", ""):
+        logging.getLogger(__name__).warning(
+            "校准取价未取得前复权数据（%s adjust=%r），收益率可能受除权除息影响",
+            stock_code,
+            actual_adjust,
+        )
 
     # 按日期索引收盘价
     by_day = {}
@@ -476,6 +634,36 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
     return (end_close / start_close - 1) * 100
 
 
+def get_benchmark_return(stock_code: str, start_date: str, end_date: str) -> float:
+    """基准指数区间收益率%（用于超额收益口径；review P0-1）。"""
+    _enabled, benchmark_code = _benchmark_config()
+    return get_kline_return(benchmark_code, start_date, end_date)
+
+
+def benchmark_verification_enabled() -> bool:
+    enabled, code = _benchmark_config()
+    return bool(enabled and code)
+
+
+def calibration_weights_allowed() -> bool:
+    """校准因子/分组权重是否允许影响默认决策（review P1-6）。
+
+    config 默认 `weights_enabled: auto`：只有系统概率记分样本达标且
+    Brier Skill Score > 0 时才开启；显式 true/false 可覆盖。
+    """
+    setting = _get_calibration_config().get("weights_enabled", "auto")
+    if setting is True or str(setting).strip().lower() == "true":
+        return True
+    if setting is False or str(setting).strip().lower() == "false":
+        return False
+    card = compute_system_scorecard()
+    return bool(
+        card.get("status") == "ok"
+        and isinstance(card.get("brier_skill_score"), (int, float))
+        and card["brier_skill_score"] > 0
+    )
+
+
 _MARKET_LABELS = {
     "bull": "牛市",
     "bear": "熊市",
@@ -495,6 +683,80 @@ def market_label(state: object) -> str | None:
     return state if state in _MARKET_LABELS.values() else _MARKET_LABELS.get(state)
 
 
+_OUTCOME_KEYS = ("up", "down", "flat")
+_OUTCOME_KEY_ALIASES = {
+    "up": "up",
+    "上涨": "up",
+    "down": "down",
+    "下跌": "down",
+    "flat": "flat",
+    "横盘": "flat",
+}
+
+
+def _normalize_probabilities(probabilities: dict | None) -> dict[str, float] | None:
+    """校验并归一化三分类概率（键可为 up/down/flat 或 上涨/下跌/横盘）。"""
+    if probabilities is None:
+        return None
+    if not isinstance(probabilities, dict):
+        raise ValueError("probabilities 必须是字典")
+    out: dict[str, float] = {}
+    for key, value in probabilities.items():
+        mapped = _OUTCOME_KEY_ALIASES.get(str(key).strip())
+        if mapped is None:
+            raise ValueError(f"probabilities 含未知结果键: {key}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"probabilities[{key}] 必须为有限数值")
+        if float(value) < 0:
+            raise ValueError(f"probabilities[{key}] 不能为负")
+        out[mapped] = float(value)
+    if set(out) != set(_OUTCOME_KEYS):
+        raise ValueError("probabilities 必须同时包含上涨/下跌/横盘三类")
+    total = sum(out.values())
+    if total <= 0:
+        raise ValueError("probabilities 之和必须大于 0")
+    return {key: round(out[key] / total, 6) for key in _OUTCOME_KEYS}
+
+
+def _direction_probabilities(direction: str, confidence: float | None) -> dict[str, float] | None:
+    """由方向+信心指数生成可记分的三分类概率（review P0-3）。
+
+    系统信心指数尚未证明是校准概率，这里只做透明的初始映射并落库，供后续
+    Brier/LogLoss 检验；没有 confidence 时返回 None，不伪造概率。
+    """
+    if confidence is None or isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        return None
+    if not math.isfinite(float(confidence)):
+        return None
+    p = max(0.01, min(0.99, float(confidence) / 100.0))
+    rest = (1.0 - p) / 2.0
+    if direction in BULLISH_DIRECTIONS:
+        raw = {"up": p, "flat": rest, "down": rest}
+    elif direction in BEARISH_DIRECTIONS:
+        raw = {"down": p, "flat": rest, "up": rest}
+    elif direction == NEUTRAL_DIRECTION:
+        raw = {"flat": p, "up": rest, "down": rest}
+    else:
+        return None
+    return {key: round(raw[key], 6) for key in _OUTCOME_KEYS}
+
+
+def _validate_prediction_payload(direction: str, expert_scores: Dict[str, float]) -> Dict[str, float]:
+    """校验方向与评分数值，避免脏数据在 verify 阶段中断整轮结算（review P2）。"""
+    if direction not in ALL_DIRECTIONS:
+        raise ValueError(f"未知预测方向: {direction}")
+    if not isinstance(expert_scores, dict) or not expert_scores:
+        raise ValueError("expert_scores 必须是非空字典")
+    clean: Dict[str, float] = {}
+    for name, score in expert_scores.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("专家名必须是非空字符串")
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+            raise ValueError(f"专家 {name} 的评分必须为有限数值")
+        clean[name] = float(score)
+    return clean
+
+
 def record_prediction(
     stock_code: str,
     expert_scores: Dict[str, float],
@@ -505,6 +767,11 @@ def record_prediction(
     *,
     market_state: str | None = None,
     horizon: str | None = None,
+    confidence: float | None = None,
+    probabilities: dict | None = None,
+    abstained_experts: list[str] | None = None,
+    rubric_version: str | None = None,
+    model_version: str | None = None,
 ) -> str:
     """记录一次 debate 预测。
 
@@ -526,12 +793,32 @@ def record_prediction(
     ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     date = ts[:10]
     verify_after = (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=verify_days)).strftime("%Y-%m-%d")
+    direction = str(direction).strip()
+    expert_scores = _validate_prediction_payload(direction, expert_scores)
+    composite_score = float(composite_score) if not isinstance(composite_score, bool) else 0.0
+    if not math.isfinite(composite_score):
+        raise ValueError("composite_score 必须为有限数值")
 
     pred_id = f"pred_{date.replace('-', '')}_{stock_code}"
     context = {
         "market_state": market_label(market_state),
         "horizon": horizon if horizon in INVESTMENT_HORIZONS else None,
         "source": "debate" if timestamp is None else "historical",
+    }
+    prob_vector = _normalize_probabilities(probabilities) or _direction_probabilities(direction, confidence)
+    meta_fields = {
+        "schema_version": CALIBRATION_SCHEMA_VERSION,
+        "confidence": (
+            round(float(confidence), 2)
+            if isinstance(confidence, (int, float))
+            and not isinstance(confidence, bool)
+            and math.isfinite(float(confidence))
+            else None
+        ),
+        "probabilities": prob_vector,
+        "abstained_experts": sorted({str(n) for n in (abstained_experts or []) if isinstance(n, str)}),
+        "rubric_version": rubric_version or os.environ.get("EXPERT_RUBRIC_VERSION") or None,
+        "model_version": model_version or os.environ.get("EXPERT_MODEL_VERSION") or None,
     }
 
     # 归一化 expert_scores 键为 active 名（legacy 名 -> merged active 名）
@@ -559,8 +846,26 @@ def record_prediction(
             # 结算已计入胜率，重放导入不能改写原始判断或通过删掉再加回专家重复计数。
             if prev.get("verified") or prev.get("settled_experts") or prev.get("window_results"):
                 return pred_id
+            # review P1-2：未结算前的同日覆盖保留旧版本审计，避免无痕改写。
+            superseded = prev.setdefault("superseded", [])
+            superseded.append(
+                {
+                    "revision": prev.get("revision", 1),
+                    "direction": prev.get("direction"),
+                    "composite_score": prev.get("composite_score"),
+                    "expert_scores": prev.get("expert_scores"),
+                    "confidence": prev.get("confidence"),
+                    "probabilities": prev.get("probabilities"),
+                    "market_state": prev.get("market_state"),
+                    "horizon": prev.get("horizon"),
+                    "abstained_experts": prev.get("abstained_experts"),
+                }
+            )
+            del superseded[:-10]
+            prev["revision"] = int(prev.get("revision", 1)) + 1
             prev["id"] = pred_id
             prev.update(context)
+            prev.update(meta_fields)
             prev["expert_scores"] = expert_scores
             prev["direction"] = direction
             prev["composite_score"] = composite_score
@@ -572,12 +877,15 @@ def record_prediction(
 
         record = {
             **context,
+            **meta_fields,
             "id": pred_id,
             "stock": stock_code,
             "date": date,
             "direction": direction,
             "composite_score": composite_score,
             "expert_scores": expert_scores,
+            "revision": 1,
+            "superseded": [],
             "verified": False,
             "verify_after": verify_after,
             "expert_horizons": expert_horizons,
@@ -614,6 +922,7 @@ def verify_predictions(
     days: int = 30,
     get_price_fn=None,
     mark_only: bool = False,
+    get_benchmark_fn=None,
 ) -> Dict[str, Any]:
     """验证到期的历史预测（v1.24.0 起按专家 horizon 分桶结算）。
 
@@ -639,7 +948,12 @@ def verify_predictions(
     # （v1.26.0）整个"读 → 改 → 写"在跨进程排他锁内完成——原实现只锁写，
     # 并发 verify 时后写者会覆盖先写者（丢更新）。
     with _calibration_lock():
-        result = _verify_predictions_locked(days=days, get_price_fn=get_price_fn, mark_only=mark_only)
+        result = _verify_predictions_locked(
+            days=days,
+            get_price_fn=get_price_fn,
+            mark_only=mark_only,
+            get_benchmark_fn=get_benchmark_fn,
+        )
     return result
 
 
@@ -647,6 +961,7 @@ def _verify_predictions_locked(
     days: int = 30,
     get_price_fn=None,
     mark_only: bool = False,
+    get_benchmark_fn=None,
 ) -> Dict[str, Any]:
     """verify_predictions 的实现体（调用方须已持有 _calibration_lock）。"""
     data = _load(strict=True)
@@ -675,15 +990,32 @@ def _verify_predictions_locked(
         windows = {}
         pred_direction = pred.get("direction", "")
         if get_price_fn is not None and not mark_only:
-            threshold = _get_calibration_threshold()
             for window_end in sorted({horizons[n] for n in due}):
                 try:
                     actual_return = get_price_fn(pred["stock"], pred["date"], window_end)
                     if isinstance(actual_return, bool) or not math.isfinite(actual_return):
                         raise ValueError("实际收益率无效")
-                    if actual_return > threshold:
+                    window_days = max(
+                        0,
+                        (datetime.strptime(window_end, "%Y-%m-%d") - datetime.strptime(pred["date"], "%Y-%m-%d")).days,
+                    )
+                    threshold = _threshold_for_window(window_days)
+                    benchmark_return = None
+                    if get_benchmark_fn is not None:
+                        try:
+                            bench = get_benchmark_fn(pred["stock"], pred["date"], window_end)
+                            if isinstance(bench, bool) or not math.isfinite(bench):
+                                raise ValueError("基准收益率无效")
+                            benchmark_return = float(bench)
+                        except (KeyError, ValueError, TypeError, OSError) as e:
+                            logging.getLogger(__name__).debug(
+                                "获取 %s 基准收益率失败，回退绝对收益: %s", pred["stock"], e
+                            )
+                            benchmark_return = None
+                    scored_return = actual_return - benchmark_return if benchmark_return is not None else actual_return
+                    if scored_return > threshold:
                         actual_direction = "上涨"
-                    elif actual_return < -threshold:
+                    elif scored_return < -threshold:
                         actual_direction = "下跌"
                     else:
                         actual_direction = "横盘"
@@ -693,6 +1025,11 @@ def _verify_predictions_locked(
                         "correct": _prediction_correct(pred_direction, actual_direction),
                         "experts": {},
                     }
+                    # 附加口径放在窗口字典之外，保持 window_results 历史结构兼容。
+                    pred.setdefault("window_thresholds", {})[window_end] = round(threshold, 4)
+                    pred.setdefault("window_scored_returns", {})[window_end] = round(float(scored_return), 4)
+                    if benchmark_return is not None:
+                        pred.setdefault("window_benchmark_returns", {})[window_end] = round(benchmark_return, 4)
                 except (KeyError, ValueError, TypeError) as e:
                     logging.getLogger(__name__).debug("获取 %s 实际收益率失败: %s", pred["stock"], e)
 
@@ -739,17 +1076,21 @@ def _verify_predictions_locked(
             rec = data["experts"][expert_name]
             rec["events"] = rec.get("events", 0) + 1
             updated += 1
+            direction_return = _directional_return(window["actual_return"], expert_direction)
             if is_correct:
                 rec["correct"] = rec.get("correct", 0) + 1
                 # v1.24.0 slugging 口径（ai-hedge-fund scorecard）：
                 # 赢时结算的平均收益，仅统计方向性判断（中性正确不进入赔率）
                 if expert_direction != NEUTRAL_DIRECTION:
-                    rec["slug_win_sum"] = rec.get("slug_win_sum", 0.0) + _directional_return(
-                        window["actual_return"], expert_direction
-                    )
+                    rec["slug_win_sum"] = rec.get("slug_win_sum", 0.0) + direction_return
                     rec["slug_win_n"] = rec.get("slug_win_n", 0) + 1
             else:
                 # v1.24.0 反思记忆：错误结算生成结构化教训（滚动保留 MAX_LESSONS 条）
+                cause_tags = _lesson_cause_tags(expert_name, expert_direction, actual_direction)
+                existing_lessons = rec.get("lessons") or []
+                recurrence = 1 + sum(
+                    1 for item in existing_lessons if set(item.get("cause_tags") or []) & set(cause_tags)
+                )
                 lesson = {
                     "date": pred.get("date", ""),
                     "stock": pred.get("stock", ""),
@@ -758,6 +1099,9 @@ def _verify_predictions_locked(
                     "actual_direction": actual_direction,
                     "actual_return": window["actual_return"],
                     "window_days": _expert_horizon(expert_name),
+                    "horizon_bucket": _threshold_bucket(_expert_horizon(expert_name)),
+                    "cause_tags": cause_tags,
+                    "recurrence": recurrence,
                     "lesson": (
                         f"预测{expert_direction}({expert_scores[expert_name]:.0f}分)"
                         f"但{_expert_horizon(expert_name)}日窗口实际{actual_direction}"
@@ -770,12 +1114,19 @@ def _verify_predictions_locked(
                 lessons = rec.setdefault("lessons", [])
                 lessons.append(lesson)
                 del lessons[:-MAX_LESSONS]
-                # slugging 输侧统计：输时结算的平均收益（方向性判断）
-                if expert_direction != NEUTRAL_DIRECTION:
-                    rec["slug_loss_sum"] = rec.get("slug_loss_sum", 0.0) + _directional_return(
-                        window["actual_return"], expert_direction
-                    )
+                # slugging 输侧统计：输时结算的平均收益（方向性判断）。
+                # review P1-4：只有方向性收益为负才算"输侧收益"——小幅反向/横盘
+                # （+2% 被 ±阈值判错）计入会让 |loss_avg| 变小，赔率虚高。
+                if expert_direction != NEUTRAL_DIRECTION and direction_return < 0:
+                    rec["slug_loss_sum"] = rec.get("slug_loss_sum", 0.0) + direction_return
                     rec["slug_loss_n"] = rec.get("slug_loss_n", 0) + 1
+            if expert_direction != NEUTRAL_DIRECTION:
+                rec["direction_return_sum"] = rec.get("direction_return_sum", 0.0) + direction_return
+                rec["direction_return_n"] = rec.get("direction_return_n", 0) + 1
+                prev_adverse = rec.get("max_adverse_return")
+                rec["max_adverse_return"] = (
+                    direction_return if prev_adverse is None else min(float(prev_adverse), direction_return)
+                )
             rec["last_updated"] = today
 
         # 保留原有摘要口径，分轮结算时只从本轮取价成功的窗口选取。
@@ -853,6 +1204,34 @@ def is_synthetic_calibration(data: Optional[dict] = None) -> bool:
         data = _load()
     source = str((data.get("_meta") or {}).get("source", "")).strip().lower()
     return any(source.startswith(prefix) for prefix in _SYNTHETIC_SOURCE_PREFIXES)
+
+
+def _prediction_is_synthetic(row: dict) -> bool:
+    """判断单条预测（或窗口）是否带合成标记；兼容 dict/list 的 _meta/source/synthetic。"""
+    if not isinstance(row, dict):
+        return True
+    meta = row.get("_meta") or {}
+    if (
+        not isinstance(meta, dict)
+        or bool(row.get("synthetic") or row.get("is_synthetic") or meta.get("synthetic"))
+        or is_synthetic_calibration(row)
+        or is_synthetic_calibration({"_meta": {"source": row.get("source")}})
+    ):
+        return True
+    return False
+
+
+def _pending_due_summary(pred: dict, today: str | None = None) -> str:
+    """按专家列出尚未结算且已到期/最早到期的验证日期（review P1-5）。"""
+    horizons = _prediction_horizons(pred)
+    settled = set(pred.get("settled_experts") or [])
+    pending = [(name, end) for name, end in horizons.items() if name not in settled and end]
+    if not pending:
+        return str(pred.get("verify_after") or "日期未记录")
+    pending.sort(key=lambda item: (str(item[1]), str(item[0])))
+    dated = [f"{name}:{end}({'已到期' if today and str(end) <= today else '待验证'})" for name, end in pending[:3]]
+    more = f" 等{len(pending)}位" if len(pending) > 3 else ""
+    return f"最早 {pending[0][1]}（{'，'.join(dated)}{more}）"
 
 
 def normalize_history_stock(code: str) -> str:
@@ -963,7 +1342,7 @@ def get_pending_predictions() -> List[dict]:
 
 
 def _calibration_factor_from_rates(rates: list[float]) -> float:
-    """由校准率列表计算校准因子（decide.md §六.2）。
+    """旧版校准因子公式（仅保留作兼容/对照；生产路径改用计数收缩公式）。
 
     修正（v2.4.3 后）：
         校准因子 = (mean_rate - 0.5) × 2 × (1 - min(cv, 0.5))
@@ -979,6 +1358,33 @@ def _calibration_factor_from_rates(rates: list[float]) -> float:
         cv = 1.0
     factor = (mean_rate - 0.5) * 2 * (1 - min(cv, 0.5))
     return max(-1.0, min(1.0, factor))
+
+
+def _shrunk_rate(correct: int, events: int, prior_mean: float = 0.5, prior_strength: float | None = None) -> float:
+    """经验贝叶斯收缩胜率：样本越少越接近 prior_mean（review P0-2/P0-4）。"""
+    strength = _calibration_prior_strength() if prior_strength is None else float(prior_strength)
+    events = max(0, int(events))
+    correct = max(0, min(int(correct), events))
+    if events + strength <= 0:
+        return prior_mean
+    return (correct + prior_mean * strength) / (events + strength)
+
+
+def _calibration_factor_from_counts(
+    counts: list[tuple[int, int]],
+    prior_strength: float | None = None,
+) -> float:
+    """由 (correct, events) 列表算对称收缩因子 ∈ [-1, 1]。
+
+    去掉旧公式的跨专家 CV 惩罚（会惩罚专长差异），改为每个专家先向 0.5 做
+    Beta 收缩再取均值；样本不足由调用方以 (0, 0) 表示（收缩后=0.5）。
+    """
+    if not counts:
+        return 0.0
+    strength = _calibration_prior_strength() if prior_strength is None else float(prior_strength)
+    rates = [_shrunk_rate(c, n, 0.5, strength) if n > 0 else 0.5 for c, n in counts]
+    mean_rate = statistics.mean(rates)
+    return max(-1.0, min(1.0, (mean_rate - 0.5) * 2.0))
 
 
 def _slugging_from_rec(rec: dict) -> float | None:
@@ -1000,29 +1406,18 @@ def _slugging_from_rec(rec: dict) -> float | None:
 
 
 def compute_calibration_factor() -> float:
-    """计算校准因子（decide.md §六.2 公式，修正）。
+    """计算校准因子（review 2026-12-19 起改用对称经验贝叶斯收缩公式）。
 
-    校准因子 = (校准均值 - 0.5) × 2 × (1 - min(校准CV, 0.5))，归一化到 [-1, 1]。
-    无历史数据时返回 0.0。
-
-    v2.4.1 修正：仅使用 active 专家（8 人）的校准数据，
-    legacy 专家（8 人）不参与 debate 也不应稀释校准因子。
-
-    v1.26.0：样本门槛与胜率卡片口径对齐（MIN_CALIBRATION_SAMPLES）。
-    原实现把"无历史数据"按 0.5 充数参与计算，且不设门槛——1 条样本的
-    专家就能把因子推到 ±0.086（信心 ∓0.8 分），而卡片同时显示"样本不足"。
-    现在：样本数低于门槛的专家按**中性 0.5** 计入——与"完全无历史数据"
-    口径一致，rates 长度恒为 active 专家数（CV 计算稳定），且样本不足的
-    专家不会把因子拉偏（其真实胜率不可信，但按 0.5 中性比按真实率更稳）。
+    因子 = clip((mean(shrunk_rates) - 0.5) × 2, -1, 1)，其中
+    shrunk_rate = (correct + 0.5 × prior) / (events + prior)。
+    去掉旧公式的跨专家 CV 惩罚（会惩罚专业化分工），且正负对称。
+    无历史数据时返回 0.0；样本不足（< MIN_CALIBRATION_SAMPLES）的专家按 0.5 中性。
     """
     from experts.registry import EXPERT_REGISTRY
 
-    # （v1.26.0）合成胜率与真实结算分开统计：_migrate_synthetic_experts 已把
-    # 回测初始化的 events/correct 迁到 synthetic_* 字段，此处 events/correct
-    # 只含真实预测结算结果。若库里一个真实样本都没有 → 不校准（返回 0.0）。
     data = _load()
     experts = data.get("experts", {})
-    rates = []
+    counts: list[tuple[int, int]] = []
     active_names = [n for n, p in EXPERT_REGISTRY.items() if p.active]
     real_events = 0
     for name in active_names:
@@ -1031,15 +1426,14 @@ def compute_calibration_factor() -> float:
         correct = rec.get("correct", 0)
         real_events += events
         if events >= MIN_CALIBRATION_SAMPLES:
-            rates.append(correct / events)
+            counts.append((correct, events))
         else:
-            # 无历史数据（events=0）或样本不足（0<events<门槛）：按中性计入
-            rates.append(0.5)
+            counts.append((0, 0))
 
     if real_events == 0:
         return 0.0  # 尚无真实结算样本，不做校准
 
-    return _calibration_factor_from_rates(rates)
+    return _calibration_factor_from_counts(counts)
 
 
 def get_calibration_report() -> str:
@@ -1058,16 +1452,18 @@ def get_calibration_report() -> str:
         lines.append(f"数据来源: {source}")
     lines.append("")
     # v1.24.0 赔率列：slugging = 赢时平均收益 / |输时平均收益|（>1 说明赢比输大）
-    lines.append("| 专家 | 事件数 | 正确数 | 校准率 | 赔率(slugging) | 合成样本 |")
-    lines.append("|------|--------|--------|--------|----------------|---------|")
+    lines.append("| 专家 | 事件数 | 正确数 | 校准率（95%区间） | 赔率(slugging) | 合成样本 |")
+    lines.append("|------|--------|--------|-------------------|----------------|---------|")
 
     for name in _get_all_expert_names():
         rec = experts.get(name, {})
         events = rec.get("events", 0)
         correct = rec.get("correct", 0)
         # 与胜率卡片同口径：样本数低于 MIN_CALIBRATION_SAMPLES 不渲染百分比
-        if events >= MIN_CALIBRATION_SAMPLES:
-            rate = f"{correct/events:.1%}"
+        if events >= MIN_CALIBRATION_SAMPLES and events > 0:
+            interval = wilson_interval(correct, events)
+            ci = f"（95%区间 {interval[0]:.0%}-{interval[1]:.0%}）" if interval else ""
+            rate = f"{correct/events:.1%}{ci}"
         elif events > 0:
             rate = f"样本不足 (n={events})"
         else:
@@ -1075,7 +1471,7 @@ def get_calibration_report() -> str:
         slug = _slugging_from_rec(rec)
         slug_str = (
             f"赢{rec.get('slug_win_n', 0)}输{rec.get('slug_loss_n', 0)} · {slug:.2f}"
-            if slug is not None
+            if slug is not None and events >= MIN_CALIBRATION_SAMPLES
             else "样本不足"
         )
         # 合成样本单列（不参与校准，仅供追溯）
@@ -1085,33 +1481,22 @@ def get_calibration_report() -> str:
 
     pending = get_pending_predictions()
     if pending:
+        today = datetime.now().strftime("%Y-%m-%d")
         lines.append("")
         lines.append(f"### 待验证预测 ({len(pending)} 条)")
         for p in pending[:10]:
-            lines.append(f"- {p['stock']} ({p['date']}) → {p['direction']} " f"(验证日期: {p['verify_after']})")
+            lines.append(f"- {p['stock']} ({p['date']}) → {p['direction']} " f"({_pending_due_summary(p, today)})")
 
     return "\n".join(lines)
 
 
 def compute_group_calibration(group: str) -> float:
-    """计算指定组的校准因子（v2.4.3 引入）。
-
-    与 compute_calibration_factor 相同的公式（(mean-0.5)×2×(1-cv)），
-    但仅用该组 active 专家的校准数据。用于定向惩罚低准确率组
-    （如短线组 20%）而非全局平均稀释。
-
-    Args:
-        group: "long_term" 或 "short_term"
-
-    Returns:
-        校准因子 ∈ [-1, 1]，无数据返回 0.0
-    """
+    """计算指定组的校准因子（与 compute_calibration_factor 同一收缩公式）。"""
     from experts.registry import EXPERT_REGISTRY
 
-    # （v1.26.0）口径与 compute_calibration_factor 一致：只用真实结算样本
     data = _load()
     experts = data.get("experts", {})
-    rates = []
+    counts: list[tuple[int, int]] = []
     real_events = 0
     for name, profile in EXPERT_REGISTRY.items():
         if not profile.active or profile.group != group:
@@ -1121,23 +1506,15 @@ def compute_group_calibration(group: str) -> float:
         correct = rec.get("correct", 0)
         real_events += events
         if events >= MIN_CALIBRATION_SAMPLES:
-            rates.append(correct / events)
+            counts.append((correct, events))
         else:
-            # 无历史数据或样本不足：按中性计入（口径与全局一致）
-            rates.append(0.5)
+            counts.append((0, 0))
 
     if real_events == 0:
-        return 0.0  # 该组尚无真实结算样本，不做校准
-
-    if not rates:
         return 0.0
-
-    # （v1.26.0）与 compute_calibration_factor 用同一公式：
-    #   factor = (mean_rate - 0.5) × 2 × (1 - min(cv, 0.5))
-    # 原实现写成 mean_rate × (1-cv) 再 (factor-0.5)×2，等价于少了
-    # (1-cv) 的一半——同一份数据下分组因子与全局因子口径不一致，
-    # 短线组惩罚被放大（实测 -0.1556 vs -0.5722）。
-    return _calibration_factor_from_rates(rates)
+    if not counts:
+        return 0.0
+    return _calibration_factor_from_counts(counts)
 
 
 def get_lessons(limit: int | None = None) -> Dict[str, list]:
@@ -1194,6 +1571,8 @@ def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
     records: Dict[str, Dict[str, Any]] = {}
     legacy_missing = 0
     malformed = 0
+    synthetic = is_synthetic_calibration(data)
+    synthetic_skipped = 0
 
     def bump(bucket: Dict[str, int], correct: bool) -> None:
         bucket["events"] += 1
@@ -1216,8 +1595,21 @@ def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
             "status": "ok",
         }
 
+    def interval_for(bucket: Dict[str, int]) -> dict:
+        events = bucket["events"]
+        if events < required or events <= 0:
+            return {"low_pct": None, "high_pct": None}
+        interval = wilson_interval(bucket["correct"], events)
+        if interval is None:
+            return {"low_pct": None, "high_pct": None}
+        return {"low_pct": round(interval[0] * 100.0, 1), "high_pct": round(interval[1] * 100.0, 1)}
+
     for pred in data.get("predictions") or []:
         if not isinstance(pred, dict):
+            continue
+        # review P1-5：合成（回测初始化/重放）数据不得进入真实绩效归因。
+        if synthetic or _prediction_is_synthetic(pred):
+            synthetic_skipped += 1
             continue
         # 旧记录没有按窗口保存明细，无法还原每位专家的结算，单独说明。
         if "window_results" not in pred or pred.get("window_results") is None:
@@ -1236,6 +1628,9 @@ def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
         for window_end, window in windows.items():
             if not isinstance(window, dict):
                 malformed += 1
+                continue
+            if _prediction_is_synthetic(window):
+                synthetic_skipped += 1
                 continue
             try:
                 settled_day = datetime.strptime(str(window_end)[:10], "%Y-%m-%d")
@@ -1291,12 +1686,19 @@ def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
             "by_direction": {
                 direction: finalize(bucket) for direction, bucket in sorted(profile["by_direction"].items())
             },
+            "intervals": {
+                "overall": interval_for(profile["overall"]),
+                "by_horizon": {
+                    horizon: interval_for(profile["by_horizon"][horizon]) for horizon in ("short", "mid", "long")
+                },
+            },
         }
 
-    synthetic = is_synthetic_calibration(data)
     notes = []
     if synthetic:
-        notes.append("校准库来自回测初始化，不是真实预测结算（synthetic）")
+        notes.append("校准库来自回测初始化，不是真实预测结算（synthetic），已从统计中排除")
+    elif synthetic_skipped:
+        notes.append(f"{synthetic_skipped} 条合成/标记为回测的预测或窗口未计入")
     if legacy_missing:
         notes.append(f"{legacy_missing} 条旧记录缺少 window_results 明细，未计入")
     if malformed:
@@ -1307,6 +1709,148 @@ def get_expert_profile(min_samples: int = MIN_CALIBRATION_SAMPLES) -> dict:
         "min_samples": required,
         "experts": experts,
         "note": "；".join(notes),
+    }
+
+
+def compute_system_scorecard(min_samples: int | None = None) -> dict:
+    """系统级概率记分（review P0-3）：Brier / LogLoss / 可靠性分桶 / 基准对照。
+
+    只统计真实预测（排除回测初始化/重放）；只使用窗口级 actual_direction 与
+    prediction.probabilities（或 direction+confidence 推导的概率）。
+    没有概率字段的旧记录只计入方向命中率，不参与 Brier/LogLoss。
+    """
+    data = _load()
+    cal_cfg = _get_calibration_config()
+    required = (
+        int(cal_cfg.get("scorecard_min_samples", MIN_CALIBRATION_SAMPLES)) if min_samples is None else int(min_samples)
+    )
+    required = max(0, required)
+    rows = []
+    outcome_counts = {"up": 0, "down": 0, "flat": 0}
+    prob_rows = []
+    for pred in data.get("predictions") or []:
+        if not isinstance(pred, dict) or _prediction_is_synthetic(pred):
+            continue
+        windows = pred.get("window_results")
+        if not isinstance(windows, dict):
+            continue
+        direction = pred.get("direction")
+        base_probs = _normalize_probabilities(pred.get("probabilities")) if pred.get("probabilities") else None
+        if base_probs is None and isinstance(direction, str) and direction in ALL_DIRECTIONS:
+            base_probs = _direction_probabilities(direction, pred.get("confidence"))
+        for end, window in windows.items():
+            if not isinstance(window, dict) or _prediction_is_synthetic(window):
+                continue
+            actual = window.get("actual_direction")
+            key = _OUTCOME_KEY_ALIASES.get(actual) if isinstance(actual, str) else None
+            if key not in _OUTCOME_KEYS:
+                continue
+            try:
+                window_days = max(
+                    0,
+                    (
+                        datetime.strptime(str(end)[:10], "%Y-%m-%d")
+                        - datetime.strptime(str(pred.get("date"))[:10], "%Y-%m-%d")
+                    ).days,
+                )
+            except (TypeError, ValueError):
+                window_days = 0
+            horizon = _threshold_bucket(window_days)
+            correct = window.get("correct")
+            rows.append((horizon, key, correct))
+            outcome_counts[key] += 1
+            if base_probs is not None and direction in ALL_DIRECTIONS:
+                brier = sum((base_probs[k] - (1.0 if k == key else 0.0)) ** 2 for k in _OUTCOME_KEYS)
+                log_loss = -math.log(max(base_probs[key], 1e-12))
+                predicted_key = (
+                    "up" if direction in BULLISH_DIRECTIONS else ("down" if direction in BEARISH_DIRECTIONS else "flat")
+                )
+                prob_rows.append((horizon, base_probs[predicted_key], predicted_key == key, brier, log_loss))
+
+    def summarize(subset_rows, subset_probs):
+        n = len(subset_rows)
+        directional = [bool(r[2]) for r in subset_rows if r[2] is not None]
+        hits = sum(directional)
+        out = {
+            "samples": n,
+            "direction_samples": len(directional),
+            "hit_rate_pct": round(100.0 * hits / len(directional), 1) if directional else None,
+            "status": "ok" if len(directional) >= required and required > 0 else "insufficient",
+        }
+        if subset_probs:
+            out.update(
+                {
+                    "probability_samples": len(subset_probs),
+                    "brier": round(sum(p[3] for p in subset_probs) / len(subset_probs), 4),
+                    "log_loss": round(sum(p[4] for p in subset_probs) / len(subset_probs), 4),
+                }
+            )
+        return out
+
+    overall = summarize(rows, prob_rows)
+    by_horizon = {
+        horizon: summarize([r for r in rows if r[0] == horizon], [p for p in prob_rows if p[0] == horizon])
+        for horizon in ("short", "medium", "long")
+    }
+    n_total = len(rows)
+    baselines = {}
+    if n_total:
+        baselines = {
+            "actual_distribution": {k: round(v / n_total, 4) for k, v in outcome_counts.items()},
+            "always_up_hit_rate_pct": round(100.0 * outcome_counts["up"] / n_total, 1),
+            "always_down_hit_rate_pct": round(100.0 * outcome_counts["down"] / n_total, 1),
+            "always_flat_hit_rate_pct": round(100.0 * outcome_counts["flat"] / n_total, 1),
+            "majority_hit_rate_pct": round(100.0 * max(outcome_counts.values()) / n_total, 1),
+        }
+    if prob_rows:
+        brier_mean = sum(p[3] for p in prob_rows) / len(prob_rows)
+        # 三分类均匀先验参考：Brier=2/3，log_loss=ln(3)
+        brier_ref = 2.0 / 3.0
+        overall["brier_baseline_uniform"] = round(brier_ref, 4)
+        overall["brier_skill_score"] = round(1.0 - brier_mean / brier_ref, 4)
+        overall["log_loss_baseline_uniform"] = round(math.log(3.0), 4)
+        bins = [(0, 50), (50, 60), (60, 70), (70, 80), (80, 90), (90, 100)]
+        reliability = []
+        for low, high in bins:
+            members = [p for p in prob_rows if low <= p[1] * 100 < high or (high == 100 and p[1] * 100 >= 100)]
+            if not members:
+                continue
+            reliability.append(
+                {
+                    "range": f"{low}-{high}%",
+                    "samples": len(members),
+                    "avg_confidence_pct": round(100.0 * sum(p[1] for p in members) / len(members), 1),
+                    "actual_hit_rate_pct": round(100.0 * sum(1 for p in members if p[2]) / len(members), 1),
+                }
+            )
+        overall["reliability_bins"] = reliability
+
+    return {
+        **overall,
+        "min_samples": required,
+        "by_horizon": by_horizon,
+        "baselines": baselines,
+        "note": "系统级校准记分；样本不足时仅展示事实，不调整权重。历史表现不构成投资建议。",
+    }
+
+
+def get_recording_coverage() -> dict:
+    """记录完整性/弃权覆盖审计（review P1-2），只读。"""
+    data = _load()
+    preds = [p for p in (data.get("predictions") or []) if isinstance(p, dict) and not _prediction_is_synthetic(p)]
+    verified = sum(1 for p in preds if p.get("verified"))
+    revisions = sum(max(0, int(p.get("revision", 1) or 1) - 1) for p in preds)
+    abstentions = sum(len(p.get("abstained_experts") or []) for p in preds)
+    total_expert_votes = sum(len(p.get("expert_scores") or {}) for p in preds)
+    total_slots = total_expert_votes + abstentions
+    return {
+        "predictions": len(preds),
+        "verified": verified,
+        "unverified": len(preds) - verified,
+        "expert_votes": total_expert_votes,
+        "abstentions": abstentions,
+        "abstention_rate_pct": round(100.0 * abstentions / total_slots, 1) if total_slots else None,
+        "revisions": revisions,
     }
 
 
@@ -1322,8 +1866,15 @@ __all__ = [
     "get_calibration_report",
     "get_lessons",
     "get_expert_profile",
+    "compute_system_scorecard",
+    "get_recording_coverage",
+    "get_benchmark_return",
+    "benchmark_verification_enabled",
+    "wilson_interval",
     "direction_matches",
     "MIN_CALIBRATION_SAMPLES",
+    "CALIBRATION_PRIOR_STRENGTH",
+    "CALIBRATION_SCHEMA_VERSION",
     "EXPERT_HORIZON_DAYS",
     "DEFAULT_HORIZON_DAYS",
 ]

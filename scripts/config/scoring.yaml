@@ -206,4 +206,21 @@ sentiment:
 
 # 校准阈值（v1.7.1 起可配置，experts/calibration.py:_get_calibration_threshold 读取）
 calibration:
-  calibration_threshold_pct: 5  # 涨跌判定阈值（%），>5%=上涨，<-5%=下跌，其余横盘
+  calibration_threshold_pct: 5  # 兜底涨跌判定阈值（%），>5%=上涨，<-5%=下跌，其余横盘
+  # 按验证窗口分桶的阈值（%）：短线 14 天波动小、长线 180 天波动大，固定 5% 会让
+  # 短期中性/长期中性两类样本基础率严重失衡（review 2026-12-19 P0-1）。
+  calibration_thresholds_pct:
+    short: 3
+    medium: 5
+    long: 8
+  # 相对基准的超额收益口径（review 2026-12-19 P0-1）：默认启用，基准收益获取失败时
+  # 自动回退为绝对收益并在验证明细中标注 benchmark_return=None。
+  benchmark_enabled: true
+  benchmark_code: sh000300
+  # 经验贝叶斯收缩先验强度：样本越少，胜率越向 0.5 收缩（review P0-4）。
+  calibration_prior_strength: 20
+  # 系统级概率记分（Brier/LogLoss）的最小独立样本数（仅用于展示阈值）。
+  scorecard_min_samples: 10
+  # 校准权重总开关：false=关闭；true=强制开启；auto=仅当系统 scorecard 达标
+  # （样本足够且 Brier Skill Score > 0）才允许影响 vote_engine（review P1-6）。
+  weights_enabled: auto

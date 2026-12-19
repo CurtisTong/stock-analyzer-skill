@@ -21,7 +21,7 @@ experts/
 ├── vote_engine.py       # aggregate_votes(expert_results, ...)——5 长 + 3 短投票
 ├── scoring/             # 各专家独立 score() 函数 + weighted_merge 合并
 │   └── _technical.py    # 技术面适配层：technical features → 专家技术面快照（统一口径）
-├── calibration.py       # 专家历史准确率自校准（calibration_factor ∈ [-1,1]，贡献 ±10 分）
+├── calibration.py       # 专家历史准确率自校准（对称经验贝叶斯收缩因子 ∈ [-1,1]；按窗口阈值/基准超额收益结算，scorecard 达标才应用权重）
 ├── market_detector.py   # 市场环境指数（regime）→ 长短线权重
 ├── veto_evaluator.py    # 否决条件评估器
 ├── formatter.py         # 输出格式化（decide.md 文本模板）
@@ -42,7 +42,8 @@ python3 -c "from experts.decide import run_debate; print(run_debate('sh600519', 
 
 # 校准自跑（不依赖业务层）
 python3 scripts/calibration.py record   # 记录投票结果
-python3 scripts/calibration.py verify   # 按各专家 horizon 验证准确率（长线 180 日 / 短线 14 日）
+python3 scripts/calibration.py verify   # 按各专家 horizon 验证准确率（长线 180 日 / 短线 14 日；分窗口阈值 + 基准超额收益）
+python3 scripts/calibration.py scorecard  # 系统级 Brier / LogLoss / 可靠性 / 基线对照
 ```
 
 **因此 experts/ 是独立可运行的子系统**，对外可作为 Python 包单独 import，不依赖 SKILL.md 加载流程。

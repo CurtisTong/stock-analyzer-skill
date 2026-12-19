@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T05:16:10Z",
+    "generated_at": "2026-12-19T06:51:18Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -390,6 +390,7 @@
         "--verify-days",
         "--market-state",
         "--horizon",
+        "--confidence",
         "--as-of",
         "--window-days",
         "-j",
@@ -466,6 +467,14 @@
           ],
           "required": false,
           "help": "预测时的投资期限，缺省留空"
+        },
+        {
+          "flags": [
+            "--confidence"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "系统信心指数 0-100（用于概率校准记分）"
         },
         {
           "flags": [

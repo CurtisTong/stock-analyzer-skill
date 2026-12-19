@@ -249,15 +249,15 @@ class TestCalibrationFormulaConsistency:
         # （v1.26.0）因子计算改为从 _load 读取（需同时判断是否有真实样本）
         monkeypatch.setattr(cal_mod, "_load", lambda strict=False: {"experts": experts, "_meta": {"source": "live"}})
 
-        # 长线组 active 专家的胜率序列（无数据的按中性 0.5 计入）
+        # 长线组 active 专家的 (correct, events)；样本不足按 (0, 0) 中性计入
         long_names = [n for n, p in EXPERT_REGISTRY.items() if p.active and p.group == "long_term"]
-        rates = []
+        counts = []
         for name in long_names:
             rec = experts.get(name, {})
             events = rec.get("events", 0)
-            rates.append(rec.get("correct", 0) / events if events >= cal_mod.MIN_CALIBRATION_SAMPLES else 0.5)
+            counts.append((rec.get("correct", 0), events) if events >= cal_mod.MIN_CALIBRATION_SAMPLES else (0, 0))
 
-        expected = cal_mod._calibration_factor_from_rates(rates)
+        expected = cal_mod._calibration_factor_from_counts(counts)
         group = cal_mod.compute_group_calibration("long_term")
         assert abs(group - expected) < 1e-9
 
@@ -274,22 +274,22 @@ class TestCalibrationFormulaConsistency:
         }
         monkeypatch.setattr(cal_mod, "_load", lambda strict=False: {"experts": experts, "_meta": {"source": "live"}})
 
-        rates = []
+        counts = []
         for name, profile in EXPERT_REGISTRY.items():
             if not profile.active:
                 continue
             rec = experts.get(name, {})
             events = rec.get("events", 0)
             if events >= cal_mod.MIN_CALIBRATION_SAMPLES:
-                rates.append(rec.get("correct", 0) / events)
+                counts.append((rec.get("correct", 0), events))
             else:
-                rates.append(0.5)  # 无数据或样本不足 → 中性
+                counts.append((0, 0))  # 无数据或样本不足 → 中性
 
-        expected = cal_mod._calibration_factor_from_rates(rates)
+        expected = cal_mod._calibration_factor_from_counts(counts)
         factor = cal_mod.compute_calibration_factor()
         assert abs(factor - expected) < 1e-9
-        # lynch 的 1 样本未按 0% 计入（否则 rates 里会是 0.0）
-        assert 0.0 not in rates
+        # lynch 的 1 样本未按 0% 计入（否则收缩率会被拉低）
+        assert (0, 0) in counts
 
 
 # ═══════════════════════════════════════════════════════════════

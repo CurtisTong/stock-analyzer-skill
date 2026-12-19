@@ -258,6 +258,9 @@ def push(json_output: bool = False) -> dict:
 
     local_data = json.loads(_CALIBRATION_FILE.read_text(encoding="utf-8"))
     result["predictions"] = len(local_data.get("predictions", []))
+    result["visibility"] = "secret"
+    if not json_output:
+        print("⚠️  校准库含个人预测历史；仅使用私人 Gist（GitHub Gist 默认 secret），请勿手动改为 public。")
     gist_id = _find_gist()
 
     if gist_id:
@@ -287,73 +290,447 @@ def push(json_output: bool = False) -> dict:
             return result
 
 
-def auto(json_output: bool = False) -> dict:
-    """自动同步：先拉取，再推送（本地数据更多时覆盖远程）。
+class SyncConflictError(ValueError):
+    """本地与远端校准数据存在不可自动合并的分叉。"""
 
-    Returns:
-        {"command": "auto", "ok": bool, "pull": {...}, "push": {...},
-         "decision": "pushed"|"skipped"|"no_remote", "error"?}
-    """
-    if not json_output:
-        print("🔄 自动同步...")
-    pull_result = pull(json_output=json_output)
 
-    if not _CALIBRATION_FILE.exists():
-        return {
-            "command": "auto",
-            "ok": False,
-            "pull": pull_result,
-            "push": None,
-            "decision": "no_local_data",
-            "error": "拉取后本地仍无校准数据",
-        }
+def _prediction_key(pred: dict) -> tuple:
+    pid = pred.get("id")
+    if pid:
+        return ("id", str(pid))
+    return (
+        "tuple",
+        str(pred.get("stock", "")),
+        str(pred.get("date", "")),
+        str(pred.get("direction", "")),
+        str(pred.get("composite_score", "")),
+    )
 
-    local_data = json.loads(_CALIBRATION_FILE.read_text(encoding="utf-8"))
-    local_preds = len(local_data.get("predictions", []))
 
-    gist_id = _find_gist()
-    if gist_id:
-        remote_data = _get_gist_content(gist_id)
-        remote_preds = len(remote_data.get("predictions", [])) if remote_data else 0
+def _merge_prediction(local: dict, remote: dict, conflicts: list[str]) -> dict:
+    """合并同一条预测：结算更完整的一侧优先；同窗口结果不同则记冲突。"""
+    import copy
 
-        if local_preds >= remote_preds:
-            if not json_output:
-                print(f"📤 本地数据更多（{local_preds} vs {remote_preds}），推送到远程...")
-            push_result = push(json_output=json_output)
-            return {
-                "command": "auto",
-                "ok": bool(push_result.get("ok")),
-                "pull": pull_result,
-                "push": push_result,
-                "decision": "pushed",
-                "local_predictions": local_preds,
-                "remote_predictions": remote_preds,
-            }
-        else:
-            if not json_output:
-                print(f"📥 远程数据更多（{remote_preds} vs {local_preds}），跳过推送。")
-            return {
-                "command": "auto",
-                "ok": True,
-                "pull": pull_result,
-                "push": None,
-                "decision": "skipped",
-                "local_predictions": local_preds,
-                "remote_predictions": remote_preds,
-            }
+    merged = copy.deepcopy(local)
+    key = _prediction_key(local)[-1] if _prediction_key(local)[0] == "id" else str(_prediction_key(local))
+    for field in (
+        "stock",
+        "date",
+        "direction",
+        "expert_scores",
+        "composite_score",
+        "market_state",
+        "horizon",
+        "source",
+        "confidence",
+        "probabilities",
+        "abstained_experts",
+        "rubric_version",
+        "model_version",
+        "verify_after",
+        "expert_horizons",
+        "thresholds",
+    ):
+        lv = local.get(field)
+        rv = remote.get(field)
+        if lv in (None, "", {}, []) and rv not in (None, "", {}, []):
+            merged[field] = copy.deepcopy(rv)
+        elif lv not in (None, "", {}, []) and rv not in (None, "", {}, []) and lv != rv:
+            if field in ("stock", "date", "direction", "expert_scores", "composite_score"):
+                conflicts.append(f"预测 {key} 字段 {field} 冲突")
+
+    local_windows = local.get("window_results") or {}
+    remote_windows = remote.get("window_results") or {}
+    merged_windows = copy.deepcopy(local_windows)
+    for end, window in remote_windows.items():
+        if end not in merged_windows:
+            merged_windows[end] = copy.deepcopy(window)
+            continue
+        existing = merged_windows[end]
+        if existing == window:
+            continue
+        same_outcome = all(
+            existing.get(field) == window.get(field) for field in ("actual_return", "actual_direction", "correct")
+        )
+        if not same_outcome:
+            conflicts.append(f"预测 {key} 窗口 {end} 结算结果冲突")
+            continue
+        # 同结果但专家明细各有补充 → 取并集；同一专家结果冲突则报错。
+        existing_experts = dict(existing.get("experts") or {})
+        incoming_experts = window.get("experts") or {}
+        for name, detail in incoming_experts.items():
+            if name in existing_experts and existing_experts[name] != detail:
+                conflicts.append(f"预测 {key} 窗口 {end} 专家 {name} 结果冲突")
+            else:
+                existing_experts[name] = detail
+        new_window = dict(existing)
+        new_window["experts"] = existing_experts
+        merged_windows[end] = new_window
+    merged["window_results"] = merged_windows
+
+    local_settled = set(local.get("settled_experts") or [])
+    remote_settled = set(remote.get("settled_experts") or [])
+    settled = local_settled | remote_settled
+    merged["settled_experts"] = sorted(settled)
+    merged["verified"] = bool(local.get("verified") or remote.get("verified"))
+    marked = (set(local.get("marked_experts") or []) | set(remote.get("marked_experts") or [])) - settled
+    if marked:
+        merged["marked_experts"] = sorted(marked)
     else:
+        merged.pop("marked_experts", None)
+    merged["revision"] = max(int(local.get("revision", 1) or 1), int(remote.get("revision", 1) or 1))
+    superseded = []
+    seen = set()
+    for item in list(local.get("superseded") or []) + list(remote.get("superseded") or []):
+        marker = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if marker not in seen:
+            seen.add(marker)
+            superseded.append(item)
+    merged["superseded"] = superseded[-10:]
+    if local.get("window_thresholds") or remote.get("window_thresholds"):
+        merged["window_thresholds"] = {
+            **(local.get("window_thresholds") or {}),
+            **(remote.get("window_thresholds") or {}),
+        }
+    if local.get("window_scored_returns") or remote.get("window_scored_returns"):
+        merged["window_scored_returns"] = {
+            **(local.get("window_scored_returns") or {}),
+            **(remote.get("window_scored_returns") or {}),
+        }
+    if local.get("window_benchmark_returns") or remote.get("window_benchmark_returns"):
+        merged["window_benchmark_returns"] = {
+            **(local.get("window_benchmark_returns") or {}),
+            **(remote.get("window_benchmark_returns") or {}),
+        }
+    return merged
+
+
+def _replay_expert_counters(predictions: list[dict]) -> dict[str, dict]:
+    """从 window_results 重新统计每位专家的基础计数（用于多端合并去重）。"""
+    from experts.calibration import _directional_return, _prediction_is_synthetic
+
+    counters: dict[str, dict] = {}
+    for pred in predictions:
+        if not isinstance(pred, dict) or _prediction_is_synthetic(pred):
+            continue
+        windows = pred.get("window_results")
+        if not isinstance(windows, dict):
+            continue
+        for end, window in windows.items():
+            if not isinstance(window, dict) or _prediction_is_synthetic(window):
+                continue
+            actual_return = window.get("actual_return")
+            for name, detail in (window.get("experts") or {}).items():
+                if not isinstance(detail, dict) or not isinstance(detail.get("correct"), bool):
+                    continue
+                rec = counters.setdefault(
+                    name,
+                    {
+                        "events": 0,
+                        "correct": 0,
+                        "slug_win_sum": 0.0,
+                        "slug_win_n": 0,
+                        "slug_loss_sum": 0.0,
+                        "slug_loss_n": 0,
+                        "direction_return_sum": 0.0,
+                        "direction_return_n": 0,
+                        "max_adverse_return": None,
+                    },
+                )
+                correct = detail["correct"]
+                rec["events"] += 1
+                rec["correct"] += int(correct)
+                direction = detail.get("direction")
+                if (
+                    isinstance(direction, str)
+                    and direction not in ("中性", "弃权")
+                    and isinstance(actual_return, (int, float))
+                ):
+                    r = _directional_return(float(actual_return), direction)
+                    rec["direction_return_sum"] += r
+                    rec["direction_return_n"] += 1
+                    rec["max_adverse_return"] = (
+                        r if rec["max_adverse_return"] is None else min(rec["max_adverse_return"], r)
+                    )
+                    if correct:
+                        rec["slug_win_sum"] += r
+                        rec["slug_win_n"] += 1
+                    elif r < 0:
+                        rec["slug_loss_sum"] += r
+                        rec["slug_loss_n"] += 1
+    return counters
+
+
+def _merge_experts(
+    local_experts: dict,
+    remote_experts: dict,
+    local_preds: list[dict],
+    remote_preds: list[dict],
+    merged_preds: list[dict],
+) -> dict:
+    """合并专家累计字段：以合并后的窗口重算为准，再补回旧格式差额。"""
+    local_replay = _replay_expert_counters(local_preds)
+    remote_replay = _replay_expert_counters(remote_preds)
+    merged_replay = _replay_expert_counters(merged_preds)
+    names = set(local_experts) | set(remote_experts) | set(merged_replay) | set(local_replay) | set(remote_replay)
+    out: dict = {}
+    numeric_fields = (
+        "slug_win_sum",
+        "slug_win_n",
+        "slug_loss_sum",
+        "slug_loss_n",
+        "direction_return_sum",
+        "direction_return_n",
+        "max_adverse_return",
+    )
+    for name in sorted(names):
+        lraw = local_experts.get(name)
+        rraw = remote_experts.get(name)
+        lrec: dict = lraw if isinstance(lraw, dict) else {}
+        rrec: dict = rraw if isinstance(rraw, dict) else {}
+        if not lrec and not rrec:
+            base = dict(merged_replay.get(name) or {})
+            out[name] = {"events": 0, "correct": 0, **base}
+            continue
+        merged_base: dict = dict(lrec if len(lrec) >= len(rrec) else rrec)
+        rebuild: dict = dict(merged_replay.get(name) or {})
+        lreb: dict = local_replay.get(name) or {}
+        rreb: dict = remote_replay.get(name) or {}
+        legacy_events = max(
+            int(lrec.get("events", 0) or 0) - int(lreb.get("events", 0) or 0),
+            int(rrec.get("events", 0) or 0) - int(rreb.get("events", 0) or 0),
+            0,
+        )
+        legacy_correct = max(
+            int(lrec.get("correct", 0) or 0) - int(lreb.get("correct", 0) or 0),
+            int(rrec.get("correct", 0) or 0) - int(rreb.get("correct", 0) or 0),
+            0,
+        )
+        merged_base["events"] = int(rebuild.get("events", 0)) + legacy_events
+        merged_base["correct"] = min(merged_base["events"], int(rebuild.get("correct", 0)) + legacy_correct)
+        for field in numeric_fields:
+            if field in ("max_adverse_return",):
+                vals = [
+                    v for v in (lreb.get(field), rreb.get(field), rebuild.get(field)) if isinstance(v, (int, float))
+                ]
+                if vals:
+                    merged_base[field] = min(vals)
+                continue
+            legacy_value = max(
+                float(lrec.get(field, 0) or 0) - float(lreb.get(field, 0) or 0),
+                float(rrec.get(field, 0) or 0) - float(rreb.get(field, 0) or 0),
+                0.0,
+            )
+            if isinstance(lrec.get(field), int) and isinstance(rrec.get(field), int):
+                merged_base[field] = int(float(rebuild.get(field, 0) or 0) + legacy_value)
+            else:
+                merged_base[field] = round(float(rebuild.get(field, 0) or 0) + legacy_value, 4)
+        lessons = []
+        seen_lessons = set()
+        for item in list(lrec.get("lessons") or []) + list(rrec.get("lessons") or []):
+            marker = json.dumps(item, ensure_ascii=False, sort_keys=True)
+            if marker not in seen_lessons:
+                seen_lessons.add(marker)
+                lessons.append(item)
+        lessons.sort(key=lambda item: str(item.get("date", "")))
+        if lessons:
+            merged_base["lessons"] = lessons[-5:]
+        else:
+            merged_base.pop("lessons", None)
+        dates = [str(v) for v in (lrec.get("last_updated"), rrec.get("last_updated")) if v]
+        if dates:
+            merged_base["last_updated"] = max(dates)
+        for field in ("synthetic_events", "synthetic_correct"):
+            vals = [int(lrec.get(field, 0) or 0), int(rrec.get(field, 0) or 0)]
+            if max(vals) > 0:
+                merged_base[field] = max(vals)
+        out[name] = merged_base
+    return out
+
+
+def merge_calibration_data(local_data: dict, remote_data: dict) -> dict:
+    """合并本地/远端校准库（review P0-5）：按预测 ID 取并集，冲突拒绝自动写入。"""
+    if not isinstance(local_data, dict) or not isinstance(remote_data, dict):
+        raise SyncConflictError("本地或远端校准数据不是对象")
+    if not isinstance(local_data.get("predictions", []), list) or not isinstance(
+        remote_data.get("predictions", []), list
+    ):
+        raise SyncConflictError("predictions 不是列表")
+    conflicts: list[str] = []
+    merged_by_key: dict[tuple, dict] = {}
+    order: list[tuple] = []
+    for side in (local_data.get("predictions", []), remote_data.get("predictions", [])):
+        for pred in side:
+            if not isinstance(pred, dict):
+                continue
+            key = _prediction_key(pred)
+            if key not in merged_by_key:
+                merged_by_key[key] = pred
+                order.append(key)
+            else:
+                merged_by_key[key] = _merge_prediction(merged_by_key[key], pred, conflicts)
+    if conflicts:
+        raise SyncConflictError("；".join(conflicts[:10]))
+    merged_predictions = [merged_by_key[key] for key in order]
+    merged = {k: v for k, v in remote_data.items() if k not in ("predictions", "experts")}
+    for k, v in local_data.items():
+        if k not in ("predictions", "experts"):
+            merged[k] = v
+    merged["predictions"] = merged_predictions
+    local_experts_raw = local_data.get("experts")
+    remote_experts_raw = remote_data.get("experts")
+    local_experts: dict = local_experts_raw if isinstance(local_experts_raw, dict) else {}
+    remote_experts: dict = remote_experts_raw if isinstance(remote_experts_raw, dict) else {}
+    merged["experts"] = _merge_experts(
+        local_experts,
+        remote_experts,
+        local_data.get("predictions", []),
+        remote_data.get("predictions", []),
+        merged_predictions,
+    )
+    return merged
+
+
+def _validate_remote_data(remote_data: dict) -> str | None:
+    """校验远端校准数据基本结构，返回错误信息或 None。"""
+    if not isinstance(remote_data, dict) or "predictions" not in remote_data:
+        return "远程数据结构无效（缺少 predictions 字段），拒绝写入。"
+    predictions = remote_data.get("predictions")
+    if not isinstance(predictions, list):
+        return "远程数据结构无效（predictions 不是 list），拒绝写入。"
+    for i, pred in enumerate(predictions):
+        if not isinstance(pred, dict):
+            return f"远程数据结构无效（predictions[{i}] 不是 dict），拒绝写入。"
+        if "stock" not in pred or "expert_scores" not in pred:
+            return f"远程数据结构无效（predictions[{i}] 缺少 stock/expert_scores 键），拒绝写入。"
+    experts = remote_data.get("experts", {})
+    if not predictions and not experts:
+        return "远程数据为空（无 predictions 且无 experts），拒绝覆盖本地数据。"
+    return None
+
+
+def auto(json_output: bool = False) -> dict:
+    """自动同步（review P0-5）：拉取+合并+推送，不再用条数比较覆盖任一侧。"""
+    from common import atomic_write_json
+    from experts.calibration import _calibration_lock
+
+    if not json_output:
+        print("🔄 自动同步（合并模式）...")
+    local_exists = _CALIBRATION_FILE.exists()
+    local_data = json.loads(_CALIBRATION_FILE.read_text(encoding="utf-8")) if local_exists else None
+    local_preds = len(local_data.get("predictions", [])) if isinstance(local_data, dict) else 0
+    gist_id = _find_gist()
+    if not gist_id:
+        if local_data is None:
+            return {
+                "command": "auto",
+                "ok": False,
+                "pull": None,
+                "push": None,
+                "decision": "no_local_data",
+                "error": "本地无校准数据且远端无 gist",
+            }
         if not json_output:
             print("📤 无远程 gist，创建新的...")
         push_result = push(json_output=json_output)
         return {
             "command": "auto",
             "ok": bool(push_result.get("ok")),
-            "pull": pull_result,
+            "pull": None,
             "push": push_result,
             "decision": "created",
             "local_predictions": local_preds,
             "remote_predictions": 0,
         }
+
+    remote_data = _get_gist_content(gist_id)
+    if remote_data is None:
+        return {
+            "command": "auto",
+            "ok": False,
+            "pull": None,
+            "push": None,
+            "decision": "remote_unreadable",
+            "error": "无法读取远程校准数据，未写入任何一侧",
+        }
+    validation_error = _validate_remote_data(remote_data)
+    if validation_error:
+        return {
+            "command": "auto",
+            "ok": False,
+            "pull": None,
+            "push": None,
+            "decision": "invalid_remote",
+            "error": validation_error,
+        }
+    remote_preds = len(remote_data.get("predictions", []))
+    if local_data is None:
+        with _calibration_lock():
+            atomic_write_json(_CALIBRATION_FILE, remote_data)
+        return {
+            "command": "auto",
+            "ok": True,
+            "pull": {"command": "pull", "ok": True, "gist_id": gist_id, "predictions": remote_preds},
+            "push": None,
+            "decision": "pulled",
+            "local_predictions": remote_preds,
+            "remote_predictions": remote_preds,
+        }
+
+    try:
+        merged = merge_calibration_data(local_data, remote_data)
+    except SyncConflictError as exc:
+        if not json_output:
+            print(f"❌ 检测到同步冲突，已中止自动写入：{exc}", file=sys.stderr)
+        return {
+            "command": "auto",
+            "ok": False,
+            "pull": None,
+            "push": None,
+            "decision": "conflict",
+            "error": str(exc),
+            "local_predictions": local_preds,
+            "remote_predictions": remote_preds,
+        }
+
+    merged_preds = len(merged.get("predictions", []))
+    local_changed = merged != local_data
+    remote_changed = merged != remote_data
+    if local_changed:
+        if _CALIBRATION_FILE.exists():
+            backup = _CALIBRATION_FILE.with_suffix(".json.bak")
+            backup.write_text(_CALIBRATION_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+        with _calibration_lock():
+            atomic_write_json(_CALIBRATION_FILE, merged)
+    result_push: dict | None = None
+    if remote_changed:
+        if _update_gist(gist_id, merged):
+            result_push = {"command": "push", "ok": True, "gist_id": gist_id, "action": "updated"}
+        else:
+            return {
+                "command": "auto",
+                "ok": False,
+                "pull": None,
+                "push": {"command": "push", "ok": False, "gist_id": gist_id, "error": "更新 gist 失败"},
+                "decision": "push_failed",
+                "error": "本地已合并但远程推送失败",
+                "local_predictions": merged_preds,
+                "remote_predictions": remote_preds,
+            }
+    decision = "merged" if (local_changed or remote_changed) else "unchanged"
+    if not json_output:
+        print(f"✅ 自动同步完成（{decision}）：本地 {local_preds} → {merged_preds} 条，远程 {remote_preds} 条")
+    return {
+        "command": "auto",
+        "ok": True,
+        "pull": {"command": "pull", "ok": True, "gist_id": gist_id, "predictions": remote_preds},
+        "push": result_push,
+        "decision": decision,
+        "local_predictions": merged_preds,
+        "remote_predictions": merged_preds,
+        "local_changed": local_changed,
+        "remote_changed": remote_changed,
+    }
 
 
 def status(json_output: bool = False) -> dict:
