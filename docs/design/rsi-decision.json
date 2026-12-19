@@ -1,26 +1,26 @@
 {
-  "schema_version": 3,
-  "generated_at": "2026-12-03T06:48:21+00:00",
+  "schema_version": 4,
+  "generated_at": "2026-12-19T03:51:14+00:00",
   "generator": "scripts/rsi_iteration.py",
   "git": {
-    "commit": "423e73b",
-    "dirty": false,
-    "patch_sha256": ""
+    "commit": "75a37ad7",
+    "dirty": true,
+    "patch_sha256": "28fd0430e9034ea7"
   },
   "config": {
     "rsi": "f6134a7103bc",
-    "rsi_pools": "210e7a5183c7"
+    "rsi_pools": "0eb73ea5d7be"
   },
-  "decision_rule_version": 1,
+  "decision_rule_version": 2,
   "evidence": {
     "schema_version": 1,
-    "generated_at": "2026-12-03T06:48:21+00:00",
+    "generated_at": "2026-12-19T03:51:14+00:00",
     "source": "bundled-multi-pool",
     "n_pools": 2,
     "pools": [
       {
         "schema_version": 1,
-        "generated_at": "2026-12-03T06:48:15+00:00",
+        "generated_at": "2026-12-19T03:50:56+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
@@ -105,7 +105,7 @@
       },
       {
         "schema_version": 1,
-        "generated_at": "2026-12-03T06:48:21+00:00",
+        "generated_at": "2026-12-19T03:51:14+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
@@ -301,12 +301,14 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 185,
-      "excess_pp": 4.6467,
+      "excess_pp": 4.6564,
       "q": null,
-      "h1_pp": 3.0808,
-      "h2_pp": 6.5021,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 3.0761,
+      "h2_pp": 6.532,
       "mode": "display_only",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
@@ -314,20 +316,24 @@
           "status": "fail",
           "mode": "display_only",
           "n": 87,
-          "excess_pp": 9.8127,
-          "q": 0.1343,
-          "h1_pp": 7.019,
-          "h2_pp": 12.9359
+          "excess_pp": 9.8307,
+          "q": 0.1333,
+          "p_cluster": 0.0946,
+          "q_cluster": 0.1892,
+          "h1_pp": 7.0188,
+          "h2_pp": 12.9793
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "display_only",
           "n": 98,
-          "excess_pp": 0.0606,
-          "q": 0.9923,
-          "h1_pp": -0.4153,
-          "h2_pp": 0.7904
+          "excess_pp": 0.0629,
+          "q": 0.9958,
+          "p_cluster": 0.9905,
+          "q_cluster": 0.9959,
+          "h1_pp": -0.4241,
+          "h2_pp": 0.8084
         }
       ]
     },
@@ -337,12 +343,14 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 133,
-      "excess_pp": 4.7913,
+      "excess_pp": 4.7841,
       "q": null,
-      "h1_pp": 6.1778,
-      "h2_pp": 6.2728,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 6.1726,
+      "h2_pp": 6.2664,
       "mode": "display_only",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
@@ -350,20 +358,24 @@
           "status": "fail",
           "mode": "display_only",
           "n": 70,
-          "excess_pp": 9.0423,
-          "q": 0.1562,
-          "h1_pp": 4.0508,
-          "h2_pp": 17.1336
+          "excess_pp": 9.06,
+          "q": 0.1553,
+          "p_cluster": 0.1667,
+          "q_cluster": 0.2,
+          "h1_pp": 4.0501,
+          "h2_pp": 17.18
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "display_only",
           "n": 63,
-          "excess_pp": 0.068,
-          "q": 0.9923,
-          "h1_pp": 8.5412,
-          "h2_pp": -5.7947
+          "excess_pp": 0.0331,
+          "q": 0.9958,
+          "p_cluster": 0.9959,
+          "q_cluster": 0.9959,
+          "h1_pp": 8.531,
+          "h2_pp": -5.8598
         }
       ]
     },
@@ -372,34 +384,40 @@
       "nd": 10,
       "status": "fail",
       "reason": "some_pool_failed",
-      "n": 635,
-      "excess_pp": 0.1302,
+      "n": 634,
+      "excess_pp": 0.0617,
       "q": null,
-      "h1_pp": 1.7462,
-      "h2_pp": -1.3365,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 1.6035,
+      "h2_pp": -1.3094,
       "mode": "confirm_only",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
           "snapshot": "baostock_core.json.gz",
           "status": "fail",
           "mode": "confirm_only",
-          "n": 320,
-          "excess_pp": -0.5824,
-          "q": 0.8349,
-          "h1_pp": -1.8,
-          "h2_pp": 1.0174
+          "n": 319,
+          "excess_pp": -0.7231,
+          "q": 0.7962,
+          "p_cluster": 0.8227,
+          "q_cluster": 0.8227,
+          "h1_pp": -2.086,
+          "h2_pp": 1.0608
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "confirm_only",
           "n": 315,
-          "excess_pp": 0.8542,
-          "q": 0.9923,
-          "h1_pp": 5.3487,
-          "h2_pp": -3.7277
+          "excess_pp": 0.8565,
+          "q": 0.9958,
+          "p_cluster": 0.799,
+          "q_cluster": 0.9959,
+          "h1_pp": 5.3399,
+          "h2_pp": -3.7096
         }
       ]
     },
@@ -409,12 +427,14 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 783,
-      "excess_pp": 3.8431,
+      "excess_pp": 3.8335,
       "q": null,
-      "h1_pp": 7.4836,
-      "h2_pp": -1.3085,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 7.4883,
+      "h2_pp": -1.3384,
       "mode": "no_mid_term_sell",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
@@ -422,20 +442,24 @@
           "status": "fail",
           "mode": "no_mid_term_sell",
           "n": 366,
-          "excess_pp": 7.3344,
-          "q": 0.0301,
-          "h1_pp": 11.2461,
-          "h2_pp": 1.7267
+          "excess_pp": 7.3164,
+          "q": 0.0307,
+          "p_cluster": 0.0294,
+          "q_cluster": 0.1764,
+          "h1_pp": 11.2463,
+          "h2_pp": 1.6833
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "no_mid_term_sell",
           "n": 417,
-          "excess_pp": 0.7788,
-          "q": 0.9923,
-          "h1_pp": 4.1812,
-          "h2_pp": -3.9725
+          "excess_pp": 0.7765,
+          "q": 0.9958,
+          "p_cluster": 0.8587,
+          "q_cluster": 0.9959,
+          "h1_pp": 4.19,
+          "h2_pp": -3.9905
         }
       ]
     },
@@ -445,12 +469,14 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 170,
-      "excess_pp": 1.8154,
+      "excess_pp": 1.8264,
       "q": null,
-      "h1_pp": 4.8663,
-      "h2_pp": -3.3273,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 4.8622,
+      "h2_pp": -3.2953,
       "mode": "context_only",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
@@ -458,20 +484,24 @@
           "status": "fail",
           "mode": "context_only",
           "n": 94,
-          "excess_pp": 2.1703,
+          "excess_pp": 2.1883,
           "q": null,
-          "h1_pp": 4.8461,
-          "h2_pp": -1.7798
+          "p_cluster": null,
+          "q_cluster": null,
+          "h1_pp": 4.8458,
+          "h2_pp": -1.7364
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "context_only",
           "n": 76,
-          "excess_pp": 1.3764,
+          "excess_pp": 1.3787,
           "q": null,
-          "h1_pp": 4.8913,
-          "h2_pp": -5.2414
+          "p_cluster": null,
+          "q_cluster": null,
+          "h1_pp": 4.8825,
+          "h2_pp": -5.2234
         }
       ]
     },
@@ -481,12 +511,14 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 177,
-      "excess_pp": 3.0553,
+      "excess_pp": 3.0455,
       "q": null,
-      "h1_pp": 8.8969,
-      "h2_pp": -3.9037,
+      "p_cluster": null,
+      "q_cluster": null,
+      "h1_pp": 8.9017,
+      "h2_pp": -3.9337,
       "mode": "risk_hint_only",
-      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+      "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
       "pools": [
         {
@@ -494,20 +526,24 @@
           "status": "fail",
           "mode": "risk_hint_only",
           "n": 84,
-          "excess_pp": 3.5288,
+          "excess_pp": 3.5108,
           "q": null,
-          "h1_pp": 11.092,
-          "h2_pp": -6.1204
+          "p_cluster": null,
+          "q_cluster": null,
+          "h1_pp": 11.0923,
+          "h2_pp": -6.1638
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "risk_hint_only",
           "n": 93,
-          "excess_pp": 2.6276,
+          "excess_pp": 2.6253,
           "q": null,
-          "h1_pp": 6.9142,
-          "h2_pp": -1.9015
+          "p_cluster": null,
+          "q_cluster": null,
+          "h1_pp": 6.923,
+          "h2_pp": -1.9195
         }
       ]
     }
@@ -695,6 +731,117 @@
         "commit": "423e73b",
         "dirty": false,
         "patch_sha256": ""
+      },
+      "evidence": {
+        "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
+        "n_pools": 2
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 2,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-19T03:34:18+00:00",
+      "git": {
+        "commit": "75a37ad7",
+        "dirty": true,
+        "patch_sha256": "6aa0d916855a691a"
+      },
+      "evidence": {
+        "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
+        "n_pools": 2
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 2,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-19T03:46:37+00:00",
+      "git": {
+        "commit": "75a37ad7",
+        "dirty": true,
+        "patch_sha256": "94d19e1b5266051d"
+      },
+      "evidence": {
+        "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",
+        "n_pools": 2
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 2,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-19T03:51:14+00:00",
+      "git": {
+        "commit": "75a37ad7",
+        "dirty": true,
+        "patch_sha256": "28fd0430e9034ea7"
       },
       "evidence": {
         "sha256": "a2401224a5be7986654f37493bf450b9edf585e8339c2cf03d0515079c896a19",

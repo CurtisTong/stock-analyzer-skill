@@ -12,11 +12,11 @@ python3 scripts/rsi_iteration.py --check --fixture --strict \
   --record tests/fixtures/rsi/synthetic_record.json
 ```
 
-`--fixture` 的完整输出见 `synthetic_record.json`（记录 schema v2）；`synthetic_decision.json`
+`--fixture` 的完整输出见 `synthetic_record.json`（记录 schema v4，含聚类 q_cluster 与 T+1 可成交过滤后的数值）；`synthetic_decision.json`
 只保留 CI 需要断言的稳定字段（hash/状态/模式）。任何代码改到「同一输入产生不同决策」
 都会让 CI 失败。
 
-记录 schema v2 起，`--check --strict` 会从 `evidence.params` 恢复参数重跑并逐字段对账
+记录 schema v2 起，`--check --strict` 会从 `evidence.params` 恢复参数重跑并逐字段对账；schema v4 起记录 hypothesis 的 `p_cluster/q_cluster`（主假设验收门禁）
 （数值/参数/建议/待办/分池评分/配置指纹）；重复快照或股票 Jaccard ≥ 0.8 的多池会直接
 exit 2。重新生成合成记录：
 
@@ -67,8 +67,39 @@ python3 scripts/rsi_iteration.py \
 这两份快照是 `docs/design/rsi-decision.json` 的 canonical 证据；腾讯/东财快照受协议
 限制，只能外置为 evidence pack 做交叉复核。
 
+### 扩展池（更长窗口 · 含退市股）
+
+`baostock_expanded.json.gz` 是第三个独立池（`scripts/config/rsi_pools.json::pools.expanded`）：
+32 只标的（24 只多行业现役股 + 8 只退市股），窗口 2016-01-04→2026-12-02（最长 2651 根），
+其中退市股数据截止于退市日，用于缓解幸存者偏差与单 regime 依赖。生成方式：
+
+```bash
+# 默认起止取 rsi_pools.json 的 window.start / window.end（可用 --start/--end 覆盖）
+python3 scripts/dev/fetch_rsi_baostock.py --pool expanded \
+  --out tests/fixtures/rsi/baostock_expanded.json.gz
+```
+
+扩展池不改变 canonical 双池记录（`docs/design/rsi-decision.json`），但可直接作为第三池
+参与验证：
+
+```bash
+python3 scripts/rsi_walk_forward.py \
+  --bars-json tests/fixtures/rsi/baostock_core.json.gz \
+  --bars-json tests/fixtures/rsi/baostock_extended.json.gz \
+  --bars-json tests/fixtures/rsi/baostock_expanded.json.gz
+
+python3 scripts/rsi_iteration.py \
+  --bars-json tests/fixtures/rsi/baostock_core.json.gz \
+  --bars-json tests/fixtures/rsi/baostock_extended.json.gz \
+  --bars-json tests/fixtures/rsi/baostock_expanded.json.gz \
+  --out-md /tmp/rsi-3pool.md --out-json /tmp/rsi-3pool.json
+```
+
+> 退市股标记：快照元数据 `delisted: true`；`rsi_walk_forward._pool_meta` 会统计
+> `delisted_count` 并写入报告（含退市股 N 只）。
+
 多池必须独立：各池 sha256 / 股票宇宙指纹互异、任两池 Jaccard < 0.8，否则 `run_pools`
-在跑池前直接拒绝（exit 2）。记录 schema v3 起含 H2 时间分段（`scoring_gate.time_split`）；
+在跑池前直接拒绝（exit 2）。记录 schema v3 起含 H2 时间分段（`scoring_gate.time_split`），schema v4 起含主假设聚类 q_cluster；
 发布前用 `--require-clean` 生成记录（dirty 工作区 exit 2）。canonical 记录可用下面的命令重新生成
 （`history` 会追加一条）：
 

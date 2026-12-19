@@ -71,8 +71,8 @@ from rsi_evidence import (  # noqa: E402
 )
 from rsi_score_backtest import _metrics, _pearson, _round_returns  # noqa: E402
 
-RECORD_SCHEMA_VERSION = 3
-DECISION_RULE_VERSION = 1
+RECORD_SCHEMA_VERSION = 4
+DECISION_RULE_VERSION = 2
 DEFAULT_RECORD = PROJECT_ROOT / "docs" / "design" / "rsi-decision.json"
 DEFAULT_FIXTURE = PROJECT_ROOT / "tests" / "fixtures" / "rsi" / "synthetic_bars.json.gz"
 POOLS_CONFIG = PROJECT_ROOT / "scripts" / "config" / "rsi_pools.json"
@@ -339,6 +339,7 @@ def _score_gate(
 
 def _build_hypotheses(acceptance: list[dict[str, Any]], result: dict[str, Any]) -> dict[str, Any]:
     q_map = {(r["key"], r["nd"]): r.get("q") for r in result["primary"]}
+    qc_map = {(r["key"], r["nd"]): r.get("q_cluster") for r in result["primary"]}
     out: dict[str, Any] = {}
     for row in acceptance:
         key = row["key"]
@@ -355,6 +356,8 @@ def _build_hypotheses(acceptance: list[dict[str, Any]], result: dict[str, Any]) 
             "n": t1.get("n"),
             "excess_pp": _num(t1.get("excess")),
             "q": _num(q_map.get((key, row["nd"]))),
+            "p_cluster": _num(t1.get("p_cluster")),
+            "q_cluster": _num(qc_map.get((key, row["nd"]))),
             "h1_pp": _num(h1.get("excess")),
             "h2_pp": _num(h2.get("excess")),
             "mode": _mode_for(row),
@@ -516,6 +519,7 @@ def run_evidence(
             "单池证据不得直接改默认；升级默认需 §8.4 的 ≥2 池 OOS。",
             "真实行情快照不随仓库分发；用 scripts/rsi_evidence.py pack 交付外部 evidence pack。",
             "--check 会从 evidence.params 恢复参数逐字段对账；参数/数值/建议漂移即 exit 1。",
+            "主假设验收同时要求 BH-FDR q≤0.1 与按信号日聚类 bootstrap 的 q_cluster≤0.1。",
         ],
     )
     return record
@@ -694,6 +698,8 @@ def run_pools(
                     "n": h.get("n"),
                     "excess_pp": h.get("excess_pp"),
                     "q": h.get("q"),
+                    "p_cluster": h.get("p_cluster"),
+                    "q_cluster": h.get("q_cluster"),
                     "h1_pp": h.get("h1_pp"),
                     "h2_pp": h.get("h2_pp"),
                 }
@@ -709,10 +715,12 @@ def run_pools(
             "n": sum(int(m.get("n") or 0) for m in members),
             "excess_pp": _weighted(members, "excess_pp"),
             "q": None,
+            "p_cluster": None,
+            "q_cluster": None,
             "h1_pp": _weighted(members, "h1_pp"),
             "h2_pp": _weighted(members, "h2_pp"),
             "mode": _mode_for({"key": key, "status": status}),
-            "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q 见各池明细）",
+            "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
             "n_pools": n_pools,
             "pools": members,
         }

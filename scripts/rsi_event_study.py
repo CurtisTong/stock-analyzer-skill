@@ -37,6 +37,7 @@ import argparse
 import json
 import logging
 import math
+import random
 import statistics
 import sys
 import time
@@ -228,6 +229,76 @@ def bh_fdr(pvals, alpha=0.1):
         prev = min(prev, val)
         q[i] = min(prev, 1.0)
     return q
+
+
+def _percentile(sorted_vals, q):
+    """线性插值分位数（输入必须已升序）。"""
+    if not sorted_vals:
+        return float("nan")
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * q
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
+
+
+def clustered_bootstrap(evs, key, nd, ret_field, baseline, *, n_boot=500, seed=20261203):
+    """按交易日聚类的确定性 bootstrap 诊断（只作稳健性展示，不改验收判定）。
+
+    背景：事件研究里的 ``pval`` 用的是独立同分布二项正态近似，但同一交易日的
+    多只股票事件受共同市场因子影响、同一股票相邻事件的前瞻窗口也可能重叠，
+    因此独立 p 值偏乐观。社区常用做法是按「事件簇」重采样（cluster bootstrap）：
+    这里以信号日 ``day`` 为簇，同一天的全部事件一起有放回抽样，重复 ``n_boot``
+    次，得到成功率的标准误、95% 置信区间与聚类稳健 p 值。返回字段：
+    ``n_clusters / cluster_se / win_ci_low / win_ci_high / p_cluster``。
+    """
+    if not evs or not baseline:
+        return None
+    direction = DIRN.get(key, "bull")
+    clusters = defaultdict(lambda: [0, 0])
+    for ev in evs:
+        rets = ev.get(ret_field) or {}
+        if nd not in rets:
+            continue
+        win = rets[nd] > 0 if direction == "bull" else rets[nd] < 0
+        day = ev.get("day", ev.get("t"))
+        clusters[day][0] += int(win)
+        clusters[day][1] += 1
+    items = [(w, t) for w, t in clusters.values() if t]
+    total_n = sum(t for _w, t in items)
+    if not items or total_n == 0:
+        return None
+    win = sum(w for w, _t in items) / total_n
+    base_up = sum(1 for v in baseline if v > 0) / len(baseline)
+    base = base_up if direction == "bull" else 1 - base_up
+    rng = random.Random(seed)
+    boot = []
+    k = len(items)
+    for _ in range(max(1, int(n_boot))):
+        sw = st = 0
+        for idx in rng.choices(range(k), k=k):
+            w, t = items[idx]
+            sw += w
+            st += t
+        if st:
+            boot.append(sw / st)
+    if not boot:
+        return None
+    boot.sort()
+    se = statistics.stdev(boot) if len(boot) > 1 else 0.0
+    p_cluster = float("nan")
+    if se > 0 and 0 < base < 1:
+        z = (win - base) / se
+        p_cluster = 2 * (1 - norm_cdf(abs(z)))
+    return {
+        "n_clusters": k,
+        "cluster_se": _round(se),
+        "win_ci_low": _round(_percentile(boot, 0.025)),
+        "win_ci_high": _round(_percentile(boot, 0.975)),
+        "p_cluster": _round(p_cluster),
+    }
 
 
 def win_rate(vals, direction):
@@ -561,6 +632,13 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
 
     gap_stat = defaultdict(lambda: {"n": 0, "sum": 0.0, "pos": 0, "limup": 0, "limdn": 0})
     rsi_check = {"points": 0, "mismatch": 0, "max_abs_diff": 0.0}
+    tradability = {
+        "baseline_days_skipped": 0,
+        "event_edges_total": 0,
+        "event_edges_tradable": 0,
+        "event_edges_untradable": 0,
+        "reasons": defaultdict(int),
+    }
     per_stock = []
 
     for code, meta in bars.items():
@@ -570,6 +648,9 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
         dates = [r["day"] for r in rows]
         opens = [r["open"] for r in rows]
         closes = [r["close"] for r in rows]
+        highs = [r.get("high", r["close"]) for r in rows]
+        lows = [r.get("low", r["close"]) for r in rows]
+        volumes = [r.get("volume", 0.0) for r in rows]
         n = len(closes)
         if n < warmup + len(hold) + 2:
             continue
@@ -611,23 +692,43 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
             half = "H1" if dates[t] < split_day else "H2"
             env = env_by_date.get(dates[t])
             o1 = opens[t + 1] if t + 1 < n else None
+            # T+1 买入端可成交过滤（与 rsi_score_backtest._round_returns 同口径）：
+            # 停牌 volume<=0、一字板 high==low（开盘即封死无法成交）都不计入 T+1 收益；
+            # t 收盘口径不受影响，仍作为旧口径上界对照。
+            if t + 1 >= n:
+                tradable_reason = "no_next_bar"
+            elif volumes[t + 1] <= 0:
+                tradable_reason = "suspended"
+            elif highs[t + 1] == lows[t + 1]:
+                tradable_reason = "one_word_limit"
+            elif o1 is None or o1 <= 0:
+                tradable_reason = "invalid_open"
+            else:
+                tradable_reason = ""
+            entry_tradable = not tradable_reason
+            if not entry_tradable and t + 1 < n:
+                tradability["baseline_days_skipped"] += 1
+                tradability["reasons"][tradable_reason] += 1
             # ── 同口径基准：T+1（open[t+1]→close[t+N]）与 t 收盘（close[t]→close[t+N]）──
             if o1 is not None and o1 > 0:
                 for nd in hold:
                     if t + nd >= n:
                         continue
-                    rt1 = (closes[t + nd] / o1 - 1) * 100
                     rc = (closes[t + nd] / c - 1) * 100
-                    base_t1[nd].append(rt1)
                     base_close[nd].append(rc)
-                    base_t1_half[nd][half].append(rt1)
                     base_close_half[nd][half].append(rc)
-                    base_stk_t1[code][nd].append(rt1)
                     if env:
-                        base_env_t1[env][nd].append(rt1)
                         base_env_close[env][nd].append(rc)
+                    if entry_tradable:
+                        rt1 = (closes[t + nd] / o1 - 1) * 100
+                        base_t1[nd].append(rt1)
+                        base_t1_half[nd][half].append(rt1)
+                        base_stk_t1[code][nd].append(rt1)
+                        if env:
+                            base_env_t1[env][nd].append(rt1)
+                        if m5[t] is not None and m20[t] is not None and m5[t] > m20[t]:
+                            base_cond_up520_t1[nd].append(rt1)
                     if m5[t] is not None and m20[t] is not None and m5[t] > m20[t]:
-                        base_cond_up520_t1[nd].append(rt1)
                         base_cond_up520_close[nd].append(rc)
 
             # ── 信号状态与边沿触发（状态持续期只记首次）──
@@ -658,7 +759,7 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
                 gap = (o1 / c - 1) * 100 if (o1 is not None and o1 > 0) else None
                 rets_t1, rets_close = {}, {}
                 for nd in hold:
-                    if o1 is not None and o1 > 0 and t + nd < n:
+                    if entry_tradable and o1 is not None and o1 > 0 and t + nd < n:
                         rets_t1[nd] = (closes[t + nd] / o1 - 1) * 100
                     if t + nd < n:
                         rets_close[nd] = (closes[t + nd] / c - 1) * 100
@@ -671,12 +772,19 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
                     "env": env,
                     "half": half,
                     "gap": gap,
+                    "tradable_t1": entry_tradable,
+                    "untradable_reason": tradable_reason,
                     "rets_t1": rets_t1,
                     "rets_close": rets_close,
                 }
                 for key in edges:
                     events[key].append(ev)
                     counts[key] += 1
+                    tradability["event_edges_total"] += 1
+                    if entry_tradable:
+                        tradability["event_edges_tradable"] += 1
+                    else:
+                        tradability["event_edges_untradable"] += 1
                 if gap is not None:
                     for key in edges:
                         g = gap_stat[key]
@@ -717,6 +825,10 @@ def build_study(bars, env_by_date, warmup=WARMUP, hold=HOLD, split_day=SPLIT_DAY
         },
         "gap_stat": gap_stat,
         "rsi_check": rsi_check,
+        "tradability": {
+            **tradability,
+            "reasons": dict(tradability["reasons"]),
+        },
         "per_stock": per_stock,
     }
 
@@ -933,6 +1045,19 @@ def analyze(study, hold, split_day):
     qs = bh_fdr([r["t1"]["p"] if r["t1"] else None for r in primary])
     for r, q in zip(primary, qs):
         r["q"] = q
+        if r["t1"]:
+            diag = clustered_bootstrap(
+                events.get(r["key"], []),
+                r["key"],
+                r["nd"],
+                "rets_t1",
+                base["t1"][r["nd"]],
+            )
+            if diag:
+                r["t1"].update(diag)
+    qs_cluster = bh_fdr([r["t1"].get("p_cluster") if r["t1"] else None for r in primary])
+    for r, qc in zip(primary, qs_cluster):
+        r["q_cluster"] = qc
     result["primary"] = primary
 
     primary_set = set(PRIMARY_PAIRS)
@@ -958,8 +1083,12 @@ def judge_acceptance(result):
     并统一最小样本量（默认 30；底背离/超卖/超买沿用 60）。原因：旧规则只看 +10pp 与
     H1/H2 同向，n 很小或 p 不显著时也可能 pass；q 已在 `analyze()` 里按主假设族做 BH 校正。
     n 不足仍判 `insufficient`（不是 fail），避免把「没证据」写成「证伪」。
+    2026-12-19 起：主假设同时要求按信号交易日聚类的 bootstrap BH-FDR **q_cluster≤0.1**
+    （同日多股票共享市场因子 + 重叠持有期会让独立二项 p 偏乐观）；q 或 q_cluster 缺失
+    均判 `insufficient`。
     """
     qmap = {(r["key"], r["nd"]): r.get("q") for r in result.get("primary") or []}
+    qcmap = {(r["key"], r["nd"]): r.get("q_cluster") for r in result.get("primary") or []}
 
     def row(key, nd, rule, min_n=30, require_q=False):
         sig = result["signals"][key]
@@ -967,7 +1096,12 @@ def judge_acceptance(result):
         t1, close = cell["t1"], cell["close"]
         h1, h2 = cell.get("t1_H1"), cell.get("t1_H2")
         q = qmap.get((key, nd))
-        pass_t1 = bool(t1) and rule(t1, h1, h2) and (not require_q or (q is not None and q <= 0.1))
+        q_cluster = qcmap.get((key, nd))
+        significant = (
+            not require_q
+            or (q is not None and q <= 0.1 and q_cluster is not None and q_cluster <= 0.1)
+        )
+        pass_t1 = bool(t1) and rule(t1, h1, h2) and significant
         if not t1:
             status, reason = "no_data", "no_events"
         elif t1["n"] < min_n:
@@ -976,6 +1110,8 @@ def judge_acceptance(result):
             status, reason = "insufficient", "missing_half"
         elif require_q and q is None:
             status, reason = "insufficient", "missing_q"
+        elif require_q and q_cluster is None:
+            status, reason = "insufficient", "missing_q_cluster"
         elif pass_t1:
             status, reason = "pass", "meets_threshold"
         else:
@@ -991,6 +1127,8 @@ def judge_acceptance(result):
             "close_h1": cell.get("close_H1"),
             "close_h2": cell.get("close_H2"),
             "q": q,
+            "q_cluster": q_cluster,
+            "p_cluster": (t1 or {}).get("p_cluster"),
             "require_q": require_q,
             "min_n": min_n,
             "status": status,
@@ -1016,25 +1154,25 @@ def judge_acceptance(result):
         (
             "底背离（辅助加分）",
             row("div_bot", 10, div_rule, min_n=60, require_q=True),
-            "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向；BH-FDR q≤0.1",
+            "10 日 ≥ 基准 +10pp；n≥60；H1/H2 同向；BH-FDR q≤0.1 且 聚类q_cluster≤0.1",
             "positive",
         ),
         (
             "趋势回调（入场过滤）",
             row("trend_pullback", 20, trend_rule, min_n=30, require_q=True),
-            "20 日 ≥ 基准 +10pp；n≥30；H1/H2 同向；BH-FDR q≤0.1",
+            "20 日 ≥ 基准 +10pp；n≥30；H1/H2 同向；BH-FDR q≤0.1 且 聚类q_cluster≤0.1",
             "positive",
         ),
         (
             "超卖单独（不得单独买入）",
             row("os30", 10, div_rule, min_n=60, require_q=True),
-            "10 日显著优于基准才需改口径 → 否则维持「需确认」；n≥60；H1/H2 同向；q≤0.1",
+            "10 日显著优于基准才需改口径 → 否则维持「需确认」；n≥60；H1/H2 同向；q≤0.1 且 聚类q_cluster≤0.1",
             "conservative",
         ),
         (
             "超买（不得中期卖出）",
             row("ob70", 10, div_rule, min_n=60, require_q=True),
-            "10 日显著优于基准才需改口径 → 否则维持「不追高」；n≥60；H1/H2 同向；q≤0.1",
+            "10 日显著优于基准才需改口径 → 否则维持「不追高」；n≥60；H1/H2 同向；q≤0.1 且 聚类q_cluster≤0.1",
             "conservative",
         ),
         ("多周期全<30", row("mp_all_low", 10, trend_rule, min_n=30), "10 日 ≥ +10pp 且 H1/H2 同向（n≥30）", "positive"),
@@ -1298,6 +1436,15 @@ def render_report(meta, result, study, acceptance):
         "- **收益率**：T+1 = `close[t+N]/open[t+1]-1`；对照 close = `close[t+N]/close[t]-1`（×100）。"
         "n 为有效收益事件数（受样本末端约束）；n(股票) 为覆盖标的数。"
     )
+    trad = study.get("tradability") or {}
+    ap(
+        "- **T+1 可成交过滤**：与 `rsi_score_backtest._round_returns` 同口径，t+1 停牌（volume≤0）"
+        "或一字板（high==low，开盘无法成交）不计入 T+1 收益与 T+1 基准，也不进入多重比较样本；"
+        "t 收盘口径不受影响仍作上界对照。"
+        f"本次跳过基准日 {trad.get('baseline_days_skipped', 0)} 个，事件边沿 "
+        f"{trad.get('event_edges_total', 0)} 个中不可成交 {trad.get('event_edges_untradable', 0)} 个"
+        f"（{trad.get('reasons', {})}）。"
+    )
     ap("- **成功率**：多头信号=收益>0 占比；空头信号=收益<0 占比（平盘算失败），与 E1 兼容。")
     ap(
         "- **基准**：**同口径个股-日级随机基准**（T+1 基准同样是 `close[t+N]/open[t+1]-1`，与信号样本同一"
@@ -1318,7 +1465,8 @@ def render_report(meta, result, study, acceptance):
     )
     ap(
         "- **统计口径局限**：p 值为同基准二项正态近似、忽略重叠窗口自相关 → **偏乐观**；"
-        "因此正文同时给 H1/H2 稳定性、去重叠（§10）与 BH-FDR（§13）。"
+        "因此正文同时给 H1/H2 稳定性、去重叠（§10）与 BH-FDR（§13）；§13 另给出按交易日聚类的 "
+        "bootstrap 置信区间/聚类稳健 p 值作为稳健性诊断（不改变验收判定口径）。"
     )
     ap("")
     if meta["import_warnings"]:
@@ -1602,18 +1750,26 @@ def render_report(meta, result, study, acceptance):
     ap("")
     ap(f"- 预注册主假设 **{len(PRIMARY_PAIRS)} 个 (信号, N) 检验**：底背离 10/20、趋势回调 10/20、超卖 10、超买 10。")
     ap("")
-    ap("| 主假设 | N | n | T+1 超额pp | p | BH q | 判定 |")
-    ap("|--------|----|---|------------|----|------|------|")
+    ap("| 主假设 | N | n | 聚类数 | T+1 超额pp | p | BH q | 聚类 p | 聚类 q | 判定 |")
+    ap("|--------|----|---|--------|------------|----|------|--------|--------|------|")
     for r in result["primary"]:
         s = r["t1"]
         if not s:
             continue
         passed = r["q"] is not None and r["q"] < 0.1
+        p_cl = s.get("p_cluster")
+        q_cl = r.get("q_cluster")
+        p_cl_text = f"{p_cl:.4f}" if isinstance(p_cl, (int, float)) else "—"
+        q_cl_text = f"{q_cl:.4f}" if isinstance(q_cl, (int, float)) else "—"
         ap(
-            f"| {SHORT[r['key']]} | {r['nd']} | {s['n']} | {s['excess']:+.1f} | {s['p']:.4f} | "
-            f"{r['q']:.4f} | {'✅ q<0.1' if passed else '❌ 不显著'} |"
+            f"| {SHORT[r['key']]} | {r['nd']} | {s['n']} | {s.get('n_clusters', '—')} | {s['excess']:+.1f} | {s['p']:.4f} | "
+            f"{r['q']:.4f} | {p_cl_text} | {q_cl_text} | {'✅ q<0.1' if passed else '❌ 不显著'} |"
         )
     ap("")
+    ap(
+        "- 聚类 p/q：按信号交易日聚类、500 次确定性 bootstrap 的稳健性诊断（同一天多股票事件共享市场因子，"
+        "独立二项 p 偏乐观）；如果聚类结论与主判定背离，应以更保守者为准。"
+    )
     exp = result["exploratory"]
     exp_sig = [r for r in exp if r["q"] is not None and r["q"] < 0.1]
     ap(
@@ -1973,6 +2129,7 @@ def main(argv=None):
         {
             "meta": meta,
             "acceptance": acceptance,
+            "tradability": study.get("tradability"),
             "baselines": result["baselines"],
             "signals": result["signals"],
             "primary_tests": result["primary"],
@@ -1989,6 +2146,8 @@ def main(argv=None):
                         "env": ev["env"],
                         "half": ev["half"],
                         "gap": _round(ev["gap"]),
+                        "tradable_t1": ev.get("tradable_t1", True),
+                        "untradable_reason": ev.get("untradable_reason", ""),
                         "rets_t1": {str(n): _round(v) for n, v in ev["rets_t1"].items()},
                         "rets_close": {str(n): _round(v) for n, v in ev["rets_close"].items()},
                     }

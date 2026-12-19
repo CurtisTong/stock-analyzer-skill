@@ -39,10 +39,11 @@ def _supported(code: str) -> bool:
     return code.startswith(("sh6", "sz0", "sz3")) and not code.startswith("sh688")
 
 
-def _load_pool(name: str) -> tuple[list[str], dict[str, tuple[str, str]]]:
+def _load_pool(name: str) -> tuple[list[str], dict[str, tuple[str, str]], set[str]]:
     data = json.loads(POOL_FILE.read_text(encoding="utf-8"))
     entry = data["pools"][name]
     codes = [c for c in entry["stocks"] if _supported(c)]
+    delisted = {str(c) for c in (entry.get("delisted") or [])}
     sectors: dict[str, list[str]] = {}
     if SECTOR_FILE.is_file():
         raw = json.loads(SECTOR_FILE.read_text(encoding="utf-8"))
@@ -54,6 +55,9 @@ def _load_pool(name: str) -> tuple[list[str], dict[str, tuple[str, str]]]:
     labels: dict[str, tuple[str, str]] = {
         c: (c, sectors.get(c, ["baostock"])[0] if sectors.get(c) else "baostock") for c in codes
     }
+    for c, meta in (entry.get("labels") or {}).items():
+        if c in labels and isinstance(meta, list) and len(meta) >= 2:
+            labels[c] = (str(meta[0]), str(meta[1]))
     # core 用原 POOL 的友好名称；导入失败则退回代码
     try:
         from rsi_event_study import POOL
@@ -63,7 +67,18 @@ def _load_pool(name: str) -> tuple[list[str], dict[str, tuple[str, str]]]:
                 labels[c] = (n, ind)
     except Exception:
         pass
-    return codes, labels
+    return codes, labels, delisted
+
+
+def available_pools() -> list[str]:
+    try:
+        data = json.loads(POOL_FILE.read_text(encoding="utf-8"))
+        pools = data.get("pools")
+        if isinstance(pools, dict):
+            return sorted(str(k) for k in pools)
+    except (OSError, json.JSONDecodeError):
+        pass
+    return ["core", "extended"]
 
 
 def _login(bs):
@@ -90,7 +105,7 @@ def fetch(pool_name: str, start: str, end: str, codes_override: list[str] | None
     import baostock as bs
 
     _login(bs)
-    codes, labels = _load_pool(pool_name)
+    codes, labels, delisted = _load_pool(pool_name)
     if codes_override:
         codes = [c for c in codes_override if _supported(c)]
         labels = {c: labels.get(c, (c, "baostock")) for c in codes}
@@ -126,7 +141,10 @@ def fetch(pool_name: str, start: str, end: str, codes_override: list[str] | None
             if len(rows) < 100:
                 print(f"[warn] {code} 仅 {len(rows)} 根，跳过（{rs.error_code} {rs.error_msg}）", file=sys.stderr)
                 continue
-            bars[code] = {"name": name, "ind": ind, "source": "baostock", "adjust": "qfq", "rows": rows}
+            meta = {"name": name, "ind": ind, "source": "baostock", "adjust": "qfq", "rows": rows}
+            if code in delisted:
+                meta["delisted"] = True
+            bars[code] = meta
             print(f"{code}: {len(rows)} 根（{rows[0]['day']}→{rows[-1]['day']}）", file=sys.stderr)
     finally:
         bs.logout()
@@ -134,10 +152,10 @@ def fetch(pool_name: str, start: str, end: str, codes_override: list[str] | None
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Baostock RSI 双池快照生成")
-    parser.add_argument("--pool", choices=["core", "extended"], required=True)
-    parser.add_argument("--start", default="2023-08-14")
-    parser.add_argument("--end", default="2026-12-02")
+    parser = argparse.ArgumentParser(description="Baostock RSI 证据池快照生成")
+    parser.add_argument("--pool", choices=available_pools(), required=True)
+    parser.add_argument("--start", default=None, help="起始日（默认取池配置 window.start，否则 2023-08-14）")
+    parser.add_argument("--end", default=None, help="结束日（默认取池配置 window.end，否则 2026-12-02）")
     parser.add_argument("--out", required=True)
     parser.add_argument("--codes", default="", help="逗号分隔的代码覆盖（并行分片用；仍会追加指数）")
     args = parser.parse_args(argv)
@@ -146,7 +164,11 @@ def main(argv: list[str] | None = None) -> int:
         out = PROJECT_ROOT / out
     out.parent.mkdir(parents=True, exist_ok=True)
     override = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
-    bars = fetch(args.pool, args.start, args.end, override)
+    cfg = json.loads(POOL_FILE.read_text(encoding="utf-8"))
+    win = (cfg.get("pools", {}).get(args.pool) or {}).get("window") or {}
+    start = args.start or str(win.get("start") or "2023-08-14")
+    end = args.end or str(win.get("end") or "2026-12-02")
+    bars = fetch(args.pool, start, end, override)
     if INDEX_CODE not in bars:
         print(f"[error] 缺少指数 {INDEX_CODE}", file=sys.stderr)
         return 2

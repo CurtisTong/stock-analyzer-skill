@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from copy import deepcopy
 from datetime import datetime
@@ -29,7 +30,7 @@ for _p in (str(PROJECT_ROOT / "scripts"), str(PROJECT_ROOT)):
 
 from rsi_event_study import INDEX_CODE, load_bars_offline, replay_environment  # noqa: E402
 from rsi_evidence import EvidenceError  # noqa: E402
-from rsi_score_backtest import _metrics, _pearson, _round_returns  # noqa: E402
+from rsi_score_backtest import DEFAULT_COST, WARMUP, _metrics, _pearson, _round_returns  # noqa: E402
 from config.rsi import get_rsi_config  # noqa: E402
 
 BASE_OFF = {
@@ -77,11 +78,19 @@ def main(argv=None):
     ap.add_argument("--bars-json", default="", help="证据快照路径（必填，支持 .json.gz）")
     ap.add_argument("--hold", type=int, default=10)
     ap.add_argument("--top", type=int, default=5)
+    ap.add_argument("--cost", type=float, default=DEFAULT_COST, help="往返交易成本（小数，默认 0.002 = 0.2%%）")
+    ap.add_argument("--warmup", type=int, default=WARMUP, help="指标预热根数（默认 70）")
     ap.add_argument("--out-md", default=None)
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args(argv)
     if not args.bars_json:
         print("[error] 必须提供 --bars-json；CI 自检请用 rsi_iteration.py --fixture", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.cost) or args.cost < 0:
+        print("[error] --cost 必须是非负有限数值", file=sys.stderr)
+        return 2
+    if args.warmup < 2:
+        print("[error] --warmup 必须 >= 2", file=sys.stderr)
         return 2
     path = Path(args.bars_json)
     if not path.is_absolute():
@@ -94,12 +103,23 @@ def main(argv=None):
     env_by_date, _ = replay_environment(bars[INDEX_CODE]["rows"])
     base_cfg = get_rsi_config()
 
-    rounds_off = _round_returns(bars, env_by_date, args.hold, args.top, enabled=False)
+    rounds_off = _round_returns(
+        bars, env_by_date, args.hold, args.top, enabled=False, cost=args.cost, warmup=args.warmup
+    )
     off_m = _metrics(rounds_off)
     off_scores = [p["score"] for r in rounds_off for p in r["picks"]]
     results = [("off", "门槛关（legacy）", off_m, None)]
     for key, label, overrides in COMPONENTS:
-        rounds = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True, cfg_on=_arm(base_cfg, overrides))
+        rounds = _round_returns(
+            bars,
+            env_by_date,
+            args.hold,
+            args.top,
+            enabled=True,
+            cfg_on=_arm(base_cfg, overrides),
+            cost=args.cost,
+            warmup=args.warmup,
+        )
         metrics = _metrics(rounds)
         scores = [p["score"] for r in rounds for p in r["picks"]]
         corr = _pearson(off_scores, scores) if len(off_scores) == len(scores) and len(scores) >= 3 else None
@@ -108,7 +128,8 @@ def main(argv=None):
     lines = [
         "# RSI 评分门槛分项消融（T+1 评分驱动回测）",
         "",
-        f"> 生成：{datetime.now().isoformat(timespec='seconds')} · 快照：`{path.name}` · hold {args.hold} / top {args.top} / 成本 0.2%",
+        f"> 生成：{datetime.now().isoformat(timespec='seconds')} · 快照：`{path.name}` · hold {args.hold} / top {args.top} / "
+        f"成本 {args.cost * 100:.2f}% / 预热 {args.warmup} 根",
         "> 口径：t 收盘算分 → t+1 开盘买入 → t+H 收盘卖出；门槛关为 baseline，各组件与 neutral 对照。",
         "",
         "| 实验 | 组件 | 总收益 | 逐轮均值 | 胜率 | 最大回撤 | vs 关收益 | 评分相关 |",
@@ -146,6 +167,8 @@ def main(argv=None):
                     "bars": path.name,
                     "hold": args.hold,
                     "top": args.top,
+                    "cost": args.cost,
+                    "warmup": args.warmup,
                 },
                 "results": [
                     {"key": key, "label": label, "metrics": m, "score_corr": corr} for key, label, m, corr in results

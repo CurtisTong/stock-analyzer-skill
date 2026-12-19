@@ -70,10 +70,10 @@ done
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |
 | `python3 scripts/rsi_event_study.py` | RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻） | --bars-json、--sha256、--datalen、--pool、--pool-file |
 | `python3 scripts/rsi_evidence.py` | RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验 | --snapshot、--manifest、--sha256、--source、--out |
-| `python3 scripts/rsi_gate_ablation.py` | RSI 评分门槛分项消融（T+1 评分驱动回测） | --bars-json、--hold、--top、--out-md、--out-json |
+| `python3 scripts/rsi_gate_ablation.py` | RSI 评分门槛分项消融（T+1 评分驱动回测） | --bars-json、--hold、--top、--cost、--warmup |
 | `python3 scripts/rsi_iteration.py` | RSI 自我迭代驱动：一条命令重跑证据 → 产出决策 → 校验配置/记录是否漂移 | --bars-json、--fixture、--sha256、--record、--update-record |
 | `python3 scripts/rsi_p2_validation.py` | RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性 | --bars-json、--out-md、--out-json、--no-score |
-| `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--out-md、--out-json |
+| `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--cost、--warmup |
 | `python3 scripts/rsi_walk_forward.py` | RSI 评分门槛 Walk-Forward 验证：滚动训练选臂 → 验证段执行 → 静态基线对照 | --bars-json、--fixture、--train-rounds、--test-rounds、--step-rounds |
 | `python3 scripts/run_record.py` | 多步研究可重放运行记录（init / run / finish / show / list / verify / replay） | -j、--skill、--topic、--code、--note |
 | `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |

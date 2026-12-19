@@ -580,7 +580,7 @@ rsi_reversal_score(rsi_data, trend, divergence, trend_pullback, regime, vol_buck
 | T+1 对照 | 报告 t+1 入场与 t 日收盘入场的差异；**T+1 结果出来前所有 E1 数字只作上界** | ⚠️ 历史完成：`reports/rsi-t1-study-2026-11-30.md`；对应快照未随仓库保存（见 §13.6/§13.7） |
 | 多重比较 | 主假设预注册；探索性检验 BH-FDR q<0.1；披露检验次数 | ✅ 已做：6 个预注册检验，统一口径下均未通过（底背离 q=0.121、趋势回调 q=0.121） |
 
-> **2026-12-02 起，验收状态以 [`rsi-decision.json`](rsi-decision.json) 为准**；本表保留 2026-11-30 800 根快照的历史结论，两者样本不同，不可混用。2026-12-02 双池 799 根 Baostock OOS（core 31 股 + extended 31 股，BSD-3，已入 git）：趋势回调 core +9.04pp / extended +0.07pp（均未达 +10pp，`display_only`）；评分门槛 core pass、extended fail（19.26%→7.58%，收益下降）→ 汇总 `keep_disabled`；底背离 core +9.81pp / extended +0.06pp（`display_only`）。2026-12-03 第二轮：验收判定接入 BH-FDR q≤0.1 与最小样本量；评分门槛增加 H2 时间分段验证（core H2 pass、extended H2 fail，结论不变）；买入端过滤停牌/一字板（extended 收益较 12-02 记录略降，更接近真实成交）。闭环命令与边界见 [`rsi-evidence-loop.md`](rsi-evidence-loop.md)。
+> **2026-12-02 起，验收状态以 [`rsi-decision.json`](rsi-decision.json) 为准**；本表保留 2026-11-30 800 根快照的历史结论，两者样本不同，不可混用。2026-12-02 双池 799 根 Baostock OOS（core 31 股 + extended 31 股，BSD-3，已入 git）：趋势回调 core +9.04pp / extended +0.07pp（均未达 +10pp，`display_only`）；评分门槛 core pass、extended fail（19.26%→7.58%，收益下降）→ 汇总 `keep_disabled`；底背离 core +9.81pp / extended +0.06pp（`display_only`）。2026-12-03 第二轮：验收判定接入 BH-FDR q≤0.1 与最小样本量；评分门槛增加 H2 时间分段验证（core H2 pass、extended H2 fail，结论不变）；买入端过滤停牌/一字板（extended 收益较 12-02 记录略降，更接近真实成交）。2026-12-19：主假设验收并入按信号日聚类 bootstrap 的 q_cluster≤0.1（记录 schema v4 / decision_rule v2）；事件研究 T+1 同步停牌/一字板可成交过滤；新增 `expanded` 第三独立池（含退市股、2016→2026 长窗口，不改变 canonical 双池记录）。闭环命令与边界见 [`rsi-evidence-loop.md`](rsi-evidence-loop.md)。
 
 
 ### 8.6 负对照（防自欺）

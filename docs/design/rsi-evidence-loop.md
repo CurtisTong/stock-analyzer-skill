@@ -181,15 +181,15 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 
 原 `rsi_alert.py --send` 的提醒去重机制已于 2026-12-19 随消息推送模块整体移除。
 
-## 4. 决策记录字段（schema v3）
+## 4. 决策记录字段（schema v4）
 
 `docs/design/rsi-decision.json` 的关键字段：
 
 | 字段 | 含义 |
 | --- | --- |
-| `schema_version` | 记录结构版本，当前 `3`；结构变更必须升版本并重新生成 |
+| `schema_version` | 记录结构版本，当前 `4`；结构变更必须升版本并重新生成 |
 | `config.rsi` / `config.rsi_pools` | 语义配置指纹（SHA256 前 12 位）；阈值/池定义改动即视为漂移 |
-| `decision_rule_version` | 决策规则版本，便于区分「证据变了」与「判定规则变了」 |
+| `decision_rule_version` | 决策规则版本（当前 `2`：主假设验收同时要求 q≤0.1 与聚类 q_cluster≤0.1），便于区分「证据变了」与「判定规则变了」 |
 | `evidence.sha256` | 快照文件哈希（压缩文件按压缩后字节；多池为各池 sha 拼接后的哈希） |
 | `evidence.universe_fingerprint` | 股票宇宙指纹（排序代码 SHA1 前 8 位）；多池为各池指纹合成 |
 | `evidence.codes` | 宇宙代码列表（可复算指纹、审计池构成） |
@@ -197,7 +197,7 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 | `evidence.artifact_status` | `bundled` / `external-not-bundled` |
 | `hypotheses.*.status` | `pass` / `fail` / `insufficient` / `no_data` |
 | `hypotheses.*.mode` | `auxiliary` / `display_only` / `entry_filter_candidate` / `risk_hint_only` 等 |
-| `hypotheses.*.q` / `h1_pp` / `h2_pp` | FDR q 值、H1/H2 分段超额；多池 `q` 见各池明细，h1/h2 为 n 加权 |
+| `hypotheses.*.q` / `p_cluster` / `q_cluster` / `h1_pp` / `h2_pp` | FDR q 值、按信号日聚类 bootstrap p/q、H1/H2 分段超额；多池 q/q_cluster 见各池明细，h1/h2 为 n 加权 |
 | `scoring_gate.status` / `reason` | 评分门槛关/开对照是否满足 §7.3；`reason=arms_identical` 表示两臂未真正生效 |
 | `scoring_gate.arms_identical` | 两臂是否完全相同；`True` 判 `insufficient`，禁止作为开启依据 |
 | `scoring_gate.time_split` | H2 时间分段验证：`split_day` / `h2_rounds` / `h2_off` / `h2_on` / `h2_status`；H2 未通过则整体 fail |
@@ -212,7 +212,7 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 `hold_for_oos`，趋势回调只给 `entry_filter_candidate`，必须按
 [策略 OOS 验证](../strategy-validation.md) 跑 ≥2 个独立股票池后才允许改默认。
 
-## 5. 当前记录（2026-12-03，schema v3）
+## 5. 当前记录（2026-12-19 重生成，schema v4）
 
 - **canonical 证据**：两个 Baostock（BSD-3）799 根快照，31 股/池、互不重叠（Jaccard=0）、
   同一窗口 `2023-08-14→2026-12-01`：
@@ -314,3 +314,23 @@ python3 scripts/rsi_walk_forward.py --fixture --out-md /tmp/wf.md --out-json /tm
 - 当前样本仅 2023-08→2026-12 的 72 轮，窗口数 5，结论的统计功效有限；扩样本/延长窗口
   再跑一次是后续动作；
 - 结果只产出报告，不写入 `rsi-decision.json`、不自动改配置。
+
+## 9. 社区实践与稳健性增强（2026-12-19）
+
+对照社区常用的量化研究/验证实践，做了一轮**不改变 canonical 决策记录**的增强：
+回归测试见 `tests/unit/test_rsi_robustness.py`。
+
+| 社区实践 | 项目原状态 | 本次增强 |
+| --- | --- | --- |
+| 事件研究统计量要按事件簇/时间相关做稳健推断（cluster / block bootstrap） | `pval` 为独立二项正态近似，忽略同交易日横截面相关与前瞻窗口重叠，偏乐观 | `rsi_event_study.clustered_bootstrap` 以信号日为簇做 500 次确定性 bootstrap，主假设输出 `n_clusters / cluster_se / win_ci_low / win_ci_high / p_cluster / q_cluster`；**2026-12-19 起 q_cluster≤0.1 正式纳入主假设验收门禁**（`judge_acceptance`） |
+| 数据窥探与多重试验校正（White Reality Check / Hansen SPA / Deflated Sharpe） | 只有单个 C(信号, N) 的 BH-FDR，未对「候选策略/窗口选择」做整体校正 | `rsi_walk_forward` 增加 `spa_test()`（候选 always_on / walk_forward vs 基准 always_off 的 RC + 学生化 SPA 块 bootstrap p 值）与 `deflated_sharpe_ratio()`（按 `--n-trials` 校正的 DSR/PSR），写入 `summary.data_snooping` 与报告（仅诊断） |
+| PBO / CSCV 过拟合概率 | 无 | `rsi_walk_forward.pbo_cscv()` 把策略/时间轴切成 S 块枚举 C(S,S/2) 个对称划分，输出 `summary.pbo`（PBO 越低越稳健）并写入报告（仅诊断） |
+| walk-forward 判据必须严格支配所有静态基线 | 只与「收益最高」的基线比收益和回撤，可能漏掉另一基线的回撤优势 | `_verdict` 要求收益 > 两基线较高者、回撤 ≥ 两基线较优者；并输出块 bootstrap 诊断（`summary.wf_vs_best_static`，逐轮均值差/95% CI/p，仅诊断） |
+| 样本外窗口不能重叠 | `step < test` 时 DOC 声称会标注但实际未标注 | `summary.windows_overlap` 显式标记并在报告/notes 给出警告 |
+| 成本敏感性矩阵 | 成本与预热硬编码，只能手动 `--cost` 对比 | `rsi_score_backtest` 增加 `--cost-grid`（默认 `0,0.001,0.002,0.003` = 0/0.1/0.2/0.3%）、`--warmup`，输出成本表与 `on_breakeven_cost` / `advantage_lost_cost` 拐点；`rsi_gate_ablation` 同步支持；`rsi_walk_forward` 支持 `--cost`；默认主结果口径保持 0.2% / 70 根 |
+| T+1 可成交过滤统一 | 评分回测过滤停牌/一字板，但事件研究 T+1 仍把不可成交样本计入（口径不一致） | `build_study` 与 `rsi_score_backtest._round_returns` 统一：t+1 停牌（volume≤0）或一字板（high==low）不计入 T+1 收益与 T+1 基准，仍保留 t 收盘口径作上界；记录 event `tradable_t1/untradable_reason` 与 `tradability` 统计；canonical 记录与合成 fixture 已重生成（schema v4 / decision_rule v2） |
+| 样本池扩容与幸存者偏差 | core/extended 两池同窗口（2023-08→2026-12，799 根），固定现役股 | `rsi_pools.json` 新增第三独立池 `expanded`：32 股（24 只多行业现役股 + 8 只退市股），2016-01-04→2026-12-02（最长 2651 根）；`baostock_expanded.json.gz` 随仓库提交（退市股带 `delisted: true`），`rsi_walk_forward` 输出 `delisted_count`/`delisted_codes` 并在报告披露；可用于三池复核（canonical 双池记录保持不变） |
+
+未接入判定的部分：SPA/DSR/PBO 与成本拐点仍作为报告/JSON 稳健性诊断（不改变 walk-forward
+verdict），待进一步人工评审后再决定是否升级为门禁；聚类 q_cluster 已作为主假设验收门禁
+（决定记录 `decision_rule_version=2`），并按新规则重生成两份记录。

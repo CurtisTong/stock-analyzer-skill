@@ -44,6 +44,8 @@ from technical.scoring import composite_score  # noqa: E402
 from technical.volume import volume_analysis  # noqa: E402
 
 WARMUP = 70
+DEFAULT_COST = 0.002  # 往返交易成本（佣金+印花税+滑点，0.2%）
+DEFAULT_COST_GRID = (0.0, 0.001, 0.002, 0.003)  # 0 / 0.1% / 0.2% / 0.3%
 logger = logging.getLogger(__name__)
 
 
@@ -94,11 +96,12 @@ def _max_drawdown(equity):
     return mdd * 100
 
 
-def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
+def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None, *, cost=DEFAULT_COST, warmup=WARMUP):
     """跑一遍评分门槛（enabled True/False），返回轮次明细与汇总。
 
     cfg_on 可选：传入自定义"打开臂"配置（用于门槛分项消融）；None 时用 build_arms
     构造的完整开启配置。
+    cost：往返交易成本（小数，默认 0.002 = 0.2%）；warmup：指标预热根数（默认 70）。
 
     2026-12-03 修正（审查 §P2-18/P2-19）：
     - 不再原地往输入 bars 写 `_closes` 等私有字段，改为局部 series，避免调用方数据被污染；
@@ -106,6 +109,8 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
       无法以开盘价成交）。picks 仍记录全部 top-N（保证两臂评分对齐），收益只按可成交的
       等权平均；整轮全部不可成交则跳过该轮。
     """
+    round_cost = float(cost)
+    start_idx = max(2, int(warmup))
     import technical.scoring as scoring
 
     cfg_off, default_on = build_arms(scoring.get_rsi_config())
@@ -130,7 +135,7 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
         # 以所有股票共同可用的交易日为日历（取最长者）
         calendar = max((s["dates"] for s in series.values()), key=len)
         date_to_index = {c: {d: i for i, d in enumerate(s["dates"])} for c, s in series.items()}
-        for t in range(WARMUP, len(calendar) - hold - 1, hold):
+        for t in range(start_idx, len(calendar) - hold - 1, hold):
             day = calendar[t]
             candidates = []
             for code in codes:
@@ -138,7 +143,7 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
                 idx = date_to_index[code].get(day)
                 if idx is None or idx + 1 + hold >= len(s["closes"]):
                     continue
-                if idx < WARMUP:
+                if idx < start_idx:
                     continue
                 try:
                     feats = _features(
@@ -170,7 +175,7 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
                     continue
                 if s["highs"][entry_i] == s["lows"][entry_i]:  # 一字板，开盘无法成交
                     continue
-                rets.append(s["closes"][idx + hold] / entry - 1 - 0.002)  # 0.2% 往返成本
+                rets.append(s["closes"][idx + hold] / entry - 1 - round_cost)
             if not rets:
                 continue
             rounds.append(
@@ -183,6 +188,71 @@ def _round_returns(bars, env_by_date, hold, top, enabled, cfg_on=None):
     finally:
         scoring.get_rsi_config = orig
     return rounds
+
+
+def summarize_cost_sensitivity(rows, grid):
+    """从成本网格逐点结果提取拐点：策略自身打平成本与门槛相对优势失效成本。"""
+    ordered = sorted(rows, key=lambda r: float(r["cost"]))
+    on_breakeven = next(
+        (r["cost"] for r in ordered if float((r.get("on") or {}).get("total_return", 0.0)) <= 0.0), None
+    )
+    advantage_lost = next(
+        (
+            r["cost"]
+            for r in ordered
+            if float((r.get("on") or {}).get("total_return", 0.0))
+            <= float((r.get("off") or {}).get("total_return", 0.0))
+            or float((r.get("on") or {}).get("max_drawdown", 0.0))
+            < float((r.get("off") or {}).get("max_drawdown", 0.0))
+        ),
+        None,
+    )
+    return {
+        "grid": [float(c) for c in grid],
+        "rows": ordered,
+        "on_breakeven_cost": on_breakeven,
+        "advantage_lost_cost": advantage_lost,
+        "turning_point_note": (
+            "网格内未见拐点"
+            if on_breakeven is None and advantage_lost is None
+            else "见 on_breakeven_cost / advantage_lost_cost"
+        ),
+    }
+
+
+def build_cost_sensitivity(bars, env_by_date, hold, top, costs, *, warmup=WARMUP):
+    """对给定成本网格逐点跑门槛关/开两臂，返回汇总与拐点。"""
+    rows = []
+    for cost in costs:
+        off_rounds = _round_returns(
+            bars, env_by_date, hold, top, enabled=False, cost=cost, warmup=warmup
+        )
+        on_rounds = _round_returns(
+            bars, env_by_date, hold, top, enabled=True, cost=cost, warmup=warmup
+        )
+        off_m, on_m = _metrics(off_rounds), _metrics(on_rounds)
+        rows.append(
+            {
+                "cost": float(cost),
+                "off": {
+                    "total_return": off_m.get("total_return"),
+                    "max_drawdown": off_m.get("max_drawdown"),
+                    "win_rate": off_m.get("win_rate"),
+                },
+                "on": {
+                    "total_return": on_m.get("total_return"),
+                    "max_drawdown": on_m.get("max_drawdown"),
+                    "win_rate": on_m.get("win_rate"),
+                },
+                "delta_return": (
+                    float(on_m.get("total_return", 0.0)) - float(off_m.get("total_return", 0.0))
+                ),
+                "delta_max_drawdown": (
+                    float(on_m.get("max_drawdown", 0.0)) - float(off_m.get("max_drawdown", 0.0))
+                ),
+            }
+        )
+    return summarize_cost_sensitivity(rows, costs)
 
 
 def _metrics(rounds):
@@ -204,11 +274,13 @@ def _metrics(rounds):
     }
 
 
-def render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on):
+def render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on, cost_sensitivity=None):
+    cost_pct = float(meta.get("cost", DEFAULT_COST)) * 100
     lines = [
         "# RSI 评分门槛 T+1 回测（评分驱动）",
         "",
-        f"> 生成：{meta['time']} · 数据：{meta['source']} · 再平衡 {meta['hold']} 日 / top {meta['top']} / 成本 0.2%",
+        f"> 生成：{meta['time']} · 数据：{meta['source']} · 再平衡 {meta['hold']} 日 / top {meta['top']} / "
+        f"成本 {cost_pct:.2f}% / 预热 {meta.get('warmup', WARMUP)} 根",
         f"> 口径：t 日收盘算分 → t+1 开盘买入 → t+{meta['hold']} 收盘卖出；无前瞻。",
         "",
     ]
@@ -254,6 +326,31 @@ def render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on):
         lines.append(
             f"| {r['day']} | {r['ret'] * 100:+.2f}% | {ron.get('ret', 0) * 100:+.2f}% | {picks_off} | {picks_on} |"
         )
+    if cost_sensitivity and cost_sensitivity.get("rows"):
+        lines += [
+            "",
+            "## 成本敏感性（自动网格）",
+            "",
+            "| 往返成本 | 门槛关总收益 | 门槛开总收益 | 收益差(pp) | 门槛关回撤 | 门槛开回撤 |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for row in cost_sensitivity["rows"]:
+            off_r = row.get("off") or {}
+            on_r = row.get("on") or {}
+            lines.append(
+                f"| {float(row['cost']) * 100:.2f}% | {float(off_r.get('total_return', 0.0)):+.2f}% | "
+                f"{float(on_r.get('total_return', 0.0)):+.2f}% | {float(row.get('delta_return', 0.0)):+.2f} | "
+                f"{float(off_r.get('max_drawdown', 0.0)):+.2f}% | {float(on_r.get('max_drawdown', 0.0)):+.2f}% |"
+            )
+        be = cost_sensitivity.get("on_breakeven_cost")
+        lost = cost_sensitivity.get("advantage_lost_cost")
+        lines += [
+            "",
+            f"- 门槛开收益打平成本（总收益 ≤ 0 的首个网格点）："
+            f"{f'{be * 100:.2f}%' if be is not None else '网格内未见'}",
+            f"- 相对门槛关优势失效成本（收益或回撤劣化的首个网格点）："
+            f"{f'{lost * 100:.2f}%' if lost is not None else '网格内未见'}",
+        ]
     lines += [
         "",
         "## 判读",
@@ -271,12 +368,36 @@ def main(argv=None):
     ap.add_argument("--bars-json", default="", help="证据快照路径（必填，支持 .json.gz）")
     ap.add_argument("--hold", type=int, default=10)
     ap.add_argument("--top", type=int, default=5)
+    ap.add_argument("--cost", type=float, default=DEFAULT_COST, help="往返交易成本（小数，默认 0.002 = 0.2%%）")
+    ap.add_argument("--warmup", type=int, default=WARMUP, help="指标预热根数（默认 70）")
+    ap.add_argument(
+        "--cost-grid",
+        default="",
+        help="成本敏感性网格（逗号分隔小数，默认 0,0.001,0.002,0.003 并包含 --cost；传 single 值即只跑该点）",
+    )
     ap.add_argument("--out-md", default=None)
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args(argv)
     if not args.bars_json:
         print("[error] 必须提供 --bars-json；CI 自检请用 rsi_iteration.py --fixture", file=sys.stderr)
         return 2
+    if not math.isfinite(args.cost) or args.cost < 0:
+        print("[error] --cost 必须是非负有限数值", file=sys.stderr)
+        return 2
+    if args.warmup < 2:
+        print("[error] --warmup 必须 >= 2", file=sys.stderr)
+        return 2
+    if args.cost_grid:
+        try:
+            cost_grid = sorted({float(x.strip()) for x in str(args.cost_grid).split(",") if x.strip()})
+        except ValueError:
+            print("[error] --cost-grid 必须是逗号分隔的非负数", file=sys.stderr)
+            return 2
+        if not cost_grid or any((not math.isfinite(c)) or c < 0 for c in cost_grid):
+            print("[error] --cost-grid 必须是逗号分隔的非负数", file=sys.stderr)
+            return 2
+    else:
+        cost_grid = sorted(set(DEFAULT_COST_GRID) | {float(args.cost)})
     path = Path(args.bars_json)
     if not path.is_absolute():
         path = (PROJECT_ROOT / path) if not path.exists() else path
@@ -294,8 +415,12 @@ def main(argv=None):
         print(f"[error] {exc}", file=sys.stderr)
         return 2
     env_by_date, _ = replay_environment(bars[INDEX_CODE]["rows"])
-    rounds_off = _round_returns(bars, env_by_date, args.hold, args.top, enabled=False)
-    rounds_on = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True)
+    rounds_off = _round_returns(
+        bars, env_by_date, args.hold, args.top, enabled=False, cost=args.cost, warmup=args.warmup
+    )
+    rounds_on = _round_returns(
+        bars, env_by_date, args.hold, args.top, enabled=True, cost=args.cost, warmup=args.warmup
+    )
     off_m, on_m = _metrics(rounds_off), _metrics(rounds_on)
     arms_identical = rounds_off == rounds_on and bool(rounds_off)
     # 两臂非空也不等于"有证据"：若样本日/选股全空，相关性、收益对比都没有意义，
@@ -326,11 +451,17 @@ def main(argv=None):
     ys = [p["score"] for r in rounds_on for p in r["picks"]]
     if xs and len(xs) == len(ys):
         corr = _pearson(xs, ys)
+    cost_sens = build_cost_sensitivity(
+        bars, env_by_date, args.hold, args.top, cost_grid, warmup=args.warmup
+    )
     meta = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "source": f"offline:{path.name}",
         "hold": args.hold,
         "top": args.top,
+        "cost": args.cost,
+        "cost_grid": cost_grid,
+        "warmup": args.warmup,
         "arms_identical": arms_identical,
     }
     result = {
@@ -340,6 +471,7 @@ def main(argv=None):
         "on": on_m,
         "overlap": overlap,
         "score_corr": corr,
+        "cost_sensitivity": cost_sens,
         "rounds_off": rounds_off,
         "rounds_on": rounds_on,
     }
@@ -347,7 +479,10 @@ def main(argv=None):
     out_md = Path(args.out_md) if args.out_md else PROJECT_ROOT / "reports" / f"rsi-score-backtest-{today}.md"
     out_json = Path(args.out_json) if args.out_json else out_md.with_suffix(".json")
     out_md.parent.mkdir(parents=True, exist_ok=True)
-    out_md.write_text(render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on), encoding="utf-8")
+    out_md.write_text(
+        render(meta, off_m, on_m, overlap, corr, rounds_off, rounds_on, cost_sensitivity=cost_sens),
+        encoding="utf-8",
+    )
     out_json.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"报告：{out_md}")
     print(f"门槛关：{off_m}")

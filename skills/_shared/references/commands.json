@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T02:45:57Z",
+    "generated_at": "2026-12-19T03:56:23Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -3102,6 +3102,8 @@
         "--bars-json",
         "--hold",
         "--top",
+        "--cost",
+        "--warmup",
         "--out-md",
         "--out-json"
       ],
@@ -3129,6 +3131,22 @@
           "required": false,
           "default": 5,
           "type": "int"
+        },
+        {
+          "flags": [
+            "--cost"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "往返交易成本（小数，默认 0.002 = 0.2%%）"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "指标预热根数（默认 70）"
         },
         {
           "flags": [
@@ -3354,6 +3372,9 @@
         "--bars-json",
         "--hold",
         "--top",
+        "--cost",
+        "--warmup",
+        "--cost-grid",
         "--out-md",
         "--out-json"
       ],
@@ -3384,6 +3405,30 @@
         },
         {
           "flags": [
+            "--cost"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "往返交易成本（小数，默认 0.002 = 0.2%%）"
+        },
+        {
+          "flags": [
+            "--warmup"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "指标预热根数（默认 70）"
+        },
+        {
+          "flags": [
+            "--cost-grid"
+          ],
+          "required": false,
+          "default": "",
+          "help": "成本敏感性网格（逗号分隔小数，默认 0,0.001,0.002,0.003 并包含 --cost；传 single 值即只跑该点）"
+        },
+        {
+          "flags": [
             "--out-md"
           ],
           "required": false
@@ -3409,6 +3454,8 @@
         "--step-rounds",
         "--hold",
         "--top",
+        "--cost",
+        "--n-trials",
         "--out-md",
         "--out-json"
       ],
@@ -3469,6 +3516,23 @@
           "required": false,
           "type": "int",
           "help": "每轮 top N"
+        },
+        {
+          "flags": [
+            "--cost"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "往返交易成本（小数，默认 0.002 = 0.2%%）"
+        },
+        {
+          "flags": [
+            "--n-trials"
+          ],
+          "required": false,
+          "default": 2,
+          "type": "int",
+          "help": "Deflated Sharpe 使用的试验次数（默认 2：关/开两臂）"
         },
         {
           "flags": [
