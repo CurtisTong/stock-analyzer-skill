@@ -71,6 +71,7 @@
 - **screener**: add broker sector pool and surface constraint rejections
 - **skills**: complete orchestration hardening and scheduling config
 - **scheduler**: complete follow-up gates, probe wiring, and eval workflow
+- **scheduler**: hand off close snapshot slot to runner
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
