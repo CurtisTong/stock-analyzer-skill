@@ -108,12 +108,13 @@ class Task:
 # 槽位唯一事实源：scripts/config/scheduling.yaml。
 # **同一槽位只允许一边负责内容**：08:45 盘前卡的正文由 DSH 会话定时产出并推群，
 # 本 runner 只做「取数探针」（指数快照落日志、验证链路与数据就绪），故槽名带
-# `_probe`、不推送、不发群。业务槽位在 content owner 定死前 runner 一律不接
+# `_probe`、不推送、不发群。15:05 收盘快照的 DSH 旧调度已移除并完成内容权移交，
+# 由 runner 以 runner_state=owner 接管。其余业务槽位在 owner 定死前 runner 不接
 # （配置里 runner_state=not_connected / runner_command=null）。
 _HERE = Path(__file__).resolve().parent.parent
 _PY = sys.executable
 SCHEDULING_CONFIG = _HERE / "config" / "scheduling.yaml"
-RUNNER_STATES = frozenset({"probe", "not_connected", "mechanism"})
+RUNNER_STATES = frozenset({"probe", "owner", "not_connected", "mechanism"})
 _PROBE_SUFFIX = "_probe"
 BACKFILL_DEADLINE = "08:45"
 WEBHOOK_ENV = "STOCK_SCHEDULER_WEBHOOK_URL"
@@ -163,6 +164,9 @@ def validate_slots(slots: object) -> None:
                 raise ValueError(f"{name}: probe 槽位名必须以 {_PROBE_SUFFIX} 结尾")
             if not isinstance(command, list) or not command:
                 raise ValueError(f"{name}: probe 槽位必须配置 runner_command")
+        elif state == "owner":
+            if not isinstance(command, list) or not command:
+                raise ValueError(f"{name}: owner 槽位必须配置 runner_command")
         else:
             if command is not None:
                 raise ValueError(f"{name}: runner_state={state} 不应配置 runner_command（禁止接管未定 owner 的槽位）")

@@ -330,20 +330,19 @@ def test_kline_empty_result_exits_nonzero_with_json(monkeypatch, capsys):
 
 
 def test_premarket_slot_is_registered():
-    """08:45 盘前探针 + 15:05 收盘探针（均不接管内容权）。"""
+    """08:45 盘前探针（DSH owner）+ 15:05 收盘快照（runner owner）。"""
     names = [t.name for t in st.TASKS]
-    assert names == ["premarket_probe", "close_snapshot_probe"], f"实际 {names}"
+    assert names == ["premarket_probe", "close_snapshot"], f"实际 {names}"
     task = next(t for t in st.TASKS if t.name == "premarket_probe")
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
     assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
     assert task.backfill_at is None, "盘前探针不做次日兜底"
     assert task.name.endswith("_probe"), "内容权在 DSH，runner 侧只能是探针"
-    close_probe = next(t for t in st.TASKS if t.name == "close_snapshot_probe")
-    assert close_probe.at == "15:05"
-    assert close_probe.probe is True
-    assert Path(close_probe.command[1]).name == "market_anchor.py"
-    assert "--no-portfolio" in close_probe.command and "-j" in close_probe.command
+    close_task = next(t for t in st.TASKS if t.name == "close_snapshot")
+    assert close_task.at == "15:05"
+    assert close_task.probe is False, "内容权移交给 runner 后不再按 probe 抑制"
+    assert Path(close_task.command[1]).name == "close_snapshot.py"
 
 
 def test_premarket_runs_on_trading_day_after_slot(tmp_path: Path):
@@ -487,7 +486,7 @@ def test_slots_config_valid_and_tasks_derived():
         "premarket_probe",
         "gap_check",
         "tail_decision",
-        "close_snapshot_probe",
+        "close_snapshot",
         "stop_review",
         "screener",
         "backtest",
@@ -497,7 +496,7 @@ def test_slots_config_valid_and_tasks_derived():
     assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
     assert len(set(names)) == len(names), "槽位名必须唯一"
     expected_tasks = [s["name"] for s in slots if s.get("runner_command")]
-    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe", "close_snapshot_probe"]
+    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe", "close_snapshot"]
     assert [t.name for t in st.build_tasks(slots)] == expected_tasks
 
 
@@ -526,14 +525,20 @@ def test_validate_slots_rejects_duplicate_and_invalid_ownership():
     with pytest.raises(ValueError, match="deadline"):
         st.validate_slots([bad_deadline])
 
+    owner_missing_cmd = dict(st.SLOTS[5], runner_state="owner", runner_command=None)
+    with pytest.raises(ValueError, match="owner 槽位必须配置 runner_command"):
+        st.validate_slots([owner_missing_cmd])
+
 
 def test_probe_slots_and_owner_rule():
-    """只有 probe 槽位可接 runner_command，且名字必须以 _probe 结尾。"""
+    """probe 名字必须以 _probe 结尾；owner 必须有命令；未接/机制槽位不得带命令。"""
     for slot in st.SLOTS:
         assert slot["content_owner"].strip(), f"{slot['name']}: 缺内容 owner"
         if slot["runner_state"] == "probe":
             assert slot["name"].endswith("_probe")
             assert slot["runner_command"], "probe 必须有可执行探针命令"
+        elif slot["runner_state"] == "owner":
+            assert slot["runner_command"], "owner 必须有可执行命令"
         else:
             assert slot.get("runner_command") is None
 
@@ -671,3 +676,38 @@ def test_probe_never_sends_webhook_even_with_push(tmp_path: Path, monkeypatch, c
     assert sent == [], "探针强制关闭外部推送"
     out = capsys.readouterr().out
     assert "ALERT" in out and "push 已发送" not in out
+
+
+# ---------- close_snapshot：15:05 合并快照落盘 ----------
+
+
+def test_close_snapshot_capture_writes_atomic_payload(tmp_path: Path):
+    from dev import close_snapshot as cs
+
+    captured = {}
+
+    def fake_analyze(fetch_portfolio=True):
+        captured["fetch_portfolio"] = fetch_portfolio
+        return {"as_of": "2026-12-19T15:05:00", "regime": "sideways", "data_quality": {"degraded_fields": []}}
+
+    out = tmp_path / "close_snapshot.json"
+    record = cs.capture_snapshot(out, analyze_fn=fake_analyze, now=datetime(2026, 12, 19, 15, 5))
+    assert captured["fetch_portfolio"] is False
+    assert record["slot"] == "close_snapshot"
+    assert record["slot_at"] == "15:05"
+    assert record["captured_at"] == "2026-12-19T15:05:00"
+    stored = json.loads(out.read_text(encoding="utf-8"))
+    assert stored == record
+    assert not out.with_suffix(".json.tmp").exists()
+
+
+def test_close_snapshot_main_handles_failure(tmp_path: Path, monkeypatch, capsys):
+    from dev import close_snapshot as cs
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("数据源异常")
+
+    monkeypatch.setattr(cs, "capture_snapshot", boom)
+    assert cs.main(["--output", str(tmp_path / "x.json")]) == 3
+    captured = capsys.readouterr()
+    assert "close_snapshot 失败" in captured.err
