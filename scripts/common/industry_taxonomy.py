@@ -13,6 +13,28 @@
 
 from __future__ import annotations
 
+# 券商概念常见简称（名称不含"证券/券商"字样但主营/控股券商）：精确匹配，
+# 避免把普通公司误判为券商。用于 classifier.infer_industry 与 canonical_industry。
+KNOWN_BROKER_NAMES: frozenset[str] = frozenset(
+    {
+        "中信建投",
+        "中金公司",
+        "国泰海通",
+        "国泰君安",
+        "国投资本",
+        "东方财富",
+        "太平洋",
+        "华鑫股份",
+        "哈投股份",
+        "湘财股份",
+        "华创云信",
+        "第一创业",
+        "国联民生",
+        "申万宏源",
+        "中国银河",
+    }
+)
+
 SHENWAN_LEVEL1: tuple[str, ...] = (
     "农林牧渔",
     "基础化工",
@@ -144,6 +166,8 @@ def canonical_industry(industry: str = "", name: str = "", code: str = "") -> st
             raw = ""
     if raw in SHENWAN_LEVEL1:
         return raw
+    if raw in ("默认", "未知") and str(name or "").strip() in KNOWN_BROKER_NAMES:
+        return "非银金融"
 
     coarse = _COARSE_TO_STANDARD.get(raw)
     if coarse:

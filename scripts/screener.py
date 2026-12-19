@@ -162,6 +162,7 @@ def _emit_json_with_validation(
     strategy: str,
     envelope: bool = False,
     data_warnings: list[str] | None = None,
+    expected_codes: list[str] | None = None,
 ) -> None:
     """JSON 模式下打印选股结果，每行 row 透传策略验证状态。
 
@@ -195,7 +196,12 @@ def _emit_json_with_validation(
     # P0-4a：行情域按 rows 里 price 的缺失比例判 failed / degraded；
     # JSON 契约默认 append 仍输出裸数组（向后兼容），envelope 契约才包
     # {data_quality, rows}。形状由 _resolve_json_contract 统一判定后传 envelope 布尔。
-    payload = _json_payload_for_rows(enriched, strategy, data_warnings=data_warnings)
+    payload = _json_payload_for_rows(
+        enriched,
+        strategy,
+        data_warnings=data_warnings,
+        expected_codes=expected_codes,
+    )
     if envelope:
         # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
         # `jq '.[]'` 向后兼容，不给数组强塞字段（数组无"顶层键"概念）。
@@ -204,18 +210,31 @@ def _emit_json_with_validation(
         print(json.dumps(enriched, ensure_ascii=False, indent=2))
 
 
-def _json_payload_for_rows(rows: list, strategy: str, data_warnings: list[str] | None = None) -> dict:
+def _json_payload_for_rows(
+    rows: list,
+    strategy: str,
+    data_warnings: list[str] | None = None,
+    expected_codes: list[str] | None = None,
+) -> dict:
     """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。
 
     ``data_warnings``（2026-11-30 review §15.5-2）：收盘后日 K 未刷新到收盘而被
     剔除的标的说明；非空时进信封顶层，盘中/非交易日不出现该键（向后兼容）。
+    ``expected_codes``：请求侧/预期进入结果行的代码集合；传入后未返回或
+    无有效价格的代码计入 missing_codes，防止 "40/44 只返回" 被渲染成
+    "ok 40/40 只报价"。
     """
     from common import data_quality as dq
 
     extra: dict = {"strategy": strategy}
     if data_warnings:
         extra["data_warnings"] = list(data_warnings)
-    return dq.envelope_rows(rows, extra=extra)
+    payload = dq.envelope_rows(rows, extra=extra, codes=expected_codes)
+    if expected_codes is not None:
+        # envelope_rows 传 codes 时会按请求顺序重排/清洗 rows；保持调用方
+        # 已排序的原始行（含 rejected/_validation_* 字段）不变。
+        payload["rows"] = list(rows)
+    return payload
 
 
 def _print_data_warnings(data_warnings: list[str] | None) -> None:
@@ -838,6 +857,7 @@ def _run_main(args, parser=None):
     rows_partial: list = []
     halted = True  # 默认 halted=True, 成功路径覆盖为 False
     data_warnings: list = []  # §15.5-2：收盘后日 K 未刷新到收盘而被剔除的标的
+    expected_codes: list | None = None
 
     try:
         with wd:
@@ -846,6 +866,7 @@ def _run_main(args, parser=None):
         halted = bool(result.get("halted", False))
         rows_partial = result.get("rows") or []
         data_warnings = list(result.get("data_warnings") or [])
+        expected_codes = result.get("expected_codes")
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
@@ -908,13 +929,21 @@ def _run_main(args, parser=None):
             args.strategy,
             envelope=envelope,
             data_warnings=data_warnings,
+            expected_codes=expected_codes,
         )
     else:
         from common import data_quality as dq
 
         # P0-4a：数据完整性首行固定在任何标题与结论之前（与 --json-envelope 同口径）
         print(
-            dq.render_header(_json_payload_for_rows(rows, args.strategy, data_warnings=data_warnings)["data_quality"])
+            dq.render_header(
+                _json_payload_for_rows(
+                    rows,
+                    args.strategy,
+                    data_warnings=data_warnings,
+                    expected_codes=expected_codes,
+                )["data_quality"]
+            )
         )
         title = None
         if args.full_market:

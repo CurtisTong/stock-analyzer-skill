@@ -217,9 +217,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             事件类型：init / data_prefetch / phase1 / phase2 / snapshot
 
     Returns:
-        dict: {rows, regime, macro_state, phase_stats, snapshot_path, halted, data_warnings}
+        dict: {rows, regime, macro_state, phase_stats, snapshot_path, halted,
+               data_warnings, expected_codes}
         （``data_warnings`` 为 2026-11-30 review §15.5-2 新增：收盘后日 K 未刷新
-        到收盘而被剔除的标的说明；盘中/非交易日恒为空列表，向后兼容）
+        到收盘而被剔除的标的说明；盘中/非交易日恒为空列表，向后兼容。
+        ``expected_codes`` 为 2026-12-19 新增：预期进入结果行的代码集合，
+        供 data_quality 识别"请求 44 只仅返回 40 只"，避免伪造 ok 40/40）
     """
     import time as _time
 
@@ -229,6 +232,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
 
     # 收盘后取数告警（日 K 未刷新到收盘 → 剔除），随结果返回给 CLI 透出
     data_warnings: list[str] = []
+    expected_codes: list[str] = []
 
     codes = load_universe(args)
     if not codes:
@@ -241,7 +245,10 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             "snapshot_path": None,
             "halted": True,
             "data_warnings": data_warnings,
+            "expected_codes": expected_codes,
         }
+    requested_codes = [normalize_quote_code(c) for c in codes]
+    fetched_quote_codes: set[str] = set()
 
     t_pipeline_start = _time.perf_counter()
     phase_stats = {}
@@ -253,8 +260,11 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     # 非 full_market 模式保持原并行逻辑（池小，并行更快）。
     if args.full_market:
         _cb("data_prefetch", {"stage": "quote", "count": len(codes)})
-        quotes = fetch_batch_dicts(codes)
-        quotes = pre_screen_quotes(quotes, args)
+        raw_quotes = fetch_batch_dicts(codes)
+        fetched_quote_codes = {
+            normalize_quote_code(q.get("code", "")) for q in raw_quotes if q.get("code")
+        }
+        quotes = pre_screen_quotes(raw_quotes, args)
         # 按成交额降序，仅对 Top 500 抓财务数据
         _fm_quotes_sorted = sorted(quotes, key=lambda q: float(q.get("amount", 0) or 0), reverse=True)
         _fm_fin_codes = [normalize_quote_code(q.get("code", "")) for q in _fm_quotes_sorted[:500] if q.get("code")]
@@ -267,7 +277,13 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             f_quotes = ex.submit(fetch_batch_dicts, codes)
             f_finance = ex.submit(prefetch_finance_all, codes)
             quotes = f_quotes.result()
+        fetched_quote_codes = {
+            normalize_quote_code(q.get("code", "")) for q in quotes if q.get("code")
+        }
         finance_cache = f_finance.result()
+    # 请求池中未能返回报价的代码：必须进入 data_quality 的 missing_codes/降级判定，
+    # 不能让 40/44 只返回被渲染成 "ok 40/40 只报价"。
+    missing_quote_codes = [c for c in requested_codes if c not in fetched_quote_codes]
 
     _cb(
         "data_prefetch",
@@ -312,6 +328,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
                     "halted": True,
                     "position_ratio": 0.0,
                     "data_warnings": data_warnings,
+                    "expected_codes": expected_codes,
                 }
         except Exception as e:
             log_silent_fallback("screening_pipeline._cb", e)
@@ -347,6 +364,14 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in top_quotes])
         data_warnings.extend(kline_warnings)
         top_quotes = _drop_not_ready_quotes(top_quotes, not_ready_codes)
+        expected_codes = sorted(
+            {
+                normalize_quote_code(q.get("code", ""))
+                for q in top_quotes
+                if q.get("code")
+            }
+            | set(missing_quote_codes)
+        )
         rows = [
             analyze_code(
                 q,
@@ -387,6 +412,10 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in quotes])
         data_warnings.extend(kline_warnings)
         quotes = _drop_not_ready_quotes(quotes, not_ready_codes)
+        not_ready_set = {normalize_quote_code(c) for c in not_ready_codes}
+        # 单阶段输出全部候选：请求池减去因 K 线未就绪被剔除的标的；
+        # missing_quote_codes 已包含在 requested_codes 中，会如实标为缺报价。
+        expected_codes = [c for c in requested_codes if c not in not_ready_set]
         # 事件因子延后到粗排短名单：主体因子先对全候选池打分（event 中性 50），
         # 避免默认板块池单阶段逐票触发 event_score 的 N×6 次外部事件请求。
         from types import SimpleNamespace
@@ -430,7 +459,11 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         print(f"⚠️ 板块动量检查失败（跳过）: {e}", file=sys.stderr)
 
     if not args.no_constraints:
-        rows = apply_portfolio_constraints(rows, sector_cap=args.sector_cap)
+        rows = apply_portfolio_constraints(
+            rows,
+            sector_cap=args.sector_cap,
+            mark_dropped_rejected=True,
+        )
 
     # (#12) 宏观仓位控制：YELLOW/ORANGE 时按 position_ratio 截断输出数量
     ratio = macro_position_ratio
@@ -463,4 +496,5 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         "halted": False,
         "position_ratio": macro_position_ratio,
         "data_warnings": data_warnings,
+        "expected_codes": expected_codes,
     }

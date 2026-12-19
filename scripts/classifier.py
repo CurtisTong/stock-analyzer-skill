@@ -7,7 +7,11 @@ A 股个股类型分类器。
 
 from common import to_float, board_type
 from common.exceptions.silent_fallback import log_silent_fallback
-from common.industry_taxonomy import SHENWAN_LEVEL1, canonical_industry  # noqa: F401 - re-export
+from common.industry_taxonomy import (
+    KNOWN_BROKER_NAMES,
+    SHENWAN_LEVEL1,
+    canonical_industry,  # noqa: F401 - re-export
+)
 
 # ── 类型 → 推荐指标映射 ──
 
@@ -275,6 +279,10 @@ def infer_industry(name: str, code: str = "", fetcher_industry: str = "") -> str
     if fetcher_industry and fetcher_industry.strip():
         return fetcher_industry.strip()
     name = name.upper()
+    # 券商概念常见简称（不含"证券/券商"字样的上市主体/控股平台）；
+    # 精确名单避免把普通公司误判为券商（不影响"中国平安→默认"等既有行为）
+    if name.strip() in KNOWN_BROKER_NAMES:
+        return "券商"
     # 科创板（688开头）默认归类为科技
     if code.startswith("688") or code.startswith("sh688"):
         return "科技"

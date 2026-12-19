@@ -296,6 +296,188 @@ class TestApplyFactorNormalization:
         assert _build_parser().parse_args([]).industry_neutral is False
 
 
+class TestBrokerSectorAndConstraintFixes:
+    """复盘券商选股过程发现的问题回归。"""
+
+    def test_rejected_row_keeps_quote_metadata_for_data_quality(self):
+        from business.screening_service import AnalyzeContext, ScreeningService
+        from common import data_quality as dq
+
+        quote = {
+            "code": "sh601162",
+            "name": "天风证券",
+            "price": 2.97,
+            "change_pct": -1.33,
+            "amount": 2.18e8,
+            "total_cap": 299.2,
+            "pe": 1710.45,
+            "pb": 1.2,
+        }
+        ctx = AnalyzeContext(
+            code="sh601162",
+            quote=quote,
+            fin_records=[{"eps": -0.01, "report_date": "2026-09-30", "period_type": "cumulative"}],
+            strategy="defensive",
+            filters={"min_amount": 5000, "min_cap": 40, "exclude_loss": True},
+            kline_bars=[],
+            no_chip=True,
+        )
+        row = ScreeningService()._analyze_stock(ctx)
+        assert row["rejected"] and any("EPS<=0" in r for r in row["rejected"])
+        # 硬过滤剔除行仍携带行情价格：不再把"已剔除但报价有效"误判为缺报价
+        assert row["price"] == 2.97
+        quality = dq.envelope_rows([row], codes=["sh601162"])["data_quality"]
+        assert quality["status"] == "ok", quality
+        assert quality["conclusions_allowed"] is True
+
+    def test_single_sector_pool_skips_sector_cap(self):
+        from business.universe_loader import apply_portfolio_constraints
+
+        rows = [
+            {
+                "code": f"sh{600000 + i}",
+                "industry": "券商" if i % 2 else "默认",
+                "industry_standard": "非银金融",
+                "score": 100 - i,
+                "trend": "上升",
+                "rejected": [],
+            }
+            for i in range(20)
+        ]
+        result = apply_portfolio_constraints(rows, sector_cap=0.30, mark_dropped_rejected=True)
+        assert len(result) == 20, "单一行业券商池不应被30%板块上限截断"
+        assert all(not r.get("rejected") for r in result)
+
+    def test_dropped_rows_marked_rejected_when_enabled(self):
+        from business.universe_loader import apply_portfolio_constraints
+
+        rows = [
+            {
+                "code": f"sh{600000 + i}",
+                "industry": "银行" if i < 15 else "科技",
+                "score": 100 - i,
+                "trend": "上升",
+                "rejected": [],
+            }
+            for i in range(20)
+        ]
+        result = apply_portfolio_constraints(rows, sector_cap=0.30, mark_dropped_rejected=True)
+        accepted = [r for r in result if not r.get("rejected")]
+        dropped = [r for r in result if r.get("rejected")]
+        assert len(accepted) == 11  # 银行 6 + 科技 5
+        assert len(dropped) == 9
+        assert all(any("板块集中度超限" in reason for reason in r["rejected"]) for r in dropped)
+        # 默认行为不变（不保留被截断行）
+        legacy = apply_portfolio_constraints(rows, sector_cap=0.30)
+        assert len(legacy) == 11
+
+    def test_rejected_input_rows_preserved_and_not_counted(self):
+        from business.universe_loader import apply_portfolio_constraints
+
+        rows = [
+            {
+                "code": f"sh{600000 + i}",
+                "industry": "银行" if i < 8 else "科技",
+                "score": 100 - i,
+                "trend": "上升",
+                "rejected": ["硬过滤原因"] if i >= 8 else [],
+            }
+            for i in range(10)
+        ]
+        # 8 bank accepted? 2 rejected tech; len=10 -> cap=3 banks; rejected rows kept
+        result = apply_portfolio_constraints(rows, sector_cap=0.30, mark_dropped_rejected=True)
+        rejected_rows = [r for r in result if r.get("rejected")]
+        assert len(rejected_rows) >= 2
+        assert all("硬过滤原因" in r["rejected"] or any("板块集中度" in x for x in r["rejected"]) for r in rejected_rows)
+
+    def test_broker_sector_alias_loads_verified_pool(self):
+        import argparse
+        from business.universe_loader import load_universe
+
+        for sector in ("券商", "证券"):
+            args = argparse.Namespace(codes=None, full_market=False, sector=sector, exclude_board="")
+            codes = load_universe(args)
+            assert len(codes) == 44, len(codes)
+            assert "sh600030" in codes and "sz300059" in codes
+            assert "sh600837" not in codes  # 已换股停牌/合并，不纳入
+
+    def test_missing_requested_quote_is_disclosed_as_degraded(self, monkeypatch):
+        from types import SimpleNamespace
+        import business.screening_pipeline as sp
+        from screener import _json_payload_for_rows
+
+        quote = {
+            "code": "sh600030",
+            "name": "中信证券",
+            "price": 25.15,
+            "amount": 1e8,
+            "total_cap": 2000.0,
+            "change_pct": -0.16,
+        }
+        monkeypatch.setattr(sp, "load_universe", lambda args: ["sh600030", "sh600999"])
+        monkeypatch.setattr(sp, "fetch_batch_dicts", lambda codes: [quote])
+        monkeypatch.setattr(sp, "prefetch_finance_all", lambda codes: {})
+        monkeypatch.setattr(sp, "prefetch_kline_after_close", lambda codes, **kw: ({}, [], []))
+        monkeypatch.setattr(
+            sp,
+            "analyze_code",
+            lambda q, strategy, args, finance_cache, regime=None, kline_cache=None: {
+                "code": q["code"],
+                "name": q["name"],
+                "price": q["price"],
+                "score": 70.0,
+                "rejected": [],
+            },
+        )
+        monkeypatch.setattr(sp, "_apply_sector_momentum", lambda rows, exclude: rows)
+        args = SimpleNamespace(
+            full_market=False,
+            two_stage=False,
+            no_regime=True,
+            no_macro=True,
+            strategy="balanced",
+            top=5,
+            no_normalize=True,
+            no_constraints=True,
+            snapshot=False,
+            exclude_sector_momentum=False,
+            min_amount=0,
+            min_cap=0,
+            exclude_loss=False,
+            no_chip=False,
+        )
+        result = sp.run_screening(args)
+        assert result["expected_codes"] == ["sh600030", "sh600999"]
+        payload = _json_payload_for_rows(
+            result["rows"], "balanced", expected_codes=result["expected_codes"]
+        )
+        dq = payload["data_quality"]
+        assert dq["status"] == "degraded"
+        assert dq["missing_codes"] == ["sh600999"]
+        assert dq["conclusions_allowed"] is False
+        assert dq["row_counts"]["quote"]["missing_rows"] == 1
+        assert dq["row_counts"]["quote"]["total_rows"] == 2
+        # 输出行保持调用方已排序/已附加字段的形状，不被 codes 过滤/重排
+        assert payload["rows"] == result["rows"]
+
+    def test_broker_industry_names_classified(self):
+        from classifier import infer_industry
+        from common.industry_taxonomy import canonical_industry
+
+        for name, code in (
+            ("中信建投", "sh601066"),
+            ("中金公司", "sh601995"),
+            ("国泰海通", "sh601211"),
+            ("东方财富", "sz300059"),
+            ("哈投股份", "sh600864"),
+            ("中国银河", "sh601881"),
+        ):
+            assert infer_industry(name, code) == "券商", name
+            assert canonical_industry("默认", name=name, code=code) == "非银金融", name
+        # 不影响既有"中国平安→默认"行为
+        assert infer_industry("中国平安", "sh601318") == "默认"
+
+
 class TestIndustryTaxonomy:
     def test_standard_name_returned_as_is(self):
         from common.industry_taxonomy import canonical_industry

@@ -119,6 +119,17 @@ def load_universe(args):
         return all_codes
 
     sector = args.sector
+    if sector and sector.strip().lower() in ("券商", "证券"):
+        # 内置券商池（手工经腾讯名称核验的 A 股券商/券商概念，44 只）
+        broker_path = _get_data_dir() / "broker_stocks.json"
+        if broker_path.exists():
+            try:
+                broker_data = json.loads(broker_path.read_text(encoding="utf-8"))
+                broker_codes = broker_data.get("codes") if isinstance(broker_data, dict) else broker_data
+                if isinstance(broker_codes, list) and broker_codes:
+                    return sorted({normalize_quote_code(c) for c in broker_codes if c})
+            except (OSError, json.JSONDecodeError):
+                pass
     path = _get_data_dir() / "sector_stocks.json"
     sectors = json.loads(path.read_text(encoding="utf-8"))
     if sector:
@@ -264,6 +275,7 @@ def apply_portfolio_constraints(
     benchmark_weights: dict | None = None,
     use_benchmark_align: bool = False,
     max_deviation: float = 0.15,
+    mark_dropped_rejected: bool = False,
 ) -> list:
     """应用组合层面约束。
 
@@ -272,19 +284,39 @@ def apply_portfolio_constraints(
       组合中每个行业的权重不允许偏离基准 ±max_deviation（绝对值差）
     - 候选池 < 20 只时自动关闭偏离约束（避免过度瘦身）
 
+    单一行业候选池（如 --sector 券商 / 自选券商列表）自动跳过板块集中度上限：
+    组合约束用于多行业选股时防止押注单一板块；若候选池本身就是同行业，按
+    30% 上限截断只会按排名砍掉同质标的，掩盖真实候选数量。此时仍保留趋势降权。
+
+    ``mark_dropped_rejected=True`` 时，被板块集中度/基准偏离剔除的标的会保留在
+    返回列表中并写入 ``rejected`` 原因，供 CLI 输出"剔除样本"（不再静默消失）。
+
     注意：返回新列表，不修改输入 rows（避免副作用）。
     """
     if not rows:
         return rows
 
-    min_pool_for_sector_cap = 10
-    if len(rows) >= min_pool_for_sector_cap:
-        max_per_sector = max(2, int(len(rows) * sector_cap))
-    else:
-        max_per_sector = len(rows)
+    valid = [r for r in rows if isinstance(r, dict) and not r.get("rejected")]
+    industries = {
+        str(r.get("industry_standard") or r.get("industry") or "默认")
+        for r in valid
+    }
+    single_sector = len(industries) <= 1
 
-    # (#9) 行业偏离约束：候选池 >= 20 且启用时生效
-    benchmark_active = use_benchmark_align and benchmark_weights and len(rows) >= 20
+    min_pool_for_sector_cap = 10
+    if single_sector or len(valid) < min_pool_for_sector_cap:
+        # 单一行业或小样本池不强制板块集中度
+        max_per_sector = len(rows)
+    else:
+        max_per_sector = max(2, int(len(rows) * sector_cap))
+
+    # (#9) 行业偏离约束：候选池 >= 20 且启用时生效（单一行业无需偏离约束）
+    benchmark_active = (
+        not single_sector
+        and use_benchmark_align
+        and benchmark_weights
+        and len(rows) >= 20
+    )
     # 基准行业权重归一化（确保和为 1.0）
     if benchmark_active:
         assert benchmark_weights is not None
@@ -293,12 +325,26 @@ def apply_portfolio_constraints(
     else:
         norm_benchmark = {}
 
+    def _drop(stock: dict, reason: str):
+        if not mark_dropped_rejected:
+            return
+        dropped = dict(stock)
+        dropped["rejected"] = list(stock.get("rejected") or []) + [reason]
+        result.append(dropped)
+
     sector_count = {}
     result = []
     total_added = 0
     for stock in rows:
-        industry = stock.get("industry", "默认")
+        if not isinstance(stock, dict):
+            continue
+        if stock.get("rejected"):
+            # 硬过滤已剔除的标的不参与组合约束计数，但保留在结果中供输出剔除原因
+            result.append(stock)
+            continue
+        industry = stock.get("industry_standard") or stock.get("industry", "默认")
         if sector_count.get(industry, 0) >= max_per_sector:
+            _drop(stock, f"板块集中度超限({industry} 最多 {max_per_sector}/{len(rows)} 只)")
             continue
 
         # (#9) 行业偏离检查：当前行业占比 - 基准占比 > max_deviation 时跳过
@@ -306,6 +352,7 @@ def apply_portfolio_constraints(
             current_pct = sector_count.get(industry, 0) / max(len(rows), 1)
             benchmark_pct = norm_benchmark[industry]
             if current_pct - benchmark_pct > max_deviation:
+                _drop(stock, f"行业偏离超限({industry} 偏离基准 > {max_deviation:.0%})")
                 continue
 
         # 深拷贝避免修改原始 rows
@@ -316,7 +363,7 @@ def apply_portfolio_constraints(
         total_added += 1
         result.append(entry)
 
-    result.sort(key=lambda r: r["score"], reverse=True)
+    result.sort(key=lambda r: r.get("score", 0), reverse=True)
     return result
 
 

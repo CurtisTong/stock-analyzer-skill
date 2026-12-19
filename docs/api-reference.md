@@ -147,6 +147,7 @@ python3 scripts/screener.py [options]
 - `--min-amount <万>`：最低成交额，单位万元（默认 5000）
 - `--min-cap <亿>`：最低总市值，单位亿元（默认 40）
 - `--exclude-loss`：剔除 EPS<=0 标的
+- `--sector 券商`：内置 44 只券商/券商概念池（`scripts/data/broker_stocks.json`）
 - `--industry-neutral`：行业中性化（行业内截面分位归一化，小行业回退全样本）
 - `--no-normalize`：禁用因子截面归一化（保留原始评分）
 - `--deadline <秒>`：整体任务超时（默认 1800s；环境变量 `STOCK_SCREENER_DEADLINE` 可覆盖；超时为 watchdog `os._exit(2)` 真终止，stdout 无部分结果）

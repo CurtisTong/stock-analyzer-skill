@@ -862,9 +862,19 @@ class ScreeningService:
         # 硬过滤
         rejected, filter_warnings = self._hard_filter(quote_dict, fin, ctx.filters, code=ctx.code)
         if rejected:
+            # 被硬过滤剔除的标的同样保留行情元信息（price/pe/pb 等）：
+            # 此前返回精简 dict 没有 price，data_quality 会把"已剔除但报价有效"
+            # 误判为"缺报价"并把整次筛选降为 degraded / conclusions_allowed=false。
             return {
                 "code": ctx.code,
                 "name": quote_dict.get("name", ""),
+                "board": board_type(ctx.code),
+                "industry": industry,
+                "industry_standard": industry_standard,
+                "price": quote_dict.get("price"),
+                "change_pct": quote_dict.get("change_pct"),
+                "pe": quote_dict.get("pe"),
+                "pb": quote_dict.get("pb"),
                 "score": 0,
                 "rejected": rejected,
                 "warnings": filter_warnings,
