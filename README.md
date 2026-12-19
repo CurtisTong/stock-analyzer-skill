@@ -173,7 +173,7 @@ python3 -m pip install 'PyYAML>=6.0'
 | 核对风险预算 | `/portfolio risk-budget --days 120` | 以当前持仓市值为权重分解波动风险，限额可自行设置 |
 | 复核专家表现 | `/stock calibration --market-state 震荡 --horizon medium` | 查看按预测环境和期限分组的已结算样本，样本不足时权重保持 1 |
 | 还原历史成分 | `/backtest --universe-history .local-research/universe.json` | 用户提供带生效日和可知日的成分记录，逐次调仓核对历史范围 |
-| 查看市场情绪 | 在对话框使用 `/screener --show-sentiment` | 将情绪指标作为筛选结果的参考信息 |
+| 查看市场情绪 | 在对话框使用 `/screener --full --show-sentiment` | 将个股情绪参考列作为筛选结果的参考信息 |
 | 保存和查看情绪快照 | 在终端执行 `python3 scripts/sentiment_panel.py refresh`，再执行 `python3 scripts/sentiment_panel.py show` | `refresh` 会联网并保存当日快照。分析连续变化需要积累多个交易日的数据 |
 | 核对公司事件 | 在终端执行 `python3 scripts/events.py sh600519` | 查看财报披露、分红和限售解禁。事件源不可用时，需另行核实公告 |
 | 附加历史回测 | 在对话框使用 `/stock sh600519 --with-backtest` | 查看近 60 日的回测指标，注意样本长度和回撤 |

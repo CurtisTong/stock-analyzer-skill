@@ -156,9 +156,7 @@ class TestHttpYamlConfig:
             ConfigLoader,
             "load",
             staticmethod(
-                lambda *a, **k: {
-                    "http": {"user_agent": " CustomUA/1.0 ", "max_redirects": "4", "read_timeout": "25"}
-                }
+                lambda *a, **k: {"http": {"user_agent": " CustomUA/1.0 ", "max_redirects": "4", "read_timeout": "25"}}
             ),
         )
         cfg = http._load_http_config()
@@ -170,11 +168,7 @@ class TestHttpYamlConfig:
         monkeypatch.setattr(
             ConfigLoader,
             "load",
-            staticmethod(
-                lambda *a, **k: {
-                    "http": {"user_agent": "", "max_redirects": "bad", "read_timeout": -1}
-                }
-            ),
+            staticmethod(lambda *a, **k: {"http": {"user_agent": "", "max_redirects": "bad", "read_timeout": -1}}),
         )
         cfg = http._load_http_config()
         assert cfg == http._HTTP_CONFIG_DEFAULTS

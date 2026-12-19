@@ -227,7 +227,6 @@ def _num(raw):
 def render_text(report: dict) -> str:
     lines: list[str] = []
     base = report.get("base") or {}
-    inputs = report.get("inputs") or {}
     lines.append("确定性估值报告（DCF / 敏感性 / 杜邦）")
     if base.get("error"):
         lines.append(f"基础 DCF: 不可用（{base['error']}）")
@@ -265,8 +264,7 @@ def render_text(report: dict) -> str:
         lines.append("")
         headers = sensitivity.get("terminal_growth_offsets_pct") or []
         lines.append(
-            "敏感性矩阵（行=折现率, 列=永续增长率偏移，单位 %）: "
-            + " ".join(f"{offset:+.2f}%" for offset in headers)
+            "敏感性矩阵（行=折现率, 列=永续增长率偏移，单位 %）: " + " ".join(f"{offset:+.2f}%" for offset in headers)
         )
         for row_index, row in enumerate(matrix):
             offsets = sensitivity.get("discount_rate_offsets_pct") or []
@@ -290,11 +288,7 @@ def render_text(report: dict) -> str:
             lines.append(f"  ⚠ {dupont.get('warning')}")
 
     source_data = report.get("source_data") or {}
-    source_parts = [
-        f"{key}={value}"
-        for key, value in source_data.items()
-        if value not in (None, "", [], {})
-    ]
+    source_parts = [f"{key}={value}" for key, value in source_data.items() if value not in (None, "", [], {})]
     if source_parts:
         lines.append("")
         lines.append("数据来源: " + "; ".join(source_parts))

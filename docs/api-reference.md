@@ -34,7 +34,7 @@ python3 scripts/init_pool.py --default          # 离线模式
 ### refresh_pool.py - 刷新股票池
 
 ```bash
-python3 scripts/refresh_pool.py [--sector 板块] [--top N] [--sort 排序] [--dry-run] [--diff] [--default]
+python3 scripts/refresh_pool.py [--sector 板块] [--top N] [--sort 排序] [--dry-run] [--diff] [--default] [--refresh-factors]
 ```
 
 参数：
@@ -53,6 +53,7 @@ python3 scripts/refresh_pool.py                 # 刷新全部板块
 python3 scripts/refresh_pool.py --sector 机器人  # 只刷新指定板块
 python3 scripts/refresh_pool.py --diff          # 显示变更
 python3 scripts/refresh_pool.py --default       # 离线模式
+python3 scripts/refresh_pool.py --refresh-factors  # 预热分红/筹码缓存（供 screener 只读因子使用）
 ```
 
 ### quote.py - 实时行情查询

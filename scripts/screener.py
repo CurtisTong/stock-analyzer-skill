@@ -300,6 +300,17 @@ def _fmt_factor(row: dict, key: str) -> str:
         return "N/A"
 
 
+SCREENER_DISCLAIMER = "📜 本输出为量化研判参考，不构成投资建议，据此操作风险自负"
+
+
+def _fmt_pe(value) -> str:
+    """PE 安全展示：缺失（None）显示 '-'，避免 f-string 对 None 抛 TypeError。"""
+    if value is None:
+        return "-"
+    text = str(value)
+    return "-" if text.strip() in ("", "None", "nan") else text
+
+
 def _print_validation_warning(strategy: str) -> None:
     """文本模式透出 OOS 验证状态（fail-silent）。
 
@@ -374,7 +385,7 @@ def render(rows, strategy, top, title=None, show_chip=True, show_sentiment=False
             print(
                 f"{idx:>2} | {r['code']:<8} | {r['name']:<8} | {r.get('industry', '默认'):<4} | {r['board']:<4} | "
                 f"{r['score']:>5} | {_fmt_factor(r, 'quality'):>5} | {_fmt_factor(r, 'valuation'):>5} | "
-                f"{_fmt_factor(r, 'momentum'):>5} | {_fmt_factor(r, 'liquidity'):>5} | {chip_display:>5} | {r['pe']:>6} | "
+                f"{_fmt_factor(r, 'momentum'):>5} | {_fmt_factor(r, 'liquidity'):>5} | {chip_display:>5} | {_fmt_pe(r.get('pe')):>6} | "
                 f"{_fmt_roe(r['roe']):>5} | {r.get('rsi', 50):>4} | {r['ret20']:>5} | {r['trend']}{macd_icon} | {r.get('vol_price', '?')}"
                 + (f" | {_fmt_sentiment(r):>5}" if show_sentiment else "")
                 + "\n"
@@ -383,7 +394,7 @@ def render(rows, strategy, top, title=None, show_chip=True, show_sentiment=False
             print(
                 f"{idx:>2} | {r['code']:<8} | {r['name']:<8} | {r.get('industry', '默认'):<4} | {r['board']:<4} | "
                 f"{r['score']:>5} | {_fmt_factor(r, 'quality'):>5} | {_fmt_factor(r, 'valuation'):>5} | "
-                f"{_fmt_factor(r, 'momentum'):>5} | {_fmt_factor(r, 'liquidity'):>6} | {r['pe']:>6} | "
+                f"{_fmt_factor(r, 'momentum'):>5} | {_fmt_factor(r, 'liquidity'):>6} | {_fmt_pe(r.get('pe')):>6} | "
                 f"{_fmt_roe(r['roe']):>5} | {r.get('rsi', 50):>4} | {r['ret20']:>5} | {r['trend']}{macd_icon} | {r.get('vol_price', '?')}"
                 + (f" | {_fmt_sentiment(r):>5}" if show_sentiment else "")
                 + "\n"
@@ -397,6 +408,7 @@ def render(rows, strategy, top, title=None, show_chip=True, show_sentiment=False
         print("剔除样本:")
         for r in rejected[:10]:
             print(f"- {r['code']} {r['name']}: {', '.join(r['rejected'])}")
+    print(SCREENER_DISCLAIMER)
 
 
 def render_brief(rows, strategy, top, title=None):
@@ -461,7 +473,7 @@ def render_brief(rows, strategy, top, title=None):
         print(f"→ 可观望: {names}")
     # 尾行免责（user-P0-4）：screener 输出常含仓位/止损类结论，必须带免责，
     # 与 stock.py 的 format_footer 免责行保持同一措辞。
-    print("📜 本输出为量化研判参考，不构成投资建议，据此操作风险自负")
+    print(SCREENER_DISCLAIMER)
 
 
 def _print_reject_reasons(rejected):
@@ -629,7 +641,7 @@ def _build_parser():
     parser.add_argument(
         "--full",
         action="store_true",
-        help="完整模式：16 列因子详情（默认为精简模式）",
+        help="完整模式：17 列因子详情（--no-chip 为 16 列；默认为精简模式）",
     )
     # v1.x: 板块模式默认放宽容差，避免主题池 20 只被砍剩 2 只；
     # 用 --board-strict 显式恢复原阈值（全量过滤）。
@@ -798,7 +810,8 @@ def _run_deep_analysis(rows: list, args) -> tuple[dict[str, int] | None, int]:
     )
 
     top_n = getattr(args, "analyze_top", 3)
-    codes = [r.get("code", "") for r in rows[:top_n] if r.get("code")]
+    accepted = [r for r in rows if isinstance(r, dict) and not r.get("rejected")]
+    codes = [r.get("code", "") for r in accepted[:top_n] if r.get("code")]
     if not codes:
         return None, 0
     target = sys.stderr if args.json_output else sys.stdout
@@ -889,10 +902,19 @@ def _run_main(args, parser=None):
         domain_coverage = result.get("domain_coverage")
         universe_coverage = result.get("universe_coverage")
         factor_failures = result.get("factor_failures")
+        halted_reason = result.get("halted_reason") or "macro_red"
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
         sys.exit(130)
+        return
+    except SystemExit as exc:
+        # load_universe 等前置检查以 SystemExit 报错；JSON 模式必须转成合法错误 JSON。
+        code_value = exc.code
+        if code_value in (None, 0):
+            raise
+        message = str(code_value) if not isinstance(code_value, int) else "选股前置检查失败"
+        emit_error(message, getattr(args, "json_output", False), code="invalid_input", exit_code=1)
         return
     except ScreenerTimeoutError:
         # 防御性兜底：watchdog 超时实际走 os._exit(2)（阻塞调用无法中断），
@@ -923,6 +945,13 @@ def _run_main(args, parser=None):
         # （2026-12-02 第八轮：宏观 RED 时该子进程用例 rc0 + stdout=[] 暴露）。
         if not args.json_output:
             return
+        if halted_reason == "empty_universe":
+            emit_error(
+                "股票池为空：请先运行 /screener init 或 /screener init default",
+                True,
+                code="no_data",
+                exit_code=1,
+            )
         emit_error(
             "宏观系统性风险（RED），本次选股未执行（可加 --no-macro 跳过宏观闸门或稍后重试）",
             True,

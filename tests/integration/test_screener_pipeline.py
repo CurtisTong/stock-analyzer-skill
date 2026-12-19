@@ -1048,7 +1048,7 @@ class TestHardFilterExtended:
         assert any("退市风险" in r for r in reasons)
 
     def test_negative_eps_filtered(self):
-        args = _make_args()
+        args = _make_args(exclude_loss=True)
         quote = {
             "name": "测试",
             "code": "sh600001",
@@ -1058,7 +1058,7 @@ class TestHardFilterExtended:
         }
         fin = {"EPSJB": "-0.5"}
         reasons, _ = hard_filter(quote, fin, args)
-        assert any("EPS<0" in r for r in reasons)
+        assert any("EPS<=0" in r for r in reasons)
 
     def test_goodwill_ratio_filtered(self):
         args = _make_args()

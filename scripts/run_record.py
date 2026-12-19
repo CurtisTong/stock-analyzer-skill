@@ -92,7 +92,9 @@ def _cmd_show(args) -> int:
         _dump(manifest)
         return 0
     print(f"run_id: {manifest.get('run_id')}")
-    print(f"skill: {manifest.get('skill')} | status: {manifest.get('status')} | created_at: {manifest.get('created_at')}")
+    print(
+        f"skill: {manifest.get('skill')} | status: {manifest.get('status')} | created_at: {manifest.get('created_at')}"
+    )
     print(f"topic: {manifest.get('topic') or '-'} | codes: {', '.join(manifest.get('codes') or []) or '-'}")
     if manifest.get("replayed_from"):
         print(f"replayed_from: {manifest.get('replayed_from')}")

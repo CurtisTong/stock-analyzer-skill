@@ -231,11 +231,25 @@ def pre_screen_quotes(quotes, args):
         min_amt = adaptive_amount_threshold(bt, market_ref["avg_amount_yuan"])
         if amount_yuan < min_amt:
             continue
-        cap = to_float(q.get("total_cap", 0))
-        # (#1) 自适应市值阈值
-        min_cap = adaptive_cap_threshold(bt, market_ref["median_cap"])
-        if cap < min_cap:
-            continue
+        # 缺失市值 ≠ 小市值：与 _hard_filter 同口径，缺失时跳过市值过滤
+        # （不得 to_float(None)=0 后按 0 < min_cap 静默剔除）。
+        declared_missing = q.get("missing_fields") or ()
+        total_cap_raw = q.get("total_cap")
+        cap_missing = (
+            total_cap_raw is None
+            or (isinstance(total_cap_raw, str) and total_cap_raw.strip() in ("", "-"))
+            or (
+                isinstance(declared_missing, (list, tuple, set, frozenset, dict, str))
+                and "total_cap" in declared_missing
+            )
+            or (bool(q.get("is_minimal")) and to_float(total_cap_raw) == 0)
+        )
+        if not cap_missing:
+            cap = to_float(total_cap_raw)
+            # (#1) 自适应市值阈值
+            min_cap = adaptive_cap_threshold(bt, market_ref["median_cap"])
+            if cap < min_cap:
+                continue
         result.append(q)
 
     board_limit = getattr(args, "board_limit", 0)
@@ -302,11 +316,7 @@ def apply_portfolio_constraints(
         return str(row.get("industry_standard") or row.get("industry") or "默认").strip()
 
     _UNKNOWN_INDUSTRY_LABELS = {"", "综合", "默认", "未知"}
-    industries = {
-        _industry_key(r)
-        for r in valid
-        if _industry_key(r) not in _UNKNOWN_INDUSTRY_LABELS
-    }
+    industries = {_industry_key(r) for r in valid if _industry_key(r) not in _UNKNOWN_INDUSTRY_LABELS}
     single_sector = len(industries) <= 1
 
     min_pool_for_sector_cap = 10
@@ -317,12 +327,7 @@ def apply_portfolio_constraints(
         max_per_sector = max(2, int(len(rows) * sector_cap))
 
     # (#9) 行业偏离约束：候选池 >= 20 且启用时生效（单一行业无需偏离约束）
-    benchmark_active = (
-        not single_sector
-        and use_benchmark_align
-        and benchmark_weights
-        and len(rows) >= 20
-    )
+    benchmark_active = not single_sector and use_benchmark_align and benchmark_weights and len(rows) >= 20
     # 基准行业权重归一化（确保和为 1.0）
     if benchmark_active:
         assert benchmark_weights is not None

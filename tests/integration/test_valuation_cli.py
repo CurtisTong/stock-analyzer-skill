@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 
-
 FIN = {
     "ocf_per_share": 2.0,
     "eps": 1.5,

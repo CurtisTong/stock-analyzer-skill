@@ -53,45 +53,6 @@ def dividend_score(quote: dict, fin: dict = None, industry: str = "默认") -> f
     total = yield_score + continuity_score + stability_score
     return clamp(total)
 
-# 行业默认分红率（无 DPS 数据时用于估算股息率）
-# 银行/公用事业高分红，科技/成长股低分红
-_INDUSTRY_PAYOUT_RATIOS = {
-    "银行": 0.30,
-    "金融": 0.30,
-    "保险": 0.30,
-    "证券": 0.25,
-    "公用事业": 0.35,
-    "电力": 0.35,
-    "交通运输": 0.30,
-    "消费": 0.40,
-    "食品饮料": 0.40,
-    "医药": 0.20,
-    "科技": 0.15,
-    "电子": 0.15,
-    "计算机": 0.15,
-    "通信": 0.20,
-    "周期": 0.25,
-    "钢铁": 0.25,
-    "煤炭": 0.30,
-    "有色金属": 0.20,
-    "地产": 0.20,
-    "建筑": 0.20,
-    "军工": 0.10,
-    "新能源": 0.10,
-    "汽车": 0.15,
-}
-
-
-def _get_industry_payout_ratio(industry: str) -> float:
-    """获取行业默认分红率。模糊匹配，未匹配返回 0.25（保守中值）。"""
-    if not industry:
-        return 0.25
-    industry_lower = industry.lower()
-    for key, ratio in _INDUSTRY_PAYOUT_RATIOS.items():
-        if key.lower() in industry_lower or industry_lower in key.lower():
-            return ratio
-    return 0.25  # 未匹配行业用保守中值
-
 
 def _score_dividend_yield(yield_pct: float, industry: str) -> float:
     """股息率评分（60分满分）。"""
@@ -136,17 +97,16 @@ def _count_dividend_years(fin: dict | None):
 
 
 def _score_continuity(years: int) -> float:
-    """分红连续性评分（24分满分）。"""
+    """分红连续性评分（24分满分，严格随连续年数单调递增）。"""
     if years >= 10:
         return 24.0
-    elif years >= 5:
-        return 18.0 + (years - 5) * 1.2  # 18-24
-    elif years >= 3:
-        return 10.0 + (years - 3) * 4.0  # 10-18
-    elif years >= 1:
-        return 5.0 + years * 5.0  # 5-10
-    else:
-        return -12.0  # 连续不分红扣分
+    if years >= 5:
+        return 18.0 + (years - 5) * 1.2  # 5→18 ... 9→22.8
+    if years >= 3:
+        return 10.0 + (years - 3) * 4.0  # 3→10, 4→14
+    if years >= 1:
+        return 5.0 + (years - 1) * 2.5  # 1→5, 2→7.5
+    return 0.0  # 确认连续 0 年分红不额外扣分（其他子维度已体现低分红）
 
 
 def _calc_payout_ratio(fin: dict | None) -> float | None:

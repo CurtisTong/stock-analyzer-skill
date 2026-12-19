@@ -141,10 +141,34 @@ def analyze_code_phase1(quote, args, finance_cache=None, regime=None):
         "board_relax": getattr(args, "board_strict", True) is False,
     }
     svc = _get_screening_service()
-    # _hard_filter 返回 (reasons, warnings)；phase1 路径不消费 warnings
-    rejected, _filter_warnings = svc._hard_filter(quote, fin, filters)
+    # _hard_filter 返回 (reasons, warnings)
+    rejected, filter_warnings = svc._hard_filter(quote, fin, filters, code=quote_code)
     industry = infer_industry(quote.get("name", ""), quote_code, fetcher_industry=quote.get("industry", ""))
     industry_standard = canonical_industry(industry, quote.get("name", ""), quote_code)
+    features = {
+        "ret20": 0,
+        "rsi": 50,
+        "macd_signal": 0,
+        "vol_price_signal": 0,
+        "trend": 0,
+    }
+    if rejected:
+        # Phase 1 被硬过滤剔除的标的不计算因子分，score 必须为 0，
+        # 避免正分把拒绝股送进 Phase 2 短名单占用真实候选名额。
+        return build_result_row(
+            ResultRowContext(
+                code=quote_code,
+                quote_dict=quote,
+                fin=fin,
+                features=features,
+                industry=industry,
+                industry_standard=industry_standard,
+                total=0.0,
+                parts={},
+                rejected=rejected,
+                warnings=filter_warnings,
+            )
+        )
     parts = compute_phase1_parts(
         fin,
         quote,
@@ -158,18 +182,13 @@ def analyze_code_phase1(quote, args, finance_cache=None, regime=None):
             code=quote_code,
             quote_dict=quote,
             fin=fin,
-            features={
-                "ret20": 0,
-                "rsi": 50,
-                "macd_signal": 0,
-                "vol_price_signal": 0,
-                "trend": 0,
-            },
+            features=features,
             industry=industry,
             industry_standard=industry_standard,
             total=total,
             parts=parts,
             rejected=rejected,
+            warnings=filter_warnings,
         )
     )
 
@@ -263,6 +282,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             "phase_stats": {},
             "snapshot_path": None,
             "halted": True,
+            "halted_reason": "empty_universe",
             "data_warnings": data_warnings,
             "expected_codes": expected_codes,
         }
@@ -283,9 +303,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     if args.full_market:
         _cb("data_prefetch", {"stage": "quote", "count": len(codes)})
         raw_quotes = fetch_batch_dicts(codes)
-        fetched_quote_codes = {
-            normalize_quote_code(q.get("code", "")) for q in raw_quotes if q.get("code")
-        }
+        fetched_quote_codes = {normalize_quote_code(q.get("code", "")) for q in raw_quotes if q.get("code")}
         quotes = pre_screen_quotes(raw_quotes, args)
         # 按成交额降序，仅对 Top 500 抓财务数据
         _fm_quotes_sorted = sorted(quotes, key=lambda q: float(q.get("amount", 0) or 0), reverse=True)
@@ -299,9 +317,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             f_quotes = ex.submit(fetch_batch_dicts, codes)
             f_finance = ex.submit(prefetch_finance_all, codes)
             quotes = f_quotes.result()
-        fetched_quote_codes = {
-            normalize_quote_code(q.get("code", "")) for q in quotes if q.get("code")
-        }
+        fetched_quote_codes = {normalize_quote_code(q.get("code", "")) for q in quotes if q.get("code")}
         finance_cache = f_finance.result()
     # 请求池中未能返回报价的代码：必须进入 data_quality 的 missing_codes/降级判定，
     # 不能让 40/44 只返回被渲染成 "ok 40/40 只报价"。
@@ -319,11 +335,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     # 混入排名，直接排除并披露覆盖率。
     if args.full_market:
         prefiltered_total = len(quotes)
-        covered_quotes = [
-            q
-            for q in quotes
-            if finance_cache.get(normalize_quote_code(q.get("code", "")))
-        ]
+        covered_quotes = [q for q in quotes if finance_cache.get(normalize_quote_code(q.get("code", "")))]
         excluded_no_fin = prefiltered_total - len(covered_quotes)
         universe_coverage = {
             "prefiltered": prefiltered_total,
@@ -336,12 +348,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
                 f"（按成交额前500补财务，未覆盖 {excluded_no_fin} 只已排除出排名）"
             )
         quotes = covered_quotes
-        # 财务覆盖率按全市场预筛池统计：部分覆盖即降级（不把 500/3173 伪装成 ok）
-        finance_coverage = (excluded_no_fin, prefiltered_total)
+        # 进入排名的范围已是 covered_quotes（全都有财务），域覆盖率以实际
+        # 参与排名的池子为分母；未覆盖的前 500 外标的已在 universe_coverage
+        # 与 data_warnings 中披露，不能再把整个全市场结果永久判为 degraded。
+        finance_coverage = (0, len(quotes))
     else:
-        finance_missing = sum(
-            1 for q in quotes if not finance_cache.get(normalize_quote_code(q.get("code", "")))
-        )
+        finance_missing = sum(1 for q in quotes if not finance_cache.get(normalize_quote_code(q.get("code", ""))))
         finance_coverage = (finance_missing, len(quotes))
 
     # 市场状态检测
@@ -378,6 +390,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
                     "phase_stats": phase_stats,
                     "snapshot_path": None,
                     "halted": True,
+                    "halted_reason": "macro_red",
                     "position_ratio": 0.0,
                     "data_warnings": data_warnings,
                     "expected_codes": expected_codes,
@@ -404,7 +417,21 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         pairs = list(zip(quotes, rows_p1))
         pairs.sort(key=lambda qr: qr[1].get("score", 0), reverse=True)
         top_n_phase2 = max(args.top * 3, 10)
-        top_quotes = [q for q, r in pairs if r.get("score", 0) > 0][:top_n_phase2]
+        top_quotes = [q for q, r in pairs if not r.get("rejected") and r.get("score", 0) > 0][:top_n_phase2]
+        # Phase 1 被硬过滤剔除的标的不再进入 Phase 2 逐票展示；聚合披露剔除
+        # 数量与主因，避免与单阶段相比“静默消失”。
+        phase1_rejected = [r for r in rows_p1 if isinstance(r, dict) and r.get("rejected")]
+        if phase1_rejected:
+            from collections import Counter
+
+            reason_counts: Counter = Counter()
+            for rejected_row in phase1_rejected:
+                for reason in rejected_row.get("rejected") or []:
+                    reason_counts[str(reason).split("(")[0].strip()] += 1
+            top_reasons = " | ".join(f"{reason}({count}只)" for reason, count in reason_counts.most_common(3))
+            data_warnings.append(
+                f"Phase 1 硬过滤剔除 {len(phase1_rejected)} 只" + (f": {top_reasons}" if top_reasons else "")
+            )
         t_p1 = _time.perf_counter() - t_p1
         _cb(
             "phase1",
@@ -418,14 +445,6 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         data_warnings.extend(kline_warnings)
         top_quotes = _drop_not_ready_quotes(top_quotes, not_ready_codes)
         kline_coverage = (kline_attempted - len(top_quotes), kline_attempted)
-        expected_codes = sorted(
-            {
-                normalize_quote_code(q.get("code", ""))
-                for q in top_quotes
-                if q.get("code")
-            }
-            | set(missing_quote_codes)
-        )
         rows = [
             analyze_code(
                 q,
@@ -468,10 +487,9 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         data_warnings.extend(kline_warnings)
         quotes = _drop_not_ready_quotes(quotes, not_ready_codes)
         kline_coverage = (kline_attempted - len(quotes), kline_attempted)
-        not_ready_set = {normalize_quote_code(c) for c in not_ready_codes}
-        # 单阶段输出全部候选：请求池减去因 K 线未就绪被剔除的标的；
-        # missing_quote_codes 已包含在 requested_codes 中，会如实标为缺报价。
-        expected_codes = [c for c in requested_codes if c not in not_ready_set]
+        # 未就绪标的已被剔除，财务覆盖率分母同步收敛到实际参与打分的池子。
+        finance_missing = sum(1 for q in quotes if not finance_cache.get(normalize_quote_code(q.get("code", ""))))
+        finance_coverage = (finance_missing, len(quotes))
         # 事件因子延后到粗排短名单：主体因子先对全候选池打分（event 中性 50），
         # 避免默认板块池单阶段逐票触发 event_score 的 N×6 次外部事件请求。
         from types import SimpleNamespace
@@ -501,6 +519,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             rows,
             args.strategy,
             shortlist_size=max(int(getattr(args, "top", 10) or 10) * 3, 10),
+            regime=regime,
         )
         t_total = _time.perf_counter() - t_pipeline_start
         _cb("phase2", {"count": len(rows), "elapsed": t_total, "total": t_total})
@@ -527,6 +546,14 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         max_rows = max(1, int(args.top * ratio))
         rows = rows[:max_rows]
 
+    # expected_codes 必须在所有主动过滤（退潮剔除、宏观截断）之后重建：
+    # 被风控/策略主动移除的标的不是“缺报价”，只有真正取数失败（missing_quote_codes）
+    # 仍计入 missing，才能避免把正常过滤误判为数据降级。
+    expected_codes = sorted(
+        {normalize_quote_code(r.get("code", "")) for r in rows if isinstance(r, dict) and r.get("code")}
+        | set(missing_quote_codes)
+    )
+
     snapshot_path = None
     if args.snapshot:
         try:
@@ -546,8 +573,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     factor_failures = get_factor_failures()
     if factor_failures:
         summary = "，".join(
-            f"{name} {info.get('failed', 0)}/{info.get('attempts', 0)} 次异常"
-            for name, info in factor_failures.items()
+            f"{name} {info.get('failed', 0)}/{info.get('attempts', 0)} 次异常" for name, info in factor_failures.items()
         )
         data_warnings.append(f"因子计算降级（异常按中性50计分）: {summary}")
 

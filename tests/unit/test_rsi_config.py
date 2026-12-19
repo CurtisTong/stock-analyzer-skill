@@ -135,10 +135,10 @@ class TestRsiConsumerThresholds:
         in_range = momentum_score({**base, "rsi": 65}, {}) - momentum_score(base, {})
         overbought = momentum_score({**base, "rsi": 85}, {}) - momentum_score(base, {})
         extreme_oversold = momentum_score({**base, "rsi": 15}, {}) - momentum_score(base, {})
-        # 无行情时 decay=0.9（quant_normal），RSI 原始加减分 5/-6/-4 均按 0.9 折算
-        assert in_range == pytest.approx(4.5)
-        assert overbought == pytest.approx(-5.4)
-        assert extreme_oversold == pytest.approx(-3.6)
+        # 无行情时 quant_normal 不再无条件衰减（decay=1.0），RSI 原始加减分 5/-6/-4 原样生效
+        assert in_range == pytest.approx(5.0)
+        assert overbought == pytest.approx(-6.0)
+        assert extreme_oversold == pytest.approx(-4.0)
 
     def test_expert_technical_bands(self):
         """专家技术分保持 30–70 +5、>80 −15、<20 −5。"""

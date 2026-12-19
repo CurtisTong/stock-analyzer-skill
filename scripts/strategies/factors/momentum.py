@@ -24,7 +24,7 @@ _MOMENTUM_MISSING_KEY = "momentum_missing"
 # 市场环境对动量因子的衰减系数
 _MOMENTUM_DECAY_TABLE = {
     "quant_high": 0.70,  # 量化高活跃：趋势持续时间缩短，假突破增多
-    "quant_normal": 0.90,  # 量化正常
+    "quant_normal": 1.00,  # 量化正常：不额外衰减（此前误设为 0.90 导致无条件打折）
     "quant_low": 1.00,  # 量化低活跃：趋势持续性恢复
 }
 
@@ -35,12 +35,17 @@ def _detect_quant_activity(quote: dict, features: dict) -> str:
     优先级：
       1. quote["market_amount_p75"] — 调用方提供的 75% 分位（推荐）
       2. quote["market_amount"] > 12000 — 硬编码 fallback（保守）
+    未提供市场成交额数据时返回 quant_normal，不再无条件施加 0.9 衰减。
     """
     market_amount = to_float(quote.get("market_amount", 0))
     p75 = to_float(quote.get("market_amount_p75", 0))
-    if p75 > 0 and market_amount > p75:
-        return "quant_high"
-    if p75 <= 0 and market_amount > 12000:  # 兼容旧调用
+    if p75 > 0:
+        if market_amount > p75:
+            return "quant_high"
+        if market_amount > 0 and market_amount < p75 * 0.7:
+            return "quant_low"
+        return "quant_normal"
+    if market_amount > 12000:  # 兼容旧调用
         return "quant_high"
     return "quant_normal"
 
@@ -75,9 +80,9 @@ def momentum_score(features: dict, quote: dict) -> float:
 
     # 趋势基础分：review#7 收敛（40→30, 20→18, 12→15），为量价确认信号腾出空间
     score = 30 if features["trend"] > 0 else 18 if features["trend"] == 0 else 15
-    score += clamp((ret20 + 8) / 25 * 22)
-    score += clamp((volume_ratio - 0.6) / 1.4 * 12)
-    score += clamp(turnover / 6 * 6)
+    score += clamp((ret20 + 8) / 25 * 22, 0, 22)
+    score += clamp((volume_ratio - 0.6) / 1.4 * 12, 0, 12)
+    score += clamp(turnover / 6 * 6, 0, 6)
 
     # MACD 金叉加分，死叉扣分
     macd_signal = features.get("macd_signal", 0)

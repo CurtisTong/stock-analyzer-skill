@@ -592,7 +592,16 @@ def verify_run(run_id: str, runs_dir: str | Path | None = None) -> dict:
                 continue
             if step.get("index") != expected_index:
                 structure_errors.append(f"步骤序号不连续: 期望 {expected_index}, 实际 {step.get('index')}")
-            for field in ("name", "started_at", "finished_at", "stdout_file", "stdout_sha256", "stderr_file", "stderr_sha256", "script"):
+            for field in (
+                "name",
+                "started_at",
+                "finished_at",
+                "stdout_file",
+                "stdout_sha256",
+                "stderr_file",
+                "stderr_sha256",
+                "script",
+            ):
                 if not isinstance(step.get(field), str) or not step.get(field):
                     structure_errors.append(f"步骤 {expected_index} 缺字段 {field}")
             if not isinstance(step.get("exit_code"), int) or isinstance(step.get("exit_code"), bool):
@@ -726,11 +735,7 @@ def replay_run(
             )
             recorded = result["step"]
             original = next(
-                (
-                    s
-                    for s in source.get("steps", [])
-                    if isinstance(s, dict) and s.get("index") == step.get("index")
-                ),
+                (s for s in source.get("steps", []) if isinstance(s, dict) and s.get("index") == step.get("index")),
                 {},
             )
             stdout_matches = recorded["stdout_sha256"] == original.get("stdout_sha256")
@@ -751,7 +756,10 @@ def replay_run(
                     "matches_original": stdout_matches and stderr_matches and exit_matches and timeout_matches,
                 }
             )
-    except Exception:
+    except Exception as exc:
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("business.research_run.replay", exc)
         finish_run(new_run_id, "aborted", runs_dir=runs_dir)
         raise
     finish_run(new_run_id, "completed", runs_dir=runs_dir)
@@ -764,7 +772,9 @@ def replay_run(
         "all_exit_codes_match": all(item["exit_code_matches_original"] for item in step_results),
         "all_stdout_match": all(item["stdout_matches_original"] for item in step_results),
         "all_stderr_match": all(item["stderr_matches_original"] for item in step_results),
-        "all_outputs_match": all(item["stdout_matches_original"] and item["stderr_matches_original"] for item in step_results),
+        "all_outputs_match": all(
+            item["stdout_matches_original"] and item["stderr_matches_original"] for item in step_results
+        ),
         "all_timeouts_match": all(item["timed_out_matches_original"] for item in step_results),
         "matches_original": all(item["matches_original"] for item in step_results),
         "steps": step_results,

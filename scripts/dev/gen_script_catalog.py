@@ -47,12 +47,12 @@ _CLI_BASE = SCRIPTS_DIR / "common" / "cli_base.py"
 
 
 def _literal(node):
-    """安全求值 AST 字面量（仅标量/标量列表），失败返回 None。"""
+    """安全求值 AST 字面量（仅标量/标量列表/标量元组），失败返回 None。"""
     if node is None:
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str, bool, type(None))):
         return node.value
-    if isinstance(node, ast.List):
+    if isinstance(node, (ast.List, ast.Tuple)):
         out = []
         for elt in node.elts:
             if isinstance(elt, ast.Constant) and isinstance(elt.value, (int, float, str, bool)):
@@ -63,8 +63,58 @@ def _literal(node):
     return None
 
 
-def _param_from_call(node: ast.Call) -> dict | None:
+def _module_constants(tree: ast.AST) -> dict:
+    """收集模块级简单字面量赋值（供 choices 等 Name 引用解析）。"""
+    constants = {}
+    for node in getattr(tree, "body", []):
+        if not isinstance(node, ast.Assign):
+            continue
+        value = _literal(node.value)
+        if value is None:
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                constants[target.id] = value
+    return constants
+
+
+def _strategies_choices() -> list[str]:
+    """从 registry.py 静态读取策略 ID（与 list_strategies() 运行时同源）。"""
+    registry = SCRIPTS_DIR / "strategies" / "registry.py"
+    try:
+        tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return []
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "STRATEGIES":
+            value = node.value
+        elif isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "STRATEGIES" for t in node.targets
+        ):
+            value = node.value
+        else:
+            continue
+        if isinstance(value, ast.Dict):
+            return [key.value for key in value.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+    return []
+
+
+def _resolve_choices(node, constants: dict) -> list | None:
+    literal = _literal(node)
+    if literal is not None:
+        return literal if isinstance(literal, list) else None
+    if isinstance(node, ast.Name):
+        value = constants.get(node.id)
+        return list(value) if isinstance(value, (list, tuple)) else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "list_strategies":
+        choices = _strategies_choices()
+        return choices or None
+    return None
+
+
+def _param_from_call(node: ast.Call, constants: dict | None = None) -> dict | None:
     """从 add_argument(...) 调用提取参数契约。"""
+    constants = constants or {}
     flags = []
     for arg in node.args:
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("-"):
@@ -77,12 +127,18 @@ def _param_from_call(node: ast.Call) -> dict | None:
         "required": bool(_literal(kwargs.get("required")) or False),
         "help": _literal(kwargs.get("help")) or "",
     }
-    default = _literal(kwargs.get("default"))
+    default_node = kwargs.get("default")
+    default = _literal(default_node)
+    if default is None and isinstance(default_node, ast.Name):
+        default = constants.get(default_node.id)
     if default is not None:
         param["default"] = default
-    choices = _literal(kwargs.get("choices"))
+    choices = _resolve_choices(kwargs.get("choices"), constants)
     if choices:
         param["choices"] = choices
+    nargs = _literal(kwargs.get("nargs"))
+    if nargs is not None:
+        param["nargs"] = nargs
     type_node = kwargs.get("type")
     if isinstance(type_node, ast.Name):
         param["type"] = type_node.id
@@ -110,13 +166,14 @@ def _extract_params(files: list[Path]) -> list[dict]:
             tree = ast.parse(source, filename=str(filepath))
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
+        constants = _module_constants(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
             if not (isinstance(func, ast.Attribute) and func.attr == "add_argument"):
                 continue
-            param = _param_from_call(node)
+            param = _param_from_call(node, constants)
             if param is None:
                 continue
             # 同一 flag 只保留首次出现
@@ -152,16 +209,17 @@ def _extract_argparse_hint(filepath: Path) -> str:
     params = _collect_contract_params(filepath)
     if not params:
         return ""
-    declared: list[str] = []
-    for p in params:
-        for flag in p["flags"]:
-            declared.append(flag)
-    short = [f for f in declared if not f.startswith("--")]
-    long = [f for f in declared if f.startswith("--")]
+    # 常用参数优先展示业务参数，跳过公共 help/version/json 等样板。
+    _skip = {"-h", "--help", "-v", "--version", "-j", "--json"}
     unique: list[str] = []
-    for flag in short + long:
-        if flag not in unique:
-            unique.append(flag)
+    for p in params:
+        flags = [f for f in p["flags"] if f not in _skip]
+        if not flags:
+            continue
+        # 同一参数优先展示长选项（如 --force 而非重复的 -f）
+        preferred = next((f for f in flags if f.startswith("--")), flags[0])
+        if preferred not in unique:
+            unique.append(preferred)
     return "、".join(unique[:_MAX_FLAGS])
 
 
@@ -315,6 +373,7 @@ def _build_contract_payload() -> dict:
                         "required": p.get("required", False),
                         **({"default": p["default"]} if "default" in p else {}),
                         **({"choices": p["choices"]} if "choices" in p else {}),
+                        **({"nargs": p["nargs"]} if "nargs" in p else {}),
                         **({"type": p["type"]} if "type" in p else {}),
                         **({"action": p["action"]} if "action" in p else {}),
                         **({"help": p["help"]} if p.get("help") else {}),

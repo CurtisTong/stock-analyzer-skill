@@ -225,7 +225,7 @@ class TestScreeningServiceHardFilter:
             "change_pct": 0,
         }
         fin = {"EPSJB": -1, "ROEJQ": 20, "ZCFZL": 30}
-        reasons, _ = self.svc._hard_filter(quote, fin, self.filters)
+        reasons, _ = self.svc._hard_filter({**quote}, fin, {**self.filters, "exclude_loss": True})
         assert any("EPS" in r for r in reasons)
 
     def test_filters_dict_missing_keys(self):

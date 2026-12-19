@@ -211,9 +211,7 @@ class TestMomentumTraderCanonical:
 class TestZhaoLaogeCanonical:
     def test_ma_order_from_technical_features(self):
         bull = zhao_laoge.score(_base_data(technical_features=_bullish_tech_features()))["技术面"]
-        bear = zhao_laoge.score(
-            _base_data(technical_features=_bearish_tech_features(), quote={"price": 8.0})
-        )["技术面"]
+        bear = zhao_laoge.score(_base_data(technical_features=_bearish_tech_features(), quote={"price": 8.0}))["技术面"]
         assert bull == 100
         assert bear == 0
 
@@ -230,9 +228,7 @@ class TestZhaoLaogeCanonical:
 class TestSorosCanonical:
     def test_canonical_trend_macd_volume(self):
         bull = soros.score(_base_data(technical_features=_bullish_tech_features()))["技术面"]
-        bear = soros.score(
-            _base_data(technical_features=_bearish_tech_features(), quote={"price": 8.0})
-        )["技术面"]
+        bear = soros.score(_base_data(technical_features=_bearish_tech_features(), quote={"price": 8.0}))["技术面"]
         assert bull == 100
         assert bear == 0
 

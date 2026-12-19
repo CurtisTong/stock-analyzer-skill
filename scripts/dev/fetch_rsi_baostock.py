@@ -141,7 +141,7 @@ def fetch(pool_name: str, start: str, end: str, codes_override: list[str] | None
             if len(rows) < 100:
                 print(f"[warn] {code} 仅 {len(rows)} 根，跳过（{rs.error_code} {rs.error_msg}）", file=sys.stderr)
                 continue
-            meta = {"name": name, "ind": ind, "source": "baostock", "adjust": "qfq", "rows": rows}
+            meta: dict[str, object] = {"name": name, "ind": ind, "source": "baostock", "adjust": "qfq", "rows": rows}
             if code in delisted:
                 meta["delisted"] = True
             bars[code] = meta

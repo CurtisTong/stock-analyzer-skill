@@ -99,7 +99,11 @@ TOOL_DEFINITIONS: list[dict] = [
             "type": "object",
             "properties": {
                 "code": {"type": "string", "description": "股票代码或中文名（实时模式）"},
-                "price": {"type": "number", "exclusiveMinimum": 0, "description": "当前股价（覆盖实时价或离线输入必需）"},
+                "price": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "当前股价（覆盖实时价或离线输入必需）",
+                },
                 "finance": {"type": "object", "description": "财务记录 dict（离线模式必需，字段同 finance.py 记录）"},
                 "industry": {"type": "string", "default": "默认"},
                 "growth_rate_pct": {"type": "number"},
@@ -512,6 +516,9 @@ def handle_rpc_message(message: Any) -> dict | None:
         except StockAnalyzerError as exc:
             result = _tool_result({"error": _error_message(exc), "error_code": "tool_error"}, is_error=True)
         except Exception as exc:  # noqa: BLE001 - 工具异常必须转为 isError，服务进程不崩溃
+            from common.exceptions.silent_fallback import log_silent_fallback
+
+            log_silent_fallback("readonly_api.handle_rpc_message", exc)
             result = _tool_result(
                 {"error": _error_message(exc), "error_code": "internal_error"},
                 is_error=True,
@@ -532,13 +539,14 @@ def serve_stdio(input_stream=None, output_stream=None) -> int:
 
     src = input_stream if input_stream is not None else getattr(sys.stdin, "buffer", sys.stdin)
     dst = output_stream if output_stream is not None else getattr(sys.stdout, "buffer", sys.stdout)
+    response: dict | None = None
 
     def emit(response: dict) -> None:
         line = json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n"
         try:
             dst.write(line)
         except TypeError:
-            dst.write(line.encode("utf-8"))
+            dst.write(line.encode("utf-8"))  # type: ignore[arg-type]
         dst.flush()
 
     for raw_line in src:
@@ -571,6 +579,9 @@ def serve_stdio(input_stream=None, output_stream=None) -> int:
                 try:
                     response = handle_rpc_message(message)
                 except Exception as exc:  # noqa: BLE001 - 循环不能退出
+                    from common.exceptions.silent_fallback import log_silent_fallback
+
+                    log_silent_fallback("readonly_api.serve_stdio", exc)
                     response = rpc_error(None, -32603, f"Internal error: {type(exc).__name__}")
         if response is not None:
             try:

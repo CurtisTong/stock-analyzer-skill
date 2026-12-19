@@ -356,7 +356,7 @@ def _position_values(row, bars, dates, start, due, budget, ctx, is_st):
     )
     closed = reason != "unrealized"
     exit_day = bars[i + duration].day if closed else None
-    end = bisect_left(dates, exit_day) if closed else len(dates) - 1
+    end = bisect_left(dates, exit_day) if closed and exit_day is not None else len(dates) - 1
     # 等额预算包含买入佣金与滑点，卖出费用按真实卖出金额独立计算。
     amount = min(budget / (1 + ctx.commission + ctx.slippage), (budget - ctx.min_commission) / (1 + ctx.slippage))
     entry = bars[i].close
@@ -1274,7 +1274,8 @@ def _calc_dividend_score(hist_quote: dict, fin: dict, industry: str) -> float:
     try:
         from strategies.factors.dividend import dividend_score
 
-        return dividend_score(hist_quote, fin, industry)
+        score = dividend_score(hist_quote, fin, industry)
+        return 0.0 if score is None else float(score)
     except ImportError:
         return 0.0
 

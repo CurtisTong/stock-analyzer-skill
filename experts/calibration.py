@@ -126,7 +126,10 @@ def _lesson_cause_tags(expert_name: str, direction: str, actual: str) -> list[st
         profile = EXPERT_REGISTRY.get(expert_name)
         if profile is not None:
             group = getattr(profile, "group", "")
-    except Exception:
+    except Exception as e:
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("experts.calibration.expert_group", e)
         pass
     if direction == NEUTRAL_DIRECTION:
         return ["neutral_missed_trend", "volatility_condition"]
@@ -566,7 +569,7 @@ def get_kline_return(stock_code: str, start_date: str, end_date: str) -> float:
         ValueError: K 线数据获取失败或起止日均无匹配
     """
     try:
-        from data import get_kline
+        from data import get_kline  # type: ignore[attr-defined]
     except ImportError as e:
         raise ValueError(f"无法导入 data.get_kline: {e}") from e
 

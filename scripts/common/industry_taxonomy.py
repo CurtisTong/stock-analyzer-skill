@@ -162,7 +162,10 @@ def canonical_industry(industry: str = "", name: str = "", code: str = "") -> st
             from classifier import infer_industry
 
             raw = str(infer_industry(name or "", code or "") or "").strip()
-        except Exception:  # noqa: BLE001 - 兜底映射不应因导入失败阻断选股
+        except Exception as e:  # noqa: BLE001 - 兜底映射不应因导入失败阻断选股
+            from common.exceptions.silent_fallback import log_silent_fallback
+
+            log_silent_fallback("common.industry_taxonomy.canonical_industry", e)
             raw = ""
     if raw in SHENWAN_LEVEL1:
         return raw

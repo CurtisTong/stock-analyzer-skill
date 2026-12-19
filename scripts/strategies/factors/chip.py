@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from types import SimpleNamespace
 
-from common import clamp, to_float
+from common import clamp, to_float, normalize_quote_code
 from common.exceptions.silent_fallback import log_silent_fallback
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ def chip_cache_only():
         yield
     finally:
         _CHIP_CACHE_ONLY.reset(token)
+
 
 # (#5) 滞后衰减参数
 _STALE_THRESHOLD_TRADING_DAYS = 60  # 超过此交易日数开始衰减
@@ -277,14 +278,23 @@ _HOLDERS_MEMO_MAX = 512
 
 
 def _load_cached_holders(code: str, periods: int) -> list:
-    """读取本地进度缓存中的股东户数快照（无网络、无异常）。"""
+    """读取本地进度缓存中的股东户数快照（无网络、无异常）。
+
+    periods=4 与 periods=12 均可能由不同入口写入：优先读精确键，未命中时
+    回退另一个周期键并按当前请求期数截断，避免预热与读取周期不一致导致 miss。
+    """
+    normalized = normalize_quote_code(code or "")
+    candidates = [periods] if periods <= 0 else [periods] + [p for p in (12, 4) if p != periods]
     try:
         from common.cache import cache_key_for_stock, get_json
 
-        key = cache_key_for_stock("chip_holders", code, periods=periods)
-        cached = get_json(key, _CHIP_HOLDERS_CACHE_TTL)
-        if isinstance(cached, list) and cached:
-            return [SimpleNamespace(**item) for item in cached if isinstance(item, dict)]
+        for key_periods in candidates:
+            key = cache_key_for_stock("chip_holders", normalized, periods=key_periods)
+            cached = get_json(key, _CHIP_HOLDERS_CACHE_TTL)
+            if isinstance(cached, list) and cached:
+                holders = [SimpleNamespace(**item) for item in cached if isinstance(item, dict)]
+                if holders:
+                    return holders[:periods] if periods > 0 else holders
     except Exception as e:
         logger.debug("chip 本地股东户数缓存读取失败 %s: %s", code, e)
     return []
@@ -296,10 +306,37 @@ def _store_cached_holders(code: str, periods: int, holders: list) -> None:
     try:
         from common.cache import cache_key_for_stock, set_json
 
+        normalized = normalize_quote_code(code or "")
         payload = [h.to_dict() if hasattr(h, "to_dict") else dict(h) for h in holders]
-        set_json(cache_key_for_stock("chip_holders", code, periods=periods), payload)
+        set_json(cache_key_for_stock("chip_holders", normalized, periods=periods), payload)
     except Exception as e:
         logger.debug("chip 本地股东户数缓存写入失败 %s: %s", code, e)
+
+
+def prime_chip_cache(codes, periods: int = 12) -> int:
+    """批量预热本地股东户数缓存（选股只读缓存前的显式刷新入口）。
+
+    Returns:
+        成功写入缓存的股票数量；单票失败跳过，不阻断整批。
+    """
+    from data.chip import get_holders
+
+    written = 0
+    seen = set()
+    for raw in codes or []:
+        code = normalize_quote_code(str(raw or ""))
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        try:
+            holders = get_holders(code, periods=periods)
+        except Exception as e:
+            log_silent_fallback("chip.prime_chip_cache", e)
+            continue
+        if holders:
+            _store_cached_holders(code, periods, holders)
+            written += 1
+    return written
 
 
 def _get_cached_holders(code: str, periods: int = 4) -> list:
@@ -324,9 +361,12 @@ def _get_cached_holders(code: str, periods: int = 4) -> list:
             log_silent_fallback("chip._get_cached_holders", e)
             logger.debug("get_holders 失败 %s: %s", code, e)
             holders = []
-    if len(_HOLDERS_MEMO) >= _HOLDERS_MEMO_MAX:
-        _HOLDERS_MEMO.clear()
-    _HOLDERS_MEMO[key] = holders
+    # 空结果不写进程内记忆化：缓存随后被预热/补抓时同进程仍可恢复，
+    # 避免一次 cache-only miss 永久污染该标的。
+    if holders:
+        if len(_HOLDERS_MEMO) >= _HOLDERS_MEMO_MAX:
+            _HOLDERS_MEMO.clear()
+        _HOLDERS_MEMO[key] = holders
     return holders
 
 
@@ -354,6 +394,17 @@ def _get_top_holders(code: str) -> list:
         return []
 
 
+def _market_now_naive() -> datetime:
+    """北京时间当前时刻（naive，统一日期口径；测试可通过 dev.clock 冻结）。"""
+    try:
+        from dev.clock import market_now
+
+        return market_now().replace(tzinfo=None)
+    except Exception as e:  # noqa: BLE001 - 时钟模块不可用时回退本机时间
+        log_silent_fallback("chip._market_now_naive", e)
+        return datetime.now()
+
+
 def _compute_staleness_decay(end_date_str: str, as_of: str | None = None) -> float:
     """(#5) 计算数据滞后衰减系数。
 
@@ -378,9 +429,9 @@ def _compute_staleness_decay(end_date_str: str, as_of: str | None = None) -> flo
         try:
             ref = datetime.strptime(as_of[:10], "%Y-%m-%d")
         except (ValueError, TypeError):
-            ref = datetime.now()
+            ref = _market_now_naive()
     else:
-        ref = datetime.now()
+        ref = _market_now_naive()
     calendar_days = (ref - end_date).days
     if calendar_days <= 0:
         return 1.0  # 未来日期不衰减

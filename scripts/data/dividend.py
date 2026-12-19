@@ -54,10 +54,12 @@ def _parse_dividend_records(
     换算为每股 DPS 时除以 10；仅统计已实施分配（``ASSIGN_PROGRESS`` 含"实施"）。
     """
     end = as_of or date.today()
-    start_ttm = end - timedelta(days=365)
+    # 年度分红可能跨年实施/除权，TTM 窗口留出闰年与派息日顺延余量。
+    start_ttm = end - timedelta(days=370)
     ttm_dps = 0.0
     latest_ex_date = ""
     latest_fy_by_year: dict[int, float] = {}
+    end_iso = end.isoformat()
 
     for item in records or ():
         if not isinstance(item, dict):
@@ -65,11 +67,16 @@ def _parse_dividend_records(
         progress = str(item.get("ASSIGN_PROGRESS") or "")
         if progress and "实施" not in progress:
             continue
+        ex_date = str(item.get("EX_DIVIDEND_DATE") or "")[:10]
+        # 无实施状态且无除权日的记录无法确认已实施，跳过；未来除权日不纳入历史/TTM。
+        if not progress and not ex_date:
+            continue
+        if ex_date and ex_date > end_iso:
+            continue
         dps10 = to_float(item.get("PRETAX_BONUS_RMB"), 0.0)
         if dps10 <= 0:
             continue
-        ex_date = str(item.get("EX_DIVIDEND_DATE") or "")[:10]
-        if ex_date and start_ttm.isoformat() <= ex_date <= end.isoformat():
+        if ex_date and start_ttm.isoformat() <= ex_date <= end_iso:
             ttm_dps += dps10 / 10.0
             if not latest_ex_date or ex_date > latest_ex_date:
                 latest_ex_date = ex_date
@@ -84,8 +91,9 @@ def _parse_dividend_records(
     if latest_fy_by_year:
         latest_fy = max(latest_fy_by_year)
         latest_fy_dps = latest_fy_by_year[latest_fy]
-        # 仅当最近一个分红年度距今不超过 1 个自然年时，连续年数才代表“近期连续分红”
-        if latest_fy >= end.year - 1:
+        # A 股年报分红通常在次年 5–7 月实施；年初/年中查询上一年度（甚至前一年）
+        # 的已实施分红仍属有效连续性证据，不能因 end.year-1 硬截断误清零。
+        if latest_fy >= end.year - 2:
             year = latest_fy
             while latest_fy_by_year.get(year, 0.0) > 0:
                 consecutive_years += 1
@@ -116,7 +124,7 @@ def get_cached_dividend_snapshot(code: str, *, price: float | None = None) -> di
     try:
         snapshot = get_json(_snapshot_key(code), _SNAPSHOT_TTL)
     except Exception as e:  # noqa: BLE001 - 缓存损坏不应阻断选股
-        logger.debug("分红缓存读取失败 %s: %s", code, e)
+        logger.warning("分红缓存读取失败 %s: %s", code, e)
         return None
     if not isinstance(snapshot, dict):
         return None
@@ -141,14 +149,14 @@ def fetch_dividend_snapshot(code: str, *, timeout: int = _FETCH_TIMEOUT) -> dict
         payload = json.loads(raw)
         records = ((payload.get("result") or {}).get("data") or []) if isinstance(payload, dict) else []
     except Exception as e:  # noqa: BLE001 - 分红是可选增强数据
-        logger.debug("分红数据获取失败 %s: %s", code, e)
+        logger.warning("分红数据获取失败 %s: %s", code, e)
         return None
     snapshot = _parse_dividend_records(records)
     snapshot["fetched_at"] = int(time.time())
     try:
         set_json(_snapshot_key(code), snapshot)
     except Exception as e:  # noqa: BLE001
-        logger.debug("分红缓存写入失败 %s: %s", code, e)
+        logger.warning("分红缓存写入失败 %s: %s", code, e)
     return snapshot
 
 
@@ -164,7 +172,8 @@ def refresh_dividend_snapshots(codes: Iterable[str], *, max_workers: int = 4) ->
             code = futures[future]
             try:
                 snapshot = future.result()
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001 - 单票失败跳过并留日志
+                logger.warning("分红快照刷新失败 %s: %s", code, e)
                 snapshot = None
             if snapshot is not None:
                 result[code] = snapshot

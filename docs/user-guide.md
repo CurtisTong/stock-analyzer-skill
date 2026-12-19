@@ -192,9 +192,9 @@ python3 scripts/portfolio_web.py --virtual
 | 参数 | 说明 |
 | --- | --- |
 | `--codes sh600519,sz000858` | 指定候选代码，优先于 `--sector`。指定代码后仍会应用过滤规则 |
-| `--exclude-loss` | 额外剔除每股收益（EPS）小于或等于 0 的股票 |
-| `--board-strict` | 在板块模式下使用严格过滤条件 |
-| `--show-sentiment` | 附加情绪指标供参考 |
+| `--exclude-loss` | 剔除每股收益（EPS）小于或等于 0 的股票（默认不过滤亏损股） |
+| `--board-strict` | 在板块模式下使用完整阈值（默认按 0.7× 放宽） |
+| `--show-sentiment` | 配合 `--full` 附加个股情绪参考列 |
 | `--json` | 输出结构化数据，便于后续处理 |
 
 ## 策略回测

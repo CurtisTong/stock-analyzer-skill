@@ -854,9 +854,7 @@ def _run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
         window_codes = oos_result.get("effective_universe_codes") or is_result.get("effective_universe_codes") or []
         window_members = sorted({normalize_quote_code(c) for c in window_codes if c})
         if window_members:
-            result.effective_universe_codes = sorted(
-                set(result.effective_universe_codes) | set(window_members)
-            )
+            result.effective_universe_codes = sorted(set(result.effective_universe_codes) | set(window_members))
             result.effective_universe_size = len(result.effective_universe_codes)
             if not result.min_window_universe_size or len(window_members) < result.min_window_universe_size:
                 result.min_window_universe_size = len(window_members)

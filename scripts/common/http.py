@@ -54,8 +54,11 @@ def _load_http_config() -> dict:
             if isinstance(ua, str) and ua.strip():
                 cfg["user_agent"] = ua.strip()
             for key in ("max_redirects", "read_timeout"):
+                raw_value = raw.get(key)
+                if raw_value is None:
+                    continue
                 try:
-                    value = int(raw.get(key))
+                    value = int(raw_value)
                 except (TypeError, ValueError):
                     continue
                 if value > 0:

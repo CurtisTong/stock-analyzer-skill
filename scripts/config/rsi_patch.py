@@ -208,8 +208,7 @@ def apply_record_recommendations(
             expected_from = bool(change["from"])
             if actual != expected_from:
                 raise ValueError(
-                    f"记录 applied 与 rsi.yaml 不一致：{change['path']} "
-                    f"record={expected_from} yaml={actual}"
+                    f"记录 applied 与 rsi.yaml 不一致：{change['path']} " f"record={expected_from} yaml={actual}"
                 )
     result = apply_config_changes(changes, yaml_path=yaml_path, dry_run=dry_run)
     result["skipped"] = skipped

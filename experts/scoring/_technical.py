@@ -122,9 +122,7 @@ def technical_snapshot(stock_data: dict) -> Dict[str, Any]:
     volume = _as_dict(features.get("volume"))
     vol_signal_raw = volume.get("volume_price_signal")
     volume_signal = (
-        int(vol_signal_raw)
-        if isinstance(vol_signal_raw, (int, float)) and int(vol_signal_raw) in (-1, 0, 1)
-        else 0
+        int(vol_signal_raw) if isinstance(vol_signal_raw, (int, float)) and int(vol_signal_raw) in (-1, 0, 1) else 0
     )
     shrink_raw = volume.get("shrink_signal")
     shrink_signal = int(shrink_raw) if isinstance(shrink_raw, (int, float)) else 0
@@ -243,7 +241,10 @@ def technical_dimension_score(stock_data: dict) -> float:
         from config.rsi import get_rsi_config
 
         zones = get_rsi_config()["zones"]
-    except Exception:
+    except Exception as e:
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("experts.scoring._technical.rsi_zones", e)
         zones = {
             "extreme_oversold": 20,
             "oversold": 30,

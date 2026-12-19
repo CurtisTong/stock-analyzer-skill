@@ -74,9 +74,7 @@ def test_create_finish_list_roundtrip(tmp_path):
 
 
 def test_normalize_command_whitelist(tmp_path):
-    normalized, rel_script, path = normalize_command(
-        ("python3", "scripts/valuation.py", "--input", "x.json", "-j")
-    )
+    normalized, rel_script, path = normalize_command(("python3", "scripts/valuation.py", "--input", "x.json", "-j"))
     assert normalized == ["python3", "scripts/valuation.py", "--input", "x.json", "-j"]
     assert rel_script == "scripts/valuation.py"
     assert path == (Path(__file__).resolve().parents[2] / "scripts" / "valuation.py").resolve()
@@ -115,9 +113,10 @@ def test_execute_verify_tamper_and_script_drift(tmp_path):
     assert step["json_valid"] is True
     assert step["output_summary"]["validation_ok"] is True
     assert step["stdout_file"] == "steps/001-valuation.stdout.json"
-    assert result["stdout_bytes"] == json.dumps(json.loads(result["stdout_bytes"]), ensure_ascii=False, indent=2).encode(
-        "utf-8"
-    ) + b"\n"
+    assert (
+        result["stdout_bytes"]
+        == json.dumps(json.loads(result["stdout_bytes"]), ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+    )
     assert json.loads(result["stdout_bytes"])["validation"]["ok"] is True
 
     verified = verify_run(run_id, runs_dir=runs_dir)
@@ -217,7 +216,12 @@ def test_verify_corrupt_or_missing_manifest_fails_closed(tmp_path):
 
 class TestStepTwoReviewRegressions:
     def test_write_scripts_rejected_by_whitelist(self):
-        for script in ("scripts/calibration_sync.py", "scripts/init_pool.py", "scripts/refresh_pool.py", "scripts/run_record.py"):
+        for script in (
+            "scripts/calibration_sync.py",
+            "scripts/init_pool.py",
+            "scripts/refresh_pool.py",
+            "scripts/run_record.py",
+        ):
             with pytest.raises(BusinessError, match="白名单"):
                 normalize_command(["python3", script, "-j"])
 
@@ -381,6 +385,11 @@ class TestStepTwoReviewRegressions:
 
         runs_dir = tmp_path / "private" / "runs"
         manifest = create_run(topic="perm", runs_dir=runs_dir)
-        for path in (runs_dir, Path(str(runs_dir) + "/../"), runs_dir / manifest["run_id"], runs_dir / manifest["run_id"] / "steps"):
+        for path in (
+            runs_dir,
+            Path(str(runs_dir) + "/../"),
+            runs_dir / manifest["run_id"],
+            runs_dir / manifest["run_id"] / "steps",
+        ):
             if path.exists():
                 assert stat.S_IMODE(path.stat().st_mode) == 0o700

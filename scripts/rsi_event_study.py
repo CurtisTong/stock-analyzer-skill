@@ -1097,10 +1097,7 @@ def judge_acceptance(result):
         h1, h2 = cell.get("t1_H1"), cell.get("t1_H2")
         q = qmap.get((key, nd))
         q_cluster = qcmap.get((key, nd))
-        significant = (
-            not require_q
-            or (q is not None and q <= 0.1 and q_cluster is not None and q_cluster <= 0.1)
-        )
+        significant = not require_q or (q is not None and q <= 0.1 and q_cluster is not None and q_cluster <= 0.1)
         pass_t1 = bool(t1) and rule(t1, h1, h2) and significant
         if not t1:
             status, reason = "no_data", "no_events"

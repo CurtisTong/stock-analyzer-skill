@@ -20,8 +20,8 @@ def liquidity_score(quote: dict) -> float:
     cap_max = {"主板": 150, "创业板": 60, "科创板": 60, "北交所": 20}.get(bd, 150)
 
     score = 0
-    score += clamp(amount / amount_max * 42)
-    score += clamp(cap / cap_max * 28)
+    score += clamp(amount / amount_max * 42, 0, 42)
+    score += clamp(cap / cap_max * 28, 0, 28)
     # 换手率阈值按市值分层：大盘股正常换手率远低于小盘股
     if cap > 500:
         # 大盘股（>500亿）：换手率 0.1-5% 为正常

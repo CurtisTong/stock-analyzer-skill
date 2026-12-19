@@ -127,27 +127,21 @@ class TestValuationReport:
 class TestReviewRegressions:
     def test_invalid_discount_rates_return_unavailable_report_without_crashing(self):
         for bad_rate in (-100.0, -50.0, 0.0, 100.0, float("nan"), float("inf")):
-            report = build_valuation_report(
-                _FIN, 20.0, growth_rate_pct=10.0, discount_rate_pct=bad_rate
-            )
+            report = build_valuation_report(_FIN, 20.0, growth_rate_pct=10.0, discount_rate_pct=bad_rate)
             assert report["validation"]["ok"] is False
             assert "折现率" in report["base"]["error"]
             assert any("折现率" in issue for issue in report["validation"]["issues"])
             assert report["scenarios"]["intrinsic_value"] is None
 
     def test_explicit_growth_is_normalized_consistently_for_scenarios(self):
-        high = build_valuation_report(
-            _FIN, 20.0, growth_rate_pct=50.0, discount_rate_pct=10.0, terminal_growth_pct=3.0
-        )
+        high = build_valuation_report(_FIN, 20.0, growth_rate_pct=50.0, discount_rate_pct=10.0, terminal_growth_pct=3.0)
         assert high["inputs"]["effective_growth_rate_pct"] == 30.0
         assert high["base"]["growth_rate"] == 30.0
         scenarios = high["scenarios"]["scenarios"]
         assert [scenarios[name]["growth_rate"] for name in ("bear", "base", "bull")] == [6.0, 15.0, 30.0]
         assert high["validation"]["ok"] is True, high["validation"]["issues"]
 
-        low = build_valuation_report(
-            _FIN, 20.0, growth_rate_pct=0.0, discount_rate_pct=10.0, terminal_growth_pct=3.0
-        )
+        low = build_valuation_report(_FIN, 20.0, growth_rate_pct=0.0, discount_rate_pct=10.0, terminal_growth_pct=3.0)
         assert low["inputs"]["effective_growth_rate_pct"] == 1.0
         low_scenarios = low["scenarios"]["scenarios"]
         assert [low_scenarios[name]["growth_rate"] for name in ("bear", "base", "bull")] == [1.0, 1.0, 1.0]
@@ -206,9 +200,7 @@ class TestReviewRegressions:
         assert report["validation"]["ok"] is True, report["validation"]["issues"]
 
     def test_malformed_report_fails_closed_without_raising(self):
-        base_report = build_valuation_report(
-            _FIN, 20.0, discount_rate_pct=10.0, growth_rate_pct=10.0
-        )
+        base_report = build_valuation_report(_FIN, 20.0, discount_rate_pct=10.0, growth_rate_pct=10.0)
         for mutate in (
             lambda r: r["base"].__setitem__("margin_of_safety", "bad"),
             lambda r: r["base"].__setitem__("discount_rate", "x"),
@@ -237,9 +229,7 @@ class TestReviewRegressions:
         assert checks["sensitivity_parameters_match_base"]["ok"] is True
 
     def test_input_data_quality_conclusions_false_fails_validation(self):
-        report = build_valuation_report(
-            _FIN, 20.0, discount_rate_pct=10.0, growth_rate_pct=10.0
-        )
+        report = build_valuation_report(_FIN, 20.0, discount_rate_pct=10.0, growth_rate_pct=10.0)
         report["data_quality"] = {"status": "degraded", "conclusions_allowed": False}
         result = verify_valuation(report)
         assert result["ok"] is False

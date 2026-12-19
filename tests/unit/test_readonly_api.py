@@ -252,8 +252,7 @@ def test_mcp_protocol_initialize_capabilities_and_errors(monkeypatch):
     assert api.handle_rpc_message({"id": 7, "method": "ping"})["error"]["code"] == -32600
     assert api.handle_rpc_message(["batch"])["error"]["code"] == -32600
     assert (
-        api.handle_rpc_message({"jsonrpc": "2.0", "id": 8, "method": "ping", "params": []})["error"]["code"]
-        == -32602
+        api.handle_rpc_message({"jsonrpc": "2.0", "id": 8, "method": "ping", "params": []})["error"]["code"] == -32602
     )
 
     bad_args = api.handle_rpc_message(
@@ -280,15 +279,18 @@ def test_mcp_protocol_initialize_capabilities_and_errors(monkeypatch):
 
 
 def test_serve_stdio_handles_lines_and_parse_errors():
-    lines = "\n".join(
-        [
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            "",
-            "{not json",
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-        ]
-    ) + "\n"
+    lines = (
+        "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                "",
+                "{not json",
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            ]
+        )
+        + "\n"
+    )
     out = io.StringIO()
     assert api.serve_stdio(io.StringIO(lines), out) == 0
     responses = [json.loads(line) for line in out.getvalue().splitlines()]
@@ -337,19 +339,6 @@ class TestStepThreeReviewRegressions:
     def test_quote_batch_branch_and_kline_error_conversion(self, monkeypatch):
         from data.types import QuoteBatch
 
-        rows = [
-            {
-                "code": "sh600989",
-                "name": "测试",
-                "price": 20.0,
-                "change_pct": 1.0,
-                "pe": 10.0,
-                "turnover": 1.0,
-                "total_cap": 100.0,
-                "fetch_time": "2026-12-18T15:00:00",
-                "source": "test",
-            }
-        ]
         monkeypatch.setattr(api, "get_quotes", lambda codes, use_cache=True: QuoteBatch([_FakeQuote()], {}))
         payload = api.invoke_tool("get_quote", {"codes": ["sh600989"]})
         assert payload["rows"][0]["code"] == "sh600989"
@@ -378,12 +367,7 @@ class TestStepThreeReviewRegressions:
         assert null_id == {"jsonrpc": "2.0", "id": None, "result": {}}
         assert api.handle_rpc_message({"jsonrpc": "2.0", "method": "ping"}) is None
         # 通知即使 params 非法也不得响应
-        assert (
-            api.handle_rpc_message(
-                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": []}
-            )
-            is None
-        )
+        assert api.handle_rpc_message({"jsonrpc": "2.0", "method": "notifications/initialized", "params": []}) is None
         # 带 id 的 notifications/* 不是通知，应按请求返回错误
         with_id = api.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "notifications/cancelled"})
         assert with_id["id"] == 1 and with_id["error"]["code"] == -32601

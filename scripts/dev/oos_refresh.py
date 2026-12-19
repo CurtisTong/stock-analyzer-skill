@@ -564,16 +564,16 @@ def validate_oos_file(
         if status not in allowed_statuses:
             report.violations.append(f"[{strategy}] validation_status 非法：{status!r}（只允许 {allowed_statuses}）")
         else:
-            report.statuses[strategy] = status
+            report.statuses[str(strategy)] = str(status)
 
         cross_pool = entry.get("cross_pool_verified")
         time_oos = entry.get("time_oos_verified")
         if type(cross_pool) is not bool:
             report.violations.append(f"[{strategy}] cross_pool_verified 必须为布尔值")
         if type(time_oos) is not bool or time_oos is not time_expected:
-            detail = "跨池核验不证明时间样本外表现" if not time_expected else time_note
+            detail_note = "跨池核验不证明时间样本外表现" if not time_expected else time_note
             report.violations.append(
-                f"[{strategy}] time_oos_verified 必须为 {str(time_expected).lower()}，{detail}"
+                f"[{strategy}] time_oos_verified 必须为 {str(time_expected).lower()}，{detail_note}"
             )
         if "error" in entry:
             report.violations.append(f"[{strategy}] 策略记录含回测错误")
@@ -589,22 +589,22 @@ def validate_oos_file(
             continue
 
         for pool_type in pool_types:
-            detail = pools.get(pool_type)
-            if not isinstance(detail, dict):
+            pool_record = pools.get(pool_type)
+            if not isinstance(pool_record, dict):
                 report.violations.append(f"[{strategy}/{pool_type}] 缺少该池记录（本次未写入）")
                 continue
-            fingerprint = detail.get("universe_fingerprint")
+            fingerprint = pool_record.get("universe_fingerprint")
             fp_text = fingerprint.strip() if isinstance(fingerprint, str) else ""
-            win_rate = detail.get("win_rate_pct")
-            n_stocks = detail.get("n_stocks")
-            total_return = detail.get("total_return_pct")
+            win_rate = pool_record.get("win_rate_pct")
+            n_stocks = pool_record.get("n_stocks")
+            total_return = pool_record.get("total_return_pct")
             if win_rate is None or not _oos.is_finite_number(win_rate) or not 0 <= win_rate <= 100:
                 win_rate = None
             if type(n_stocks) is not int:
                 n_stocks = None
             if not _oos.is_finite_number(total_return):
                 total_return = None
-            ts_raw = detail.get("validated_at")
+            ts_raw = pool_record.get("validated_at")
             ts = _parse_validated_at(ts_raw)
             report.rows.append(
                 PoolRow(
@@ -624,9 +624,9 @@ def validate_oos_file(
             ts_problem = _check_window(ts, window_start=window_start, window_end=window_end, epsilon_sec=epsilon_sec)
             if ts_problem:
                 report.violations.append(f"[{strategy}/{pool_type}] {ts_problem}")
-            if "error" in detail:
+            if "error" in pool_record:
                 report.violations.append(f"[{strategy}/{pool_type}] 池记录含回测错误")
-            members = _oos.normalize_universe(detail.get("effective_universe_codes"))
+            members = _oos.normalize_universe(pool_record.get("effective_universe_codes"))
             if not members or len(members) != n_stocks:
                 report.violations.append(f"[{strategy}/{pool_type}] 实际入池名单缺失或去重后与 n_stocks 不符")
             if not fp_text:
@@ -640,13 +640,17 @@ def validate_oos_file(
 
         # 本次只刷新一个池时，其他历史池仍参与联合判定，但不要求在本次窗口内刷新。
         pool_results, fingerprints, timestamps, pool_codes = {}, {}, {}, {}
-        for name, detail in pools.items():
-            if not isinstance(detail, dict) or "error" in detail:
-                detail = {}
-            pool_results[name] = (detail.get("win_rate_pct"), detail.get("n_stocks"), detail.get("total_return_pct"))
-            fingerprints[name] = detail.get("universe_fingerprint")
-            timestamps[name] = detail.get("validated_at")
-            pool_codes[name] = detail.get("effective_universe_codes")
+        for name, pool_record in pools.items():
+            if not isinstance(pool_record, dict) or "error" in pool_record:
+                pool_record = {}
+            pool_results[name] = (
+                pool_record.get("win_rate_pct"),
+                pool_record.get("n_stocks"),
+                pool_record.get("total_return_pct"),
+            )
+            fingerprints[name] = pool_record.get("universe_fingerprint")
+            timestamps[name] = pool_record.get("validated_at")
+            pool_codes[name] = pool_record.get("effective_universe_codes")
         recomputed, note = evaluate_multi_pool(pool_results, fingerprints, timestamps, pool_codes=pool_codes)
         if cross_pool is True and recomputed != "cross_pool_verified":
             report.violations.append(f"[{strategy}] cross_pool_verified=true 但池明细不支撑：{note}")

@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T06:51:18Z",
+    "generated_at": "2026-12-19T11:31:06Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -125,6 +125,14 @@
           ],
           "required": false,
           "default": "balanced",
+          "choices": [
+            "balanced",
+            "quality_value",
+            "growth_momentum",
+            "defensive",
+            "turning_point",
+            "ma_volume_momentum"
+          ],
           "help": "回测策略"
         },
         {
@@ -2812,6 +2820,7 @@
         "--diff",
         "--default",
         "--full-market",
+        "--refresh-factors",
         "-j",
         "--json",
         "--sources",
@@ -2825,6 +2834,7 @@
             "-s"
           ],
           "required": false,
+          "nargs": "+",
           "help": "只刷新指定板块"
         },
         {
@@ -2882,6 +2892,14 @@
           "required": false,
           "action": "store_true",
           "help": "拉取全市场 A 股列表（约 5000 只），保存到 all_stocks.json"
+        },
+        {
+          "flags": [
+            "--refresh-factors"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "预热分红/筹码本地缓存（供 /screener 只读因子使用；会联网并发拉取）"
         },
         {
           "flags": [
@@ -3000,6 +3018,7 @@
             "--warmup"
           ],
           "required": false,
+          "default": 70,
           "type": "int",
           "help": "预热根数（不产生事件）"
         },
@@ -3008,6 +3027,7 @@
             "--split-day"
           ],
           "required": false,
+          "default": "2025-08-01",
           "help": "H1/H2 切分日（H1 < split <= H2）"
         },
         {
@@ -3426,6 +3446,7 @@
             "--cost"
           ],
           "required": false,
+          "default": 0.002,
           "type": "float",
           "help": "往返交易成本（小数，默认 0.002 = 0.2%%）"
         },
@@ -3434,6 +3455,7 @@
             "--warmup"
           ],
           "required": false,
+          "default": 70,
           "type": "int",
           "help": "指标预热根数（默认 70）"
         },
@@ -3500,6 +3522,7 @@
             "--train-rounds"
           ],
           "required": false,
+          "default": 20,
           "type": "int",
           "help": "训练窗口轮次数"
         },
@@ -3508,6 +3531,7 @@
             "--test-rounds"
           ],
           "required": false,
+          "default": 10,
           "type": "int",
           "help": "验证窗口轮次数"
         },
@@ -3516,6 +3540,7 @@
             "--step-rounds"
           ],
           "required": false,
+          "default": 10,
           "type": "int",
           "help": "窗口前移轮次数"
         },
@@ -3524,6 +3549,7 @@
             "--hold"
           ],
           "required": false,
+          "default": 10,
           "type": "int",
           "help": "再平衡天数"
         },
@@ -3532,6 +3558,7 @@
             "--top"
           ],
           "required": false,
+          "default": 5,
           "type": "int",
           "help": "每轮 top N"
         },
@@ -3753,7 +3780,15 @@
             "--strategy"
           ],
           "required": false,
-          "default": "balanced"
+          "default": "balanced",
+          "choices": [
+            "balanced",
+            "quality_value",
+            "growth_momentum",
+            "defensive",
+            "turning_point",
+            "ma_volume_momentum"
+          ]
         },
         {
           "flags": [
@@ -3924,7 +3959,7 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "完整模式：16 列因子详情（默认为精简模式）"
+          "help": "完整模式：17 列因子详情（--no-chip 为 16 列；默认为精简模式）"
         },
         {
           "flags": [
@@ -3957,6 +3992,10 @@
           ],
           "required": false,
           "default": "append",
+          "choices": [
+            "append",
+            "envelope"
+          ],
           "help": "JSON 输出契约：append=裸数组（默认，jq '.[]' 兼容）、envelope={data_quality, rows} 信封；v2 将翻转默认"
         },
         {
@@ -4402,6 +4441,12 @@
             "--min-grade"
           ],
           "required": false,
+          "choices": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
           "help": "只显示该等级及以下"
         }
       ]

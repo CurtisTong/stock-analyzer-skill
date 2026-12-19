@@ -55,9 +55,7 @@ def test_tools_and_call_json_cli(tmp_path, cli_runner):
 
     args_file = tmp_path / "args.json"
     args_file.write_text(json.dumps(args), encoding="utf-8")
-    from_file = cli_runner.run(
-        "mcp_server.py", "call", "calculate_valuation", "--args-file", str(args_file)
-    )
+    from_file = cli_runner.run("mcp_server.py", "call", "calculate_valuation", "--args-file", str(args_file))
     from_file.assert_ok()
     assert json.loads(from_file.stdout)["base"]["intrinsic_value"] == payload["base"]["intrinsic_value"]
 

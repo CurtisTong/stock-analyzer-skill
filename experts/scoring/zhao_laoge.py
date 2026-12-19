@@ -69,7 +69,7 @@ def score(stock_data: dict) -> Dict[str, float]:
     if snap.get("available"):
         ma = snap.get("ma") or {}
         ma5, ma10, ma20 = ma.get("ma5"), ma.get("ma10"), ma.get("ma20")
-        if None not in (ma5, ma10, ma20):
+        if ma5 is not None and ma10 is not None and ma20 is not None:
             if ma5 > ma10 > ma20:
                 tech = 100
             elif ma5 < ma10 < ma20:

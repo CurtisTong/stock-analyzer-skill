@@ -12,6 +12,17 @@ from common.exceptions.silent_fallback import log_silent_fallback
 logger = logging.getLogger(__name__)
 
 
+def _today_str() -> str:
+    """当前交易日口径日期（北京时间；测试可通过 dev.clock 冻结）。"""
+    try:
+        from dev.clock import market_now
+
+        return market_now().strftime("%Y-%m-%d")
+    except Exception as e:  # noqa: BLE001 - 时钟模块不可用时回退本机日期
+        log_silent_fallback("event._today_str", e)
+        return datetime.now().strftime("%Y-%m-%d")
+
+
 def event_score(code: str) -> float | None:
     """事件因子评分。满分 100（中性 50）。
 
@@ -45,7 +56,7 @@ def event_score(code: str) -> float | None:
     # 1. 限售解禁（-20~0）
     lockup = events.get("lockup", [])
     if lockup:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_str()
         for item in lockup:
             free_date = item.get("free_date", "")
             if not free_date:
@@ -65,7 +76,7 @@ def event_score(code: str) -> float | None:
     # 2. 分红事件（0~+10）
     dividend = events.get("dividend", [])
     if dividend:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_str()
         for item in dividend:
             ex_date = item.get("ex_date", "")
             if not ex_date:
@@ -82,7 +93,7 @@ def event_score(code: str) -> float | None:
     # 3. 财报披露（-5~+5）
     earnings = events.get("earnings", [])
     if earnings:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_str()
         for item in earnings:
             disc_date = item.get("disclosure_date", "")
             if not disc_date:
@@ -98,7 +109,7 @@ def event_score(code: str) -> float | None:
     # 4. 大股东增减持（-15~+15）
     shareholder = events.get("shareholder", [])
     if shareholder:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_str()
         recent_changes = [item for item in shareholder if _days_between(today, item.get("end_date", "")) >= -90]
         if recent_changes:
             total_ratio = sum(item.get("change_ratio", 0) for item in recent_changes)
@@ -114,7 +125,7 @@ def event_score(code: str) -> float | None:
     # 5. 监管处罚（-30~0）
     violation = events.get("violation", [])
     if violation:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_str()
         recent_violations = [item for item in violation if _days_between(today, item.get("punish_date", "")) >= -180]
         if recent_violations:
             # 严重程度按内容关键词判断

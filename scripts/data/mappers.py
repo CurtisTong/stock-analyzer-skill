@@ -122,6 +122,29 @@ FINANCE_FIELD_MAP = {
         "营业收入",
         "total_revenue",
     ],
+    "accounts_receivable": [
+        "ACCOUNTS_RECE",
+        "应收账款",
+        "accounts_receivable",
+    ],
+    "cash_and_equivalents": [
+        "CASH_AND_EQUIVALENTS",
+        "MONETARYFUNDS",
+        "货币资金",
+        "cash_and_equivalents",
+    ],
+    "short_term_borrowing": [
+        "SHORT_BORROW",
+        "SHORTTERMLOAN",
+        "短期借款",
+        "short_term_borrowing",
+    ],
+    "related_party_revenue": [
+        "RELATED_REVENUE",
+        "关联交易收入",
+        "关联方销售",
+        "related_party_revenue",
+    ],
     "parent_net_profit": [
         "PARENTNETPROFIT",
         "归母净利润",

@@ -147,7 +147,10 @@ def _handle_failed_attempt(fetcher: "BaseFetcher", exc: BaseException, *, mark_4
         fetcher.on_failure()
         return "network"
 
-    log_silent_fallback("fetcher_base._handle_failed_attempt", exc)
+    log_silent_fallback(
+        "fetcher_base._handle_failed_attempt",
+        exc if isinstance(exc, Exception) else Exception(str(exc)),
+    )
     fetcher.on_failure()
     return "error"
 
@@ -517,6 +520,7 @@ class DataFetcherManager:
                         continue
                     except Exception as retry_err:
                         # 重试遇普通异常：按统一分类记录失败并换源
+                        log_silent_fallback("fetcher_base.retry_429", retry_err)
                         _handle_failed_attempt(fetcher, retry_err, mark_429=False)
                         self._set_last_error(retry_err)
                         self._record_fallback(fetcher.provider, fetcher.name, "error", type(retry_err).__name__)
@@ -539,6 +543,7 @@ class DataFetcherManager:
                 self._record_fallback(fetcher.provider, fetcher.name, "http_error", f"HTTP {e.status}")
                 continue
             except Exception as e:
+                log_silent_fallback("fetcher_base.fetch_with_breaker", e)
                 _handle_failed_attempt(fetcher, e)
                 self._set_last_error(e)
                 self._record_fallback(fetcher.provider, fetcher.name, "error", type(e).__name__)

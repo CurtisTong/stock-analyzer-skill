@@ -727,6 +727,7 @@ class ScreeningService:
         filters = filters or {}
         # 每次调用重置告警：避免上一次批量取数的未就绪告警泄漏到本次信封。
         self.last_data_warnings = []
+        self.last_not_ready_codes = []
         from strategies.factors.registry import get_factor_failures, reset_factor_monitor
 
         reset_factor_monitor()
@@ -775,6 +776,8 @@ class ScreeningService:
                 if enriched is not raw_fin:
                     fin_cache[code] = [enriched, *records[1:]]
         kline_cache = self._prefetch_kline(with_quotes)
+        excluded_not_ready = set(getattr(self, "last_not_ready_codes", []) or [])
+        analyzed_codes = [c for c in with_quotes if c not in excluded_not_ready]
         finance_missing = sum(1 for c in with_quotes if not (fin_cache.get(c) or []))
         kline_missing = sum(1 for c in with_quotes if not (kline_cache.get(c) or []))
         domain_coverage = {
@@ -784,7 +787,7 @@ class ScreeningService:
 
         # 分析每只股票
         results = []
-        for code in normalized_codes:
+        for code in analyzed_codes:
             quote = quote_map.get(code)
             if not quote:
                 continue
@@ -821,7 +824,7 @@ class ScreeningService:
         if envelope:
             return self._screen_envelope(
                 results,
-                normalized_codes,
+                [c for c in normalized_codes if c not in excluded_not_ready],
                 domain_coverage=domain_coverage,
                 factor_failures=get_factor_failures(),
             )
@@ -900,8 +903,9 @@ class ScreeningService:
         ``self.last_data_warnings``（不得把盘中半根当收盘数据静默喂给打分）。
         盘中/非交易日行为与修复前完全一致。
         """
-        kline_cache, warnings, _not_ready = prefetch_kline_after_close(codes, scale=scale, datalen=datalen)
+        kline_cache, warnings, not_ready_codes = prefetch_kline_after_close(codes, scale=scale, datalen=datalen)
         self.last_data_warnings = list(warnings)
+        self.last_not_ready_codes = list(not_ready_codes or [])
         for message in warnings:
             logger.warning("%s", message)
         return kline_cache
@@ -1100,12 +1104,18 @@ class ScreeningService:
             if eps < 0 and revenue_yoy < -30:
                 warnings.append("营收大幅下滑+亏损(退市风险警示)")
 
-        # 亏损过滤（改为可配置，默认过滤）
+        # 亏损过滤：
+        # - --exclude-loss 显式开启时剔除 EPS<=0（含微利/盈亏平衡）；
+        # - filter_loss 仅作为兼容旧调用方的可选过滤（默认关闭，与 SKILL/strategies 文档一致）。
         # (#2) 财务数据过期时降级为软警告，避免基于过时 EPS 误伤
-        # 亏损过滤：显式 exclude_loss 时统一由下方 EPS<=0 分支处理，避免重复拒绝理由
         exclude_loss = bool(filters.get("exclude_loss"))
-        filter_loss = filters.get("filter_loss", True)
-        if filter_loss and eps < 0 and not exclude_loss:
+        filter_loss = filters.get("filter_loss", False)
+        if exclude_loss and eps <= 0:
+            if fin_stale:
+                warnings.append("EPS<=0(财务数据过期降级)")
+            else:
+                reasons.append("EPS<=0")
+        elif filter_loss and eps < 0 and not exclude_loss:
             if fin_stale:
                 warnings.append("EPS<0(亏损,财务数据过期降级)")
             else:
@@ -1132,27 +1142,41 @@ class ScreeningService:
             else:
                 reasons.append(f"质押率>{_pledge_threshold():.0f}%(爆仓风险)")
 
-        # 板块差异化阈值
+        # 板块差异化阈值：先取 limits.yaml 的板块实际阈值，再应用 board_relax
+        # （板块/主题模式默认放宽 0.7×；--board-strict 使用完整阈值）。
+        # 旧实现把 relax 写在 _limit 的 default 表达式里，YAML 存在时永远不生效。
         base_min_amount = filters.get("min_amount", 5000)
         base_min_cap = filters.get("min_cap", 40)
-        # v1.x: --no-board-strict 时（板块模式默认）整体放宽容差，
-        # 避免主题池 20 只被硬过滤砍剩 2 只。
         board_relax = filters.get("board_relax", False)
         relax = 0.7 if board_relax else 1.0
+        _default_min_amount = {
+            "主板": base_min_amount,
+            "创业板": base_min_amount * 0.7,
+            "科创板": base_min_amount * 0.7,
+            "北交所": base_min_amount * 1.5,
+        }
+        _default_min_cap = {
+            "主板": base_min_cap,
+            "创业板": base_min_cap * 0.6,
+            "科创板": base_min_cap * 0.6,
+            "北交所": base_min_cap * 0.4,
+        }
         board_min_amount = {
             "主板": base_min_amount,
-            "创业板": _limit("min_amount.创业板", int(base_min_amount * 0.7 * relax)),
-            "科创板": _limit("min_amount.科创板", int(base_min_amount * 0.7 * relax)),
-            "北交所": _limit("min_amount.北交所", int(base_min_amount * 1.5 * relax)),
+            **{
+                board: float(_limit(f"min_amount.{board}", int(_default_min_amount[board]))) * relax
+                for board in ("创业板", "科创板", "北交所")
+            },
         }
         board_min_cap = {
             "主板": base_min_cap,
-            "创业板": _limit("min_total_cap.创业板", int(base_min_cap * 0.6 * relax)),
-            "科创板": _limit("min_total_cap.科创板", int(base_min_cap * 0.6 * relax)),
-            "北交所": _limit("min_total_cap.北交所", int(base_min_cap * 0.4 * relax)),
+            **{
+                board: float(_limit(f"min_total_cap.{board}", int(_default_min_cap[board]))) * relax
+                for board in ("创业板", "科创板", "北交所")
+            },
         }
-        min_amt = board_min_amount.get(bd, base_min_amount)
-        min_cap = board_min_cap.get(bd, base_min_cap)
+        min_amt = board_min_amount.get(bd, base_min_amount * relax)
+        min_cap = board_min_cap.get(bd, base_min_cap * relax)
 
         if to_float(quote.get("amount")) / 10000 < min_amt:
             label = f"成交额<{min_amt:.0f}万"
@@ -1201,14 +1225,6 @@ class ScreeningService:
                 reasons.append("涨跌停限制")
         elif change_pct <= -board_limit:
             reasons.append("涨跌停限制")
-
-        # 排除亏损（来自 filters）
-        # (#2) 财务数据过期时降级为软警告
-        if filters.get("exclude_loss") and eps <= 0:
-            if fin_stale:
-                warnings.append("EPS<=0(财务数据过期降级)")
-            else:
-                reasons.append("EPS<=0")
 
         # 返回 (reasons, warnings) 元组，warnings 不导致拒绝
         return reasons, warnings
@@ -1359,7 +1375,7 @@ def _rank_percentiles(pairs: list[tuple[int, float]]) -> dict[int, float]:
     return {idx: max(0.0, min(100.0, rank / (m + 1) * 100)) for idx, rank in ranks.items()}
 
 
-def _normalize_global(parts_list: List[Dict[str, float]], keys: List[str]) -> List[Dict[str, float]]:
+def _normalize_global(parts_list: List[Dict[str, Any]], keys: List[str]) -> List[Dict[str, Any]]:
     """全样本截面归一化（原有行为）：大样本分位数，小样本 MAD。"""
     import statistics
 
@@ -1414,10 +1430,11 @@ def _normalize_global(parts_list: List[Dict[str, float]], keys: List[str]) -> Li
 
 
 def normalize_factors_batch(
-    parts_list: List[Dict[str, float]],
+    parts_list: List[Dict[str, Any]],
     industries: Optional[List[str]] = None,
     min_group_size: int = 5,
-) -> List[Dict[str, float]]:
+    raw_keys: tuple[str, ...] = (),
+) -> List[Dict[str, Any]]:
     """对一批股票因子做 cross-sectional 分位数归一化。
 
     v2.x (#8) 全量替换为分位数归一化：
@@ -1443,6 +1460,7 @@ def normalize_factors_batch(
         parts_list: 候选股因子 dict 列表
         industries: 可选，与 parts_list 等长的行业标签列表（用于行业内中性化）
         min_group_size: 行业内有效样本数下限，低于该值的行业回退全样本
+        raw_keys: 不参与截面分位归一化、保留原始值的因子键（如 event 叠加层）
 
     Returns:
         归一化后的因子 dict 列表（顺序与输入对应）
@@ -1452,8 +1470,13 @@ def normalize_factors_batch(
     # 单股时无 cross-sectional 信息可计算，跳过归一化
     if len(parts_list) < 2:
         return [dict(p) for p in parts_list]
-    keys = get_factor_keys()  # 从注册表自动获取
+    raw = set(raw_keys)
+    keys = [k for k in get_factor_keys() if k not in raw]  # 从注册表自动获取
     out = _normalize_global(parts_list, keys)
+    for enriched, original in zip(out, parts_list):
+        for k in raw:
+            if k in original:
+                enriched[k] = original.get(k)
 
     if not industries or len(industries) != len(parts_list) or min_group_size < 2:
         return out
@@ -1464,8 +1487,14 @@ def normalize_factors_batch(
         if len(idxs) < min_group_size:
             continue
         for k in keys:
-            pairs = [(i, parts_list[i].get(k)) for i in idxs if parts_list[i].get(k) is not None]
-            if len(pairs) < 2:
+            pairs = []
+            for i in idxs:
+                value = parts_list[i].get(k)
+                if isinstance(value, (int, float)):
+                    pairs.append((i, float(value)))
+            # 文档口径是“行业内有效样本 <min_group_size 回退全样本”，
+            # 必须按每个因子的非缺失样本数判断，而非行业成员总数。
+            if len(pairs) < min_group_size:
                 continue
             local_scores = _rank_percentiles(pairs)
             for i, score in local_scores.items():
@@ -1497,16 +1526,27 @@ def apply_factor_normalization(
     # 预填 0 会让缺值股在分位数归一化中被排到该因子最低分位，
     # 正是 v1.24.0 要修掉的"缺值当 0"缺陷——修复在归一化层做了，
     # 但调用方预填后让该修复在生产路径上不可达。
-    parts_list = [{k: r.get(k) for k in keys} for r in valid_rows]
+    parts_list: List[Dict[str, Any]] = [{k: r.get(k) for k in keys} for r in valid_rows]
     industries = (
         [str(r.get("industry_standard") or r.get("industry") or "综合") for r in valid_rows]
         if industry_neutral
         else None
     )
+    # event 作为短名单延迟叠加层保留 0-100 原始分，不做分位归一化：
+    # 与单阶段 enrich_deferred_event_scores 的 (event-50)*event_weight 口径对齐；
+    # 若参与分位排名，两阶段/单阶段及输出列语义会不一致。
+    # （调用方/测试 monkeypatch normalize_factors_batch 时仍使用旧签名。）
     normed = normalize_factors_batch(parts_list, industries=industries)
-    for row, n in zip(valid_rows, normed):
+    for row, n_raw, original in zip(valid_rows, normed, parts_list):
+        n: Dict[str, Any] = dict(n_raw)
+        if "event" in keys:
+            raw_event = original.get("event")
+            # 缺失事件按中性 50 保留（与归一化缺失口径一致）；已有真实事件分
+            # 保持 0-100 原始值，不做分位排名。
+            n["event"] = 50.0 if raw_event is None else raw_event
         for k in keys:
-            row[k] = round(n[k], 1)
+            value = n.get(k)
+            row[k] = None if value is None else round(value, 1)
         row["score"] = round(compute_weighted_score(n, strategy, regime=regime), 1)
 
 
@@ -1515,6 +1555,7 @@ def enrich_deferred_event_scores(
     strategy: str,
     shortlist_size: int,
     event_scorer=None,
+    regime=None,
 ) -> List[Dict[str, Any]]:
     """对粗筛短名单补齐事件因子分并重算总分（就地修改 rows）。
 
@@ -1532,7 +1573,12 @@ def enrich_deferred_event_scores(
     valid = [r for r in rows if isinstance(r, dict) and not r.get("rejected")]
     if not valid:
         return rows
-    event_weight = float(get_strategy(strategy).get("event", 0.0) or 0.0)
+    strategy_weights = get_strategy(strategy)
+    if regime is not None:
+        from strategies.regime import compute_overlay_weights
+
+        strategy_weights = compute_overlay_weights(strategy_weights, regime)
+    event_weight = float(strategy_weights.get("event", 0.0) or 0.0)
     if event_weight <= 0:
         return rows
     # 仅对包含因子评分的真实候选行生效；跳过测试/合成占位行（无因子列）
@@ -1546,7 +1592,7 @@ def enrich_deferred_event_scores(
         return rows
 
     if event_scorer is None:
-        from strategies.factors.event import event_score as event_scorer  # type: ignore[no-redef]
+        from strategies.factors.event import event_score as event_scorer
 
     from strategies.factors.registry import record_factor_attempt, record_factor_failure
 
@@ -1643,9 +1689,7 @@ def build_result_row(ctx: ResultRowContext):
     fin = ctx.fin
     features = ctx.features
     industry = ctx.industry
-    industry_standard = ctx.industry_standard or canonical_industry(
-        industry, quote_dict.get("name", ""), code
-    )
+    industry_standard = ctx.industry_standard or canonical_industry(industry, quote_dict.get("name", ""), code)
     total = ctx.total
     parts = ctx.parts
     rejected = ctx.rejected

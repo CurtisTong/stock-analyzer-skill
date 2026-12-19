@@ -158,7 +158,8 @@ def _earnings_quality_score(fin: dict, eps: float) -> float:
         # <0.5 不加分
 
     # 2. 应收账款/营收比（-2~+2）
-    revenue = to_float(fin.get("revenue", fin.get("TOTALOPERATEREVETZ", 0)))
+    # 使用标准化绝对营收 total_revenue（亿）；不得用 TOTALOPERATEREVETZ（同比%）冒充。
+    revenue = to_float(fin.get("total_revenue", fin.get("revenue", 0)))
     receivable = to_float(fin.get("accounts_receivable", fin.get("ACCOUNTS_RECE", 0)))
     if revenue > 0 and receivable > 0:
         ar_ratio = receivable / revenue * 100
@@ -287,7 +288,7 @@ def _a_stock_red_flag_score(fin: dict) -> float:
 
     # 3. 关联交易占比（-2~0）
     related_rev = to_float(fin.get("related_party_revenue", fin.get("RELATED_REVENUE", 0)))
-    total_rev = to_float(fin.get("total_revenue", fin.get("TOTALOPERATEREVETZ", 0)))
+    total_rev = to_float(fin.get("total_revenue", fin.get("revenue", 0)))
     if total_rev > 0 and related_rev > 0:
         related_pct = related_rev / total_rev * 100
         if related_pct > 50:

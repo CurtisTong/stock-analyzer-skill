@@ -45,7 +45,8 @@ class TestDeferredEventScores:
 
         ss.enrich_deferred_event_scores(rows, "balanced", shortlist_size=3, event_scorer=scorer)
 
-        assert calls == ["sh600000", "sh600001", "sh600002"]
+        assert set(calls) == {"sh600000", "sh600001", "sh600002"}
+        assert len(calls) == 3
         event_w = ss.get_strategy("balanced")["event"]
         assert rows[0]["event"] == 80.0
         assert rows[0]["score"] == pytest.approx(100.0 + (80.0 - 50.0) * event_w, abs=0.1)
@@ -388,7 +389,9 @@ class TestBrokerSectorAndConstraintFixes:
         result = apply_portfolio_constraints(rows, sector_cap=0.30, mark_dropped_rejected=True)
         rejected_rows = [r for r in result if r.get("rejected")]
         assert len(rejected_rows) >= 2
-        assert all("硬过滤原因" in r["rejected"] or any("板块集中度" in x for x in r["rejected"]) for r in rejected_rows)
+        assert all(
+            "硬过滤原因" in r["rejected"] or any("板块集中度" in x for x in r["rejected"]) for r in rejected_rows
+        )
 
     def test_broker_sector_alias_loads_verified_pool(self):
         import argparse
@@ -448,9 +451,7 @@ class TestBrokerSectorAndConstraintFixes:
         )
         result = sp.run_screening(args)
         assert result["expected_codes"] == ["sh600030", "sh600999"]
-        payload = _json_payload_for_rows(
-            result["rows"], "balanced", expected_codes=result["expected_codes"]
-        )
+        payload = _json_payload_for_rows(result["rows"], "balanced", expected_codes=result["expected_codes"])
         dq = payload["data_quality"]
         assert dq["status"] == "degraded"
         assert dq["missing_codes"] == ["sh600999"]

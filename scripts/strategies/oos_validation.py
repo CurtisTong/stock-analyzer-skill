@@ -276,11 +276,7 @@ def evaluate_time_oos(
         if not isinstance(window.get("selected_weights"), dict):
             return "in_sample", f"窗口 {idx} 缺少冻结权重 selected_weights"
         returns = window.get("oos_returns")
-        if (
-            not isinstance(returns, list)
-            or not returns
-            or not all(is_finite_number(r) for r in returns)
-        ):
+        if not isinstance(returns, list) or not returns or not all(is_finite_number(r) for r in returns):
             return "in_sample", f"窗口 {idx} 缺少有效的 oos_returns"
         all_returns.extend(float(r) for r in returns)
 
@@ -305,6 +301,7 @@ def evaluate_time_oos(
     reported_sharpe = evidence.get("oos_sharpe")
     if not all(is_finite_number(v) for v in (reported_total, reported_win, reported_sharpe)):
         return "in_sample", "时间样本外汇总指标缺失或非有限数"
+    assert reported_total is not None and reported_win is not None and reported_sharpe is not None
     if abs(float(reported_total) - total_return) > 0.05:
         return "in_sample", "oos_total_return_pct 与逐窗收益复算不一致"
     if abs(float(reported_win) - win_rate) > 0.15:
@@ -312,7 +309,7 @@ def evaluate_time_oos(
     if abs(float(reported_sharpe) - sharpe) > 0.05:
         return "in_sample", "oos_sharpe 与逐窗收益复算不一致"
     max_dd = evidence.get("oos_max_drawdown_pct")
-    if not is_finite_number(max_dd) or max_dd < 0:
+    if not is_finite_number(max_dd) or max_dd is None or max_dd < 0:
         return "in_sample", "oos_max_drawdown_pct 缺失或非法"
 
     if total_return <= 0 or win_rate < TIME_OOS_MIN_WIN_RATE or sharpe <= TIME_OOS_MIN_SHARPE:
@@ -336,7 +333,8 @@ def build_time_oos_evidence(
     """从 walk-forward 结果 dict 构造可复核的 time_oos 证据（不写入文件）。"""
     if not isinstance(result, dict):
         raise ValueError("walk-forward 结果必须是 dict")
-    config_in = result.get("config") if isinstance(result.get("config"), dict) else {}
+    config_in_raw = result.get("config")
+    config_in = config_in_raw if isinstance(config_in_raw, dict) else {}
     config = {
         "strategy_name": config_in.get("strategy_name"),
         "train_days": config_in.get("train_days"),
@@ -368,7 +366,8 @@ def build_time_oos_evidence(
             }
         )
     codes = normalize_universe(result.get("effective_universe_codes"))
-    selection = result.get("weight_selection") if isinstance(result.get("weight_selection"), dict) else {}
+    selection_raw = result.get("weight_selection")
+    selection = selection_raw if isinstance(selection_raw, dict) else {}
     return {
         "validated_at": validated_at or datetime.now().isoformat(timespec="seconds"),
         "pool_type": pool_type,

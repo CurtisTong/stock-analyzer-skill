@@ -38,6 +38,7 @@
     "scripts/dev/multi_fetch.py",
     "!scripts/data/",
     "scripts/data/*.py",
+    "scripts/data/broker_stocks.json",
     "scripts/data/csi300_industry_weights.json",
     "scripts/data/csi300_stocks.json",
     "scripts/data/industry_thresholds.json",

@@ -34,40 +34,40 @@ done
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
-| `python3 scripts/announcements.py` | 东方财富公告 + 研报 | -j、--json-envelope、--json、--sources、--no-cache |
-| `python3 scripts/backtest.py` | 多因子选股策略回测（thin wrapper） | -v、-h、-j、--version、--help |
-| `python3 scripts/block_trade.py` | 大宗交易查询 | -j、--days、--json、--sources、--no-cache |
-| `python3 scripts/calibration.py` | 专家校准数据管理 CLI | -j、--stock、--direction、--scores、--composite |
-| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | -j、-v、--json、--days、--no-price |
-| `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | -j、--pull、--push、--auto、--status |
-| `python3 scripts/cb.py` | 可转债行情查询 | -j、--top、--json、--sources、--no-cache |
+| `python3 scripts/announcements.py` | 东方财富公告 + 研报 | --json-envelope、--sources、--no-cache、--debug |
+| `python3 scripts/backtest.py` | 多因子选股策略回测（thin wrapper） | --strategy、--all、--optimize、--validate、--no-validate |
+| `python3 scripts/block_trade.py` | 大宗交易查询 | --days、--sources、--no-cache、--debug |
+| `python3 scripts/calibration.py` | 专家校准数据管理 CLI | --stock、--direction、--scores、--composite、--verify-days |
+| `python3 scripts/calibration_backfill.py` | 校准数据回填与管理 CLI（v2.4.3 引入） | --days、--no-price、--verbose、--file、--sources |
+| `python3 scripts/calibration_sync.py` | 校准数据 GitHub Gist 双向同步 | --pull、--push、--auto、--status、--sources |
+| `python3 scripts/cb.py` | 可转债行情查询 | --top、--sources、--no-cache、--debug |
 | `python3 scripts/chan.py` | 缠中说禅理论（缠论）实现（兼容层入口） | — |
-| `python3 scripts/chip.py` | 资金面分析 CLI 入口 | -j、--margin、--holders、--top-holders、--chip |
-| `python3 scripts/chip_dist.py` | 成本分布（筹码分布）分析——获利盘/套牢盘、平均成本、主密集区、上方抛压 | -j、--codes、--pool、--window、--bins |
+| `python3 scripts/chip.py` | 资金面分析 CLI 入口 | --margin、--holders、--top-holders、--chip、--all |
+| `python3 scripts/chip_dist.py` | 成本分布（筹码分布）分析——获利盘/套牢盘、平均成本、主密集区、上方抛压 | --codes、--pool、--window、--bins、--tier |
 | `python3 scripts/classifier.py` | A 股个股类型分类器 | — |
-| `python3 scripts/concept.py` | 题材概念板块数据层 | -j、--top、--board、--arbitrage、--scan |
-| `python3 scripts/events.py` | 个股事件日历查询 | -j、--days、--json-envelope、--json、--sources |
-| `python3 scripts/factor_ic.py` | 因子 IC 评估 CLI（v1.26 阶段 2） | -j、--strategy、--days、--rounds、--top |
-| `python3 scripts/finance.py` | 财务数据查询（多数据源自动切换） | -c、-j、--codes、--periods、--changes |
-| `python3 scripts/hot_rank.py` | 热度榜（活跃 Top N） | -v、-j、--version、--top、--days |
+| `python3 scripts/concept.py` | 题材概念板块数据层 | --top、--board、--arbitrage、--scan、--sources |
+| `python3 scripts/events.py` | 个股事件日历查询 | --days、--json-envelope、--sources、--no-cache、--debug |
+| `python3 scripts/factor_ic.py` | 因子 IC 评估 CLI（v1.26 阶段 2） | --strategy、--days、--rounds、--top、--universe |
+| `python3 scripts/finance.py` | 财务数据查询（多数据源自动切换） | --codes、--periods、--changes、--json-envelope、--sources |
+| `python3 scripts/hot_rank.py` | 热度榜（活跃 Top N） | --top、--days、--merge、--min-appear、--historical |
 | `python3 scripts/indicator_env_backtest.py` | 指标信号 × 市场环境 条件回测（逐日重放，与 technical 模块同源） | --codes、--datalen、--output、--json-out |
-| `python3 scripts/industry_beta.py` | 个股 beta 系数计算（v2.6.0 新增） | -j、--index、--window、--json、--sources |
-| `python3 scripts/init_pool.py` | 首次安装初始化脚本 — 为每个板块拉取前 20 只股票 | -f、-n、-d、-j、--force |
-| `python3 scripts/ipo_calendar.py` | 新股/新债日历查询 | -j、--days、--json、--sources、--no-cache |
-| `python3 scripts/kline.py` | K 线数据查询（多数据源自动切换） | -j、--days、--json-envelope、--json、--sources |
-| `python3 scripts/limit_up.py` | 涨停池与涨停原因归因查询 | -j、--date、--json、--sources、--no-cache |
-| `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | -j、--json、--sources、--no-cache、--debug |
-| `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | -j、--no-sector、--no-portfolio、--no-rotation、--no-northbound |
-| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | -j、--json |
-| `python3 scripts/mcp_server.py` | 只读 MCP 服务与 JSON 接口（行情 / K线 / 财务 / 估值 / 研究运行记录） | --version、--args、--args-file |
-| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | -j、--cache、--sources、--probe、--cleanup |
-| `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | -j、--codes、--top、--holding-days、--total-days |
-| `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | -j、--codes、--rounds、--json、--sources |
-| `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | -j、--stock、--window、--list、--risk-weights |
-| `python3 scripts/portfolio_review.py` | 组合日报、净值回放、风险预算、收益归因与压力测试 | -j、--risk-days、--with-risk-budget、--include-current、--virtual |
+| `python3 scripts/industry_beta.py` | 个股 beta 系数计算（v2.6.0 新增） | --index、--window、--sources、--no-cache、--debug |
+| `python3 scripts/init_pool.py` | 首次安装初始化脚本 — 为每个板块拉取前 20 只股票 | --force、--top、--default、--full-market、--sources |
+| `python3 scripts/ipo_calendar.py` | 新股/新债日历查询 | --days、--sources、--no-cache、--debug |
+| `python3 scripts/kline.py` | K 线数据查询（多数据源自动切换） | --days、--json-envelope、--sources、--no-cache、--debug |
+| `python3 scripts/limit_up.py` | 涨停池与涨停原因归因查询 | --date、--sources、--no-cache、--debug |
+| `python3 scripts/macro_indicators.py` | 宏观指标获取模块（v2.5.x 新增） | --sources、--no-cache、--debug |
+| `python3 scripts/market_anchor.py` | 市场环境锚定编排器（v2.5.0 新增） | --no-sector、--no-portfolio、--no-rotation、--no-northbound、--index |
+| `python3 scripts/market_breadth.py` | 市场宽度分析脚本 | — |
+| `python3 scripts/mcp_server.py` | 只读 MCP 服务与 JSON 接口（行情 / K线 / 财务 / 估值 / 研究运行记录） | --args、--args-file |
+| `python3 scripts/monitor.py` | 数据源健康检查和缓存监控 | --cache、--sources、--probe、--cleanup、--code |
+| `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | --codes、--top、--holding-days、--total-days、--strategies |
+| `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | --codes、--rounds、--sources、--no-cache、--debug |
+| `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | --stock、--window、--list、--risk-weights、--risk-weights-cap |
+| `python3 scripts/portfolio_review.py` | 组合日报、净值回放、风险预算、收益归因与压力测试 | --risk-days、--with-risk-budget、--include-current、--virtual、--days |
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
-| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | -j、--json-envelope、--json、--sources、--no-cache |
-| `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | -s、-n、-j、--sector、--top |
+| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | --json-envelope、--sources、--no-cache、--debug |
+| `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | --sector、--top、--sort、--dry-run、--diff |
 | `python3 scripts/rsi_event_study.py` | RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻） | --bars-json、--sha256、--datalen、--pool、--pool-file |
 | `python3 scripts/rsi_evidence.py` | RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验 | --snapshot、--manifest、--sha256、--source、--out |
 | `python3 scripts/rsi_gate_ablation.py` | RSI 评分门槛分项消融（T+1 评分驱动回测） | --bars-json、--hold、--top、--cost、--warmup |
@@ -75,19 +75,19 @@ done
 | `python3 scripts/rsi_p2_validation.py` | RSI P2 剩余验证：MACD 背离重叠、波动三分位、自适应阈值 OOS、评分门槛相关性 | --bars-json、--out-md、--out-json、--no-score |
 | `python3 scripts/rsi_score_backtest.py` | 评分驱动的 T+1 回测：RSI 评分门槛开/关对照（P2 遗留项） | --bars-json、--hold、--top、--cost、--warmup |
 | `python3 scripts/rsi_walk_forward.py` | RSI 评分门槛 Walk-Forward 验证：滚动训练选臂 → 验证段执行 → 静态基线对照 | --bars-json、--fixture、--train-rounds、--test-rounds、--step-rounds |
-| `python3 scripts/run_record.py` | 多步研究可重放运行记录（init / run / finish / show / list / verify / replay） | -j、--skill、--topic、--code、--note |
-| `python3 scripts/screener.py` | A 股多因子选股器 | -v、-h、-q、-j、--version |
-| `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | -j、--list、--json、--sources、--no-cache |
-| `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | -j、--no-index、--json、--sources、--no-cache |
+| `python3 scripts/run_record.py` | 多步研究可重放运行记录（init / run / finish / show / list / verify / replay） | --skill、--topic、--code、--note、--run-id |
+| `python3 scripts/screener.py` | A 股多因子选股器 | --strategy、--sector、--codes、--top、--min-amount |
+| `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | --list、--sources、--no-cache、--debug |
+| `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | --no-index、--sources、--no-cache、--debug |
 | `python3 scripts/sector_momentum.py` | 板块动量工具（v1.21.0 ）：基于行业 ETF 动量判断板块退潮 | — |
-| `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | -j、--source、--top、--sector、--json |
-| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | -j、--date、--json、--top、--sources |
-| `python3 scripts/snapshots.py` | 选股快照系统（review#16） | -j、--strategy、--limit、--json、--sources |
-| `python3 scripts/source_scores.py` | 数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序） | --domain、--json、--details、--min-grade |
-| `python3 scripts/stock.py` | 个股五层分析（v1.3.2 接入 business/StockAnalysisService） | -j、--no-finance、--no-technical、--no-chan、--with-backtest |
-| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | -j、--days、--top、--codes、--json |
-| `python3 scripts/technical.py` | 兼容入口：import technical 包后转发 CLI | -s、-q、-j、--scale、--quick |
-| `python3 scripts/valuation.py` | 确定性估值计算与校验（DCF / 三情景 / 敏感性 / 杜邦） | -j、--input、--code、--periods、--period-index |
+| `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | --source、--top、--sector、--sources、--no-cache |
+| `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | --date、--top、--sources、--no-cache、--debug |
+| `python3 scripts/snapshots.py` | 选股快照系统（review#16） | --strategy、--limit、--sources、--no-cache、--debug |
+| `python3 scripts/source_scores.py` | 数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序） | --domain、--details、--min-grade |
+| `python3 scripts/stock.py` | 个股五层分析（v1.3.2 接入 business/StockAnalysisService） | --no-finance、--no-technical、--no-chan、--with-backtest、--brief |
+| `python3 scripts/strategy_performance.py` | 策略表现校准（review#17）：定期回测并记录到 strategy_performance.json | --days、--top、--codes、--month、--metric |
+| `python3 scripts/technical.py` | 兼容入口：import technical 包后转发 CLI | --scale、--quick、--datalen、--classify、--no-chan |
+| `python3 scripts/valuation.py` | 确定性估值计算与校验（DCF / 三情景 / 敏感性 / 杜邦） | --input、--code、--periods、--period-index、--price |
 <!-- END GENERATED -->
 
 ## JSON 输出

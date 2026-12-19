@@ -24,16 +24,20 @@ A 股选股策略系统：先排雷，再打分，最后给可执行跟踪清单
 ## 高级选项（Sprint 2-5）
 
 ```text
---full            完整模式：17 列因子详情（默认为精简模式）
---show-sentiment  完整模式下附加市场情绪列（仅 --full 生效，详见 ../_shared/references/strategies.md）
+--full            完整模式：17 列因子详情（--no-chip 为 16 列；默认为精简模式）
+--show-sentiment  完整模式下附加个股情绪参考列（仅 --full 生效，详见 ../_shared/references/strategies.md）
 --no-regime       禁用市场状态 overlay（保留 V1 固定权重）
 --no-normalize    禁用因子 z-score 标准化（保留 V1 原始分数）
 --snapshot        保存本次筛选快照到 data/snapshots/<strategy>/<date>/<hash>.json
 --full-market     全市场模式（约 5000 只股票）
---exclude-board   排除指定板块（默认排除北交所）
+--exclude-board   排除指定板块（仅 --full-market 生效，默认排除北交所）
 --no-constraints  禁用组合约束（板块集中度 + 趋势降权）
+--board-strict    板块模式使用完整阈值硬过滤（CLI 默认按 0.7× 放宽；--no-board-strict 等价默认）
+--exclude-sector-momentum 剔除近 5 日板块 ETF 跌幅超阈值的退潮板块标的
 --industry-neutral 行业中性化：因子按申万一级近似行业做截面分位排名（行业有效样本 <5 回退全样本；需启用归一化）
 ```
+
+> 因子数据预热：`dividend`（真实分红）与 `chip`（股东户数）在选股阶段只读本地缓存，不逐股触网；运行 `python3 scripts/refresh_pool.py --refresh-factors` 可批量预热（会联网拉取）。
 
 也可直接用自然语言触发，例如"按成长动量筛资源板块前 5 名"。
 
@@ -135,9 +139,9 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 - `--sector 消费` 的「消费」含养殖链（温氏/牧原/大北农等）：本仓库无「农林牧渔」板块，养殖归入大消费属**近似口径**，选股会带进养殖周期波动
 - `--sector 资源` 只含煤炭/有色/钢铁/贵金属，不含券商与农业（2026-11-19 语义复核后）
 - `--sector 券商`（同义 `--sector 证券`）使用内置 44 只券商/券商概念池（`scripts/data/broker_stocks.json`，已按腾讯名称核验；海通证券 sh600837 因换股合并停牌不纳入）。单一行业候选池会自动跳过板块集中度上限，仍执行趋势降权；被约束剔除的标的会写入剔除原因，不再静默消失
-- `--min-amount 5000`：主板最低成交额基准（万元）；创业板/科创板/北交所阈值以 `scripts/config/limits.yaml` 为准（3000/3000/1000 万），CLI 参数只覆盖主板基准
-- `--min-cap 40`：主板最低市值基准（亿元）；板块差异化阈值以 limits.yaml 为准（创业板/科创板 20 亿、北交所 10 亿）
-- `--exclude-loss`：剔除 EPS<=0 标的
+- `--min-amount 5000`：主板最低成交额基准（万元）；创业板/科创板/北交所阈值以 `scripts/config/limits.yaml` 为准（3000/3000/1000 万），CLI 参数只覆盖主板基准。CLI 默认按 0.7× 宽松阈值（主板 3500 万、创业板/科创板 2100 万、北交所 700 万）；`--board-strict` 使用完整阈值
+- `--min-cap 40`：主板最低市值基准（亿元）；板块差异化阈值以 limits.yaml 为准（创业板/科创板 20 亿、北交所 10 亿），默认同样按 0.7× 放宽（主板 28 亿、创业板/科创板 14 亿、北交所 7 亿）
+- `--exclude-loss`：剔除 EPS<=0 标的（默认不过滤亏损股）
 
 策略含义详见 [`../_shared/references/strategies.md`](../_shared/references/strategies.md)。
 
@@ -147,24 +151,26 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 
 ### Step 2: 解释评分
 
-脚本输出**因子分数（以 balanced 权重为例共 9 维）**+ 技术信号：
+脚本输出**因子分数（以 balanced 权重为例：8 个有效权重维度 + analyst 权重 0）**+ 技术信号：
 
 - 质量（0.28）：ROE、净利增速、营收增速、毛利率、负债率、经营现金流/EPS。
 - 估值（0.19）：PE、PB、PEG、PE/ROE。
 - 动量（0.14）：20 日收益、均线结构、MACD 金叉/死叉（↑/↓/→）、RSI、量能比、换手率、量价配合。
 - 流动性（0.05）：成交额、市值、换手适中程度。
-- 波动率（0.14）、红利（0.05）、筹码（0.10）、事件（0.05，灰度）：参与加权，`--full` 表格有对应列；解释"因子分"时不要漏掉这四维（合计约 1/4 权重）。
+- 波动率（0.14）、红利（0.05）、筹码（0.10）、事件（0.05，灰度）：参与加权，其中 `--full` 表格展示质量/估值/动量/流动/筹码列（`--no-chip` 隐藏筹码列）；波动率/红利/事件参与总分但不单独成列。解释"因子分"时不要漏掉这四维（合计 0.34，约 1/3 权重）。
 - 量价信号：放量上涨=资金介入、缩量下跌=抛压减轻、放量下跌=主力出货、缩量上涨=量价背离。
 
 > 各策略权重以 `../_shared/references/strategies.md` 与 `scripts/strategies/registry.py` 为唯一事实源。
 
-硬过滤（自动，按板块差异化；阈值为当前值，修改需同步 `scripts/strategies/thresholds.py`）：
+硬过滤（自动，按板块差异化；阈值来源 `scripts/config/limits.yaml` 与 `screening_service.py` 默认值，非 `thresholds.py`）：
 
-- ST 名称前缀匹配
-- 成交额不足（主板 <5000 万，创业板/科创板 <3000 万，北交所 <1000 万）
-- 市值过小（主板 <40 亿，创业板/科创板 <20 亿，北交所 <10 亿）
+- ST 名称子串匹配（含退市/名称尾“退”等风险标识）
+- 成交额不足（严格阈值：主板 <5000 万，创业板/科创板 <3000 万，北交所 <1000 万；默认 0.7× 放宽）
+- 市值过小（严格阈值：主板 <40 亿，创业板/科创板 <20 亿，北交所 <10 亿；默认 0.7× 放宽）
+- 退市风险市值（主板 <5 亿，创业板/科创板 <3 亿，北交所 <2 亿）
 - 涨跌停限制（依板块涨跌停制度自动判断）
-- EPS<=0（需 --exclude-loss 启用）
+- 商誉/总资产 >30%、质押率 >70%（财务过期时降级为软警告）
+- EPS<=0（需 `--exclude-loss` 启用；默认不过滤）
 
 ### Step 3: 输出格式
 
@@ -177,7 +183,8 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 - 剔除/回避:
 
 ## 分数表
-| 排名 | 代码 | 名称 | 行业 | 板块 | 总分 | 质量 | 估值 | 动量 | 流动性 | 波动率 | 红利 | 筹码 | PE | ROE | RSI | 20日% | 趋势 | 量价 |
+| 排名 | 代码 | 名称 | 行业 | 板块 | 总分 | 质量 | 估值 | 动量 | 流动 | 筹码 | PE | ROE | RSI | 20日% | 趋势 | 量价 |
+（`--no-chip` 时省略筹码列；`--show-sentiment` 追加情绪列）
 
 ## 跟踪条件
 - 观察触发:
@@ -201,7 +208,7 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 - RSI >70 超买区标的需提示追高风险。
 - 量价背离标的需特别警示。
 
-- 任何含"买/卖/止损/仓位/介入/规避"结论的输出，最末行**必须**附带免责声明：「本工具为量化研判参考，不构成投资建议，据此操作风险自负」——与 output-template.md 的"卡片下斜体 + 护栏条 + 页脚"三处冗余保持同一措辞。
+- 任何含"买/卖/止损/仓位/介入/规避"结论的输出，最末行**必须**附带免责声明：「本输出为量化研判参考，不构成投资建议，据此操作风险自负」——`render`/`render_brief` 文本输出已内置该行；JSON 信封顶层 `disclaimer` 使用统一 `cli_base.DISCLAIMER_TEXT`。
 
 ### 策略证据与数据完整性
 

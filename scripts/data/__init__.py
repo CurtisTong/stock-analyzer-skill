@@ -302,7 +302,7 @@ def _get_quotes_tencent_batch(codes: list, use_cache: bool = True) -> dict:
         for requested in pending:
             requested_by_plain.setdefault(plain_code(requested), requested)
 
-        raw = invoke_fetcher_with_guards(fetcher, fetcher.fetch_many, pending, treat_empty=True)
+        raw = invoke_fetcher_with_guards(fetcher, getattr(fetcher, "fetch_many"), pending, treat_empty=True)
         if not isinstance(raw, dict):
             return out
     except Exception as exc:
@@ -338,7 +338,7 @@ def _get_quotes_tencent_batch_compat(normalized: list, use_cache: bool) -> dict:
 
     fn = _get_quotes_tencent_batch
     try:
-        params = inspect.signature(fn).parameters
+        params: dict = dict(inspect.signature(fn).parameters)
     except (TypeError, ValueError):
         params = {}
     if "use_cache" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
@@ -1191,6 +1191,10 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         return None if raw is None else round(raw / _YI, 2)
 
     total_revenue = _yi("total_revenue")
+    accounts_receivable = _yi("accounts_receivable")
+    cash_and_equivalents = _yi("cash_and_equivalents")
+    short_term_borrowing = _yi("short_term_borrowing")
+    related_party_revenue = _yi("related_party_revenue")
     parent_net_profit = _yi("parent_net_profit")
     deducted_net_profit = _yi("deducted_net_profit")
     total_liability = _yi("total_liability")
@@ -1235,9 +1239,7 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         goodwill=_maybe_float("goodwill"),
         pledge_ratio=_maybe_float("pledge_ratio"),
         goodwill_ratio=_maybe_float("goodwill_ratio"),
-        consecutive_dividend_years=(
-            int(v) if (v := _maybe_float("consecutive_dividend_years")) is not None else None
-        ),
+        consecutive_dividend_years=(int(v) if (v := _maybe_float("consecutive_dividend_years")) is not None else None),
         dividend_yield=_maybe_float("dividend_yield"),
         dps=_maybe_float("dps"),
         major_shareholder_reduction=_maybe_float("major_shareholder_reduction"),
@@ -1249,6 +1251,10 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         fetch_time=d.get("fetch_time") or _now_iso(),
         # 绝对值 + 计算字段
         total_revenue=total_revenue,
+        accounts_receivable=accounts_receivable,
+        cash_and_equivalents=cash_and_equivalents,
+        short_term_borrowing=short_term_borrowing,
+        related_party_revenue=related_party_revenue,
         parent_net_profit=parent_net_profit,
         deducted_net_profit=deducted_net_profit,
         total_liability=total_liability,

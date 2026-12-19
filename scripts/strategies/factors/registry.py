@@ -90,44 +90,44 @@ _FACTORS: Dict[str, FactorDescriptor] = {}
 _FACTORS_LOCK = threading.RLock()
 
 # 因子级异常监控：记录每个因子尝试/失败次数，供筛选用数据质量降级披露。
-_FACTOR_MONITOR = threading.local()
+# 筛选阶段事件因子/部分因子在线程池中执行，必须使用进程级共享状态（带锁），
+# 不能使用 threading.local——否则 worker 线程记录的失败主线程永远读不到。
+_FACTOR_MONITOR: Dict[str, dict] = {}
+_FACTOR_MONITOR_LOCK = threading.RLock()
 
 
 def _monitor_dict() -> dict:
-    state = getattr(_FACTOR_MONITOR, "state", None)
-    if state is None:
-        state = {}
-        _FACTOR_MONITOR.state = state
-    return state
+    return _FACTOR_MONITOR
 
 
 def reset_factor_monitor() -> None:
-    """清空当前线程的因子异常监控状态（每次筛选开始前调用）。"""
-    _FACTOR_MONITOR.state = {}
+    """清空因子异常监控状态（每次筛选开始前调用）。"""
+    with _FACTOR_MONITOR_LOCK:
+        _FACTOR_MONITOR.clear()
 
 
 def _monitor_attempt(name: str) -> None:
-    state = _monitor_dict()
-    entry = state.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
-    entry["attempts"] += 1
+    with _FACTOR_MONITOR_LOCK:
+        entry = _FACTOR_MONITOR.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
+        entry["attempts"] += 1
 
 
 def _monitor_failure(name: str, code: str, error: Exception) -> None:
-    state = _monitor_dict()
-    entry = state.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
-    entry["failed"] += 1
-    if not entry["sample_error"]:
-        entry["sample_error"] = f"{code}: {type(error).__name__}: {error}"
+    with _FACTOR_MONITOR_LOCK:
+        entry = _FACTOR_MONITOR.setdefault(name, {"attempts": 0, "failed": 0, "sample_error": ""})
+        entry["failed"] += 1
+        if not entry["sample_error"]:
+            entry["sample_error"] = f"{code}: {type(error).__name__}: {error}"
 
 
 def get_factor_failures() -> dict:
     """返回发生异常的因子汇总：{factor: {attempts, failed, sample_error}}。"""
-    state = _monitor_dict()
-    return {
-        name: dict(info)
-        for name, info in state.items()
-        if isinstance(info, dict) and info.get("failed", 0) > 0
-    }
+    with _FACTOR_MONITOR_LOCK:
+        return {
+            name: dict(info)
+            for name, info in _FACTOR_MONITOR.items()
+            if isinstance(info, dict) and info.get("failed", 0) > 0
+        }
 
 
 def record_factor_attempt(name: str) -> None:

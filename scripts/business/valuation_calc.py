@@ -1,3 +1,4 @@
+# mypy: disable-error-code=union-attr
 """确定性估值计算与校验算子（DCF / 三情景 / 敏感性 / 杜邦）。
 
 本模块把 research financial 模式中的关键估值数字收口到可复算的 Python
@@ -135,9 +136,7 @@ def _scenario_valuation(
             "method": "dcf_scenario",
         }
 
-    weighted_value = round(
-        sum(scenarios[name]["intrinsic_value"] * weights[name] for name in SCENARIO_NAMES), 2
-    )
+    weighted_value = round(sum(scenarios[name]["intrinsic_value"] * weights[name] for name in SCENARIO_NAMES), 2)
     return {
         "intrinsic_value": weighted_value,
         "margin_of_safety": _weighted_margin(weighted_value, price),
@@ -227,8 +226,7 @@ def _unavailable_report(inputs: dict, price: float, error: str, cycle_position: 
             "intrinsic_value": None,
             "margin_of_safety": None,
             "scenarios": {
-                name: {"intrinsic_value": None, "margin_of_safety": None, "error": error}
-                for name in SCENARIO_NAMES
+                name: {"intrinsic_value": None, "margin_of_safety": None, "error": error} for name in SCENARIO_NAMES
             },
             "scenario_weights": SCENARIO_WEIGHTS.get(cycle_position, SCENARIO_WEIGHTS["unknown"]),
             "cycle_position": cycle_position,
@@ -259,6 +257,9 @@ def verify_valuation(report: dict) -> dict:
     try:
         return _verify_valuation(report)
     except Exception as exc:  # noqa: BLE001 - 校验器必须 fail-closed 而非崩溃
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("business.valuation_calc.verify_valuation", exc)
         detail = f"报告结构异常: {type(exc).__name__}: {exc}"
         return {"ok": False, "checks": [_check("report_structure", False, detail)], "issues": [detail]}
 
@@ -283,7 +284,7 @@ def _verify_valuation(report: dict) -> dict:
     checks.append(
         _check(
             "valuation_available",
-            bool(available and intrinsic > 0),
+            bool(not base_error and intrinsic is not None and intrinsic > 0),
             str(base_error) if base_error else f"intrinsic_value={intrinsic}",
         )
     )
@@ -291,6 +292,7 @@ def _verify_valuation(report: dict) -> dict:
     discount_pct = _number(base.get("discount_rate"))
     terminal_pct = _number(base.get("terminal_growth"))
     if available and price_ok:
+        assert intrinsic is not None and price is not None
         expected_margin = round((intrinsic - price) / price * 100, 1)
         actual_margin = _number(base.get("margin_of_safety"))
         checks.append(
@@ -335,16 +337,12 @@ def _verify_valuation(report: dict) -> dict:
     scenarios_block = report.get("scenarios") if isinstance(report.get("scenarios"), dict) else {}
     scenarios = scenarios_block.get("scenarios") if isinstance(scenarios_block.get("scenarios"), dict) else {}
     weights = (
-        scenarios_block.get("scenario_weights")
-        if isinstance(scenarios_block.get("scenario_weights"), dict)
-        else {}
+        scenarios_block.get("scenario_weights") if isinstance(scenarios_block.get("scenario_weights"), dict) else {}
     )
     weight_values = [_number(weights.get(name)) for name in SCENARIO_NAMES]
     weight_sum = sum(v for v in weight_values if v is not None)
     weights_ok = all(v is not None for v in weight_values) and abs(weight_sum - 1.0) <= 1e-6
-    checks.append(
-        _check("scenario_weights_sum_to_one", weights_ok, f"sum={weight_sum}, weights={weights}")
-    )
+    checks.append(_check("scenario_weights_sum_to_one", weights_ok, f"sum={weight_sum}, weights={weights}"))
 
     complete = True
     scenario_numbers: dict[str, tuple[float, float, float]] = {}
@@ -369,6 +367,7 @@ def _verify_valuation(report: dict) -> dict:
     )
 
     if complete and price_ok and intrinsic is not None:
+        assert price is not None
         margin_ok = all(
             abs(margin - round((value - price) / price * 100, 1)) <= _TOLERANCE
             for value, margin, _ in scenario_numbers.values()
@@ -385,13 +384,15 @@ def _verify_valuation(report: dict) -> dict:
                 ),
             )
         )
-        weighted_value = round(
-            sum(scenario_numbers[name][0] * (weights.get(name) or 0.0) for name in SCENARIO_NAMES), 2
-        )
+        weighted_value_sum = 0.0
+        weighted_margin_sum = 0.0
+        for name in SCENARIO_NAMES:
+            name_weight = float(weights.get(name) or 0.0)
+            weighted_value_sum += scenario_numbers[name][0] * name_weight
+            weighted_margin_sum += scenario_numbers[name][1] * name_weight
+        weighted_value = round(weighted_value_sum, 2)
         actual_value = _number(scenarios_block.get("intrinsic_value"))
-        weighted_margin = round(
-            sum(scenario_numbers[name][1] * (weights.get(name) or 0.0) for name in SCENARIO_NAMES), 1
-        )
+        weighted_margin = round(weighted_margin_sum, 1)
         actual_margin = _number(scenarios_block.get("margin_of_safety"))
         checks.append(
             _check(
@@ -400,8 +401,7 @@ def _verify_valuation(report: dict) -> dict:
                 and abs(actual_value - weighted_value) <= _TOLERANCE
                 and actual_margin is not None
                 and abs(actual_margin - weighted_margin) <= _TOLERANCE_PP,
-                f"报告价值={actual_value}/复算={weighted_value}; "
-                f"报告边际={actual_margin}/复算={weighted_margin}",
+                f"报告价值={actual_value}/复算={weighted_value}; " f"报告边际={actual_margin}/复算={weighted_margin}",
             )
         )
         ordered = (
@@ -415,8 +415,7 @@ def _verify_valuation(report: dict) -> dict:
                 ordered,
                 "增速/内在价值需满足 bull >= base >= bear："
                 + ", ".join(
-                    f"{name}=({scenario_numbers[name][2]}%, {scenario_numbers[name][0]})"
-                    for name in SCENARIO_NAMES
+                    f"{name}=({scenario_numbers[name][2]}%, {scenario_numbers[name][0]})" for name in SCENARIO_NAMES
                 ),
             )
         )
@@ -428,6 +427,7 @@ def _verify_valuation(report: dict) -> dict:
     sensitivity = report.get("sensitivity") if isinstance(report.get("sensitivity"), dict) else {}
     matrix = sensitivity.get("matrix") if isinstance(sensitivity.get("matrix"), list) else []
     if available and matrix and len(matrix) == len(DISCOUNT_RATE_OFFSETS):
+        assert intrinsic is not None
         rows_ok = all(isinstance(row, list) and len(row) == len(TERMINAL_GROWTH_OFFSETS) for row in matrix)
         center = None
         if rows_ok:
@@ -521,9 +521,7 @@ def _verify_valuation(report: dict) -> dict:
     # ---- 杜邦公式与独立重算对账 ----
     dupont = report.get("dupont")
     if dupont is None:
-        checks.append(
-            _check("dupont_roe_reconciliation", True, "not_applicable: 输入无杜邦字段", applicable=False)
-        )
+        checks.append(_check("dupont_roe_reconciliation", True, "not_applicable: 输入无杜邦字段", applicable=False))
     elif not isinstance(dupont, dict):
         checks.append(_check("dupont_formula", False, "dupont 字段不是 JSON 对象"))
         checks.append(_check("dupont_roe_reconciliation", False, "dupont 字段不是 JSON 对象"))
@@ -539,12 +537,14 @@ def _verify_valuation(report: dict) -> dict:
             and actual_roe is not None
             and abs(actual_roe - round(margin_pct * turnover * multiplier, 2)) <= _TOLERANCE
         )
+        recomputed_roe: float | None = None
+        if margin_pct is not None and turnover is not None and multiplier is not None:
+            recomputed_roe = round(margin_pct * turnover * multiplier, 2)
         checks.append(
             _check(
                 "dupont_formula",
                 formula_ok,
-                f"报告={dupont.get('roe_reconstructed')}, 复算="
-                f"{None if None in (margin_pct, turnover, multiplier) else round(margin_pct * turnover * multiplier, 2)}",
+                f"报告={dupont.get('roe_reconstructed')}, 复算={recomputed_roe}",
             )
         )
         original = _number(dupont.get("roe_original"))

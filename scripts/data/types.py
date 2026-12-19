@@ -201,6 +201,10 @@ class FinanceRecord:
     audit_opinion: str = ""  # 审计意见类型
     # 绝对值字段（亿元；东财返回"元"，mappers 层 /1e8 转亿元）
     total_revenue: Optional[float] = None  # 营业总收入(亿)
+    accounts_receivable: Optional[float] = None  # 应收账款(亿)
+    cash_and_equivalents: Optional[float] = None  # 货币资金(亿)
+    short_term_borrowing: Optional[float] = None  # 短期借款(亿)
+    related_party_revenue: Optional[float] = None  # 关联交易收入(亿)
     parent_net_profit: Optional[float] = None  # 归母净利润(亿)
     deducted_net_profit: Optional[float] = None  # 扣非净利润(亿)
     total_liability: Optional[float] = None  # 负债总额(亿)

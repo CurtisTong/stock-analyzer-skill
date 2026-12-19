@@ -75,9 +75,9 @@ def _result(*, windows=None, codes=None, status="complete") -> dict:
         "weight_selection": {"status": status},
         "n_valid_windows": sum(1 for w in windows if w.get("status") == "ok"),
         "oos_total_return_pct": round(ov._compound_return_pct(all_returns), 2) if all_returns else 0.0,
-        "oos_win_rate_pct": round(sum(1 for r in all_returns if r > 0) / len(all_returns) * 100, 1)
-        if all_returns
-        else 0.0,
+        "oos_win_rate_pct": (
+            round(sum(1 for r in all_returns if r > 0) / len(all_returns) * 100, 1) if all_returns else 0.0
+        ),
         "oos_sharpe": round(ov._time_oos_sharpe(all_returns, 5), 2) if all_returns else 0.0,
         "oos_max_drawdown_pct": 1.5,
         "errors": [],

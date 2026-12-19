@@ -157,8 +157,14 @@ class TestDataSnoopingCorrections:
 
     def test_evaluate_pool_includes_data_snooping_diagnostics(self, monkeypatch):
         days = [(date(2024, 1, 1) + timedelta(days=i * 10)).isoformat() for i in range(40)]
-        off = [{"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.001} for d in days]
-        on = [{"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.004} for d in days]
+        off = [
+            {"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.0008 + (i % 3) * 0.0002}
+            for i, d in enumerate(days)
+        ]
+        on = [
+            {"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.0035 + (i % 4) * 0.0005}
+            for i, d in enumerate(days)
+        ]
         monkeypatch.setattr(
             wf, "_round_returns", lambda bars, env, hold, top, enabled=False: off if not enabled else on
         )
@@ -169,7 +175,9 @@ class TestDataSnoopingCorrections:
         assert snoop["deflated_sharpe"]["walk_forward"] is not None
 
     def test_cli_rejects_invalid_n_trials(self, tmp_path, capsys):
-        rc = wf.main(["--fixture", "--n-trials", "0", "--out-md", str(tmp_path / "w.md"), "--out-json", str(tmp_path / "w.json")])
+        rc = wf.main(
+            ["--fixture", "--n-trials", "0", "--out-md", str(tmp_path / "w.md"), "--out-json", str(tmp_path / "w.json")]
+        )
         assert rc == 2
         assert "n_trials" in capsys.readouterr().err
 
@@ -206,8 +214,14 @@ class TestPboCscv:
 
     def test_evaluate_pool_includes_pbo(self, monkeypatch):
         days = [(date(2024, 1, 1) + timedelta(days=i * 10)).isoformat() for i in range(40)]
-        off = [{"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.001} for d in days]
-        on = [{"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.004} for d in days]
+        off = [
+            {"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.0008 + (i % 3) * 0.0002}
+            for i, d in enumerate(days)
+        ]
+        on = [
+            {"day": d, "picks": [{"code": "sh600000", "score": 1.0}], "ret": 0.0035 + (i % 4) * 0.0005}
+            for i, d in enumerate(days)
+        ]
         monkeypatch.setattr(
             wf, "_round_returns", lambda bars, env, hold, top, enabled=False: off if not enabled else on
         )
@@ -406,8 +420,16 @@ class TestCostSensitivityMatrix:
 
     def test_summarize_no_turning_point(self):
         rows = [
-            {"cost": 0.0, "off": {"total_return": 1.0, "max_drawdown": -5.0}, "on": {"total_return": 3.0, "max_drawdown": -4.0}},
-            {"cost": 0.001, "off": {"total_return": 0.5, "max_drawdown": -5.0}, "on": {"total_return": 2.0, "max_drawdown": -4.0}},
+            {
+                "cost": 0.0,
+                "off": {"total_return": 1.0, "max_drawdown": -5.0},
+                "on": {"total_return": 3.0, "max_drawdown": -4.0},
+            },
+            {
+                "cost": 0.001,
+                "off": {"total_return": 0.5, "max_drawdown": -5.0},
+                "on": {"total_return": 2.0, "max_drawdown": -4.0},
+            },
         ]
         out = sb.summarize_cost_sensitivity(rows, [0.0, 0.001])
         assert out["on_breakeven_cost"] is None

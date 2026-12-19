@@ -84,9 +84,7 @@ def test_init_run_show_verify_finish_replay_cli(tmp_path):
     assert json.loads(finish.stdout)["status"] == "completed"
 
     # 已结束记录不能继续 run
-    after_finish = runner.run(
-        "run_record.py", "run", "--run-id", run_id, "--", "python3", "scripts/valuation.py", "-h"
-    )
+    after_finish = runner.run("run_record.py", "run", "--run-id", run_id, "--", "python3", "scripts/valuation.py", "-h")
     assert after_finish.exit_code == 2
 
     verify = runner.run("run_record.py", "verify", "--run-id", run_id, "-j")
@@ -117,9 +115,7 @@ def test_init_run_show_verify_finish_replay_cli(tmp_path):
 def test_verify_detects_tampered_snapshot_via_cli(tmp_path):
     runner = _runner(tmp_path)
     input_path = _input_file(tmp_path)
-    run_id = json.loads(
-        runner.run("run_record.py", "init", "--topic", "篡改检测", "-j").assert_ok().stdout
-    )["run_id"]
+    run_id = json.loads(runner.run("run_record.py", "init", "--topic", "篡改检测", "-j").assert_ok().stdout)["run_id"]
     runner.run(
         "run_record.py",
         "run",
@@ -146,9 +142,7 @@ def test_verify_detects_tampered_snapshot_via_cli(tmp_path):
 def test_run_text_proxy_and_error_exit_code(tmp_path):
     runner = _runner(tmp_path)
     input_path = _input_file(tmp_path)
-    run_id = json.loads(
-        runner.run("run_record.py", "init", "--topic", "文本输出", "-j").assert_ok().stdout
-    )["run_id"]
+    run_id = json.loads(runner.run("run_record.py", "init", "--topic", "文本输出", "-j").assert_ok().stdout)["run_id"]
 
     # 文本模式透传子脚本 stdout 与退出码
     result = runner.run(
@@ -239,9 +233,7 @@ def test_cli_whitelist_timeout_and_malformed_manifest(tmp_path):
 def test_cli_replay_exit_code_semantics(tmp_path):
     runner = _runner(tmp_path)
     input_path = _input_file(tmp_path)
-    run_id = json.loads(
-        runner.run("run_record.py", "init", "--topic", "回放漂移", "-j").assert_ok().stdout
-    )["run_id"]
+    run_id = json.loads(runner.run("run_record.py", "init", "--topic", "回放漂移", "-j").assert_ok().stdout)["run_id"]
     runner.run(
         "run_record.py",
         "run",
@@ -259,9 +251,7 @@ def test_cli_replay_exit_code_semantics(tmp_path):
     # 原始失败（exit 1）的回放保持一致：回放退出码应为 0
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"price": 20.0, "finance": {}}), encoding="utf-8")
-    fail_run = json.loads(
-        runner.run("run_record.py", "init", "--topic", "非零一致", "-j").assert_ok().stdout
-    )["run_id"]
+    fail_run = json.loads(runner.run("run_record.py", "init", "--topic", "非零一致", "-j").assert_ok().stdout)["run_id"]
     failed_step = runner.run(
         "run_record.py",
         "run",

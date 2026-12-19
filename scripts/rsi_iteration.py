@@ -1322,7 +1322,9 @@ def main(argv: list[str] | None = None) -> int:
         print("[error] --sha256 只支持单快照；多池请分别校验后再合并", file=sys.stderr)
         return 2
     if args.auto_apply_config and not args.update_record:
-        print("[error] --auto-apply-config 需要同时提供 --update-record（否则配置变更无法写入记录对账）", file=sys.stderr)
+        print(
+            "[error] --auto-apply-config 需要同时提供 --update-record（否则配置变更无法写入记录对账）", file=sys.stderr
+        )
         return 2
 
     try:

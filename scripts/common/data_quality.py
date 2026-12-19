@@ -755,7 +755,9 @@ def envelope_rows(
                 full_failure = True
         if degraded_factor_names:
             quality["degraded_factors"] = degraded_factor_names
-        if full_failure:
+        # 任一因子发生降级即收紧结论强度：部分失败时相关标的实际拿了中性 50，
+        # 若仍返回 status=ok/conclusions_allowed=true 会与 degraded_fields 自相矛盾。
+        if full_failure or degraded_factor_names:
             if quality["status"] == STATUS_OK:
                 quality["status"] = STATUS_DEGRADED
             quality["conclusions_allowed"] = False
@@ -802,12 +804,26 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
     miss_rows, total_rows = _rows_of(missing)
     deg_rows, deg_total = _rows_of(degraded)
     row_counts = dq.get("row_counts") or {}
-    unit, label = ("根", "根K线") if required == ["kline"] else ("只", "只报价")
-    if required == ["finance"]:
-        label = "只股票财报"
+
+    def _domain_unit(domain: str) -> tuple[str, str]:
+        if domain == "kline":
+            return "根", "根K线"
+        if domain == "finance":
+            return "只", "只股票财报"
+        return "只", "只报价"
+
+    unit, label = _domain_unit(required[0] if len(required) == 1 else "quote")
+    domain = required[0] if len(required) == 1 else "quote"
     if row_counts:
-        total_rows = sum(int(v.get("total_rows", 0)) for v in row_counts.values())
-        miss_rows = sum(int(v.get("missing_rows", 0)) for v in row_counts.values())
+        # 行级计数按域各自记录；首行主计数只取一个域（优先 quote），
+        # 其余域的缺口在 detail 中逐域展示，不能把多个域的分母相加。
+        primary_domain = (
+            "quote" if "quote" in row_counts else next((d for d in required if d in row_counts), next(iter(row_counts)))
+        )
+        primary = row_counts.get(primary_domain) or {}
+        total_rows = int(primary.get("total_rows", 0) or 0)
+        miss_rows = int(primary.get("missing_rows", 0) or 0)
+        unit, label = _domain_unit(primary_domain)
     checked = dq.get("checked_at") or _now()
     sources = dq.get("sources") or {}
     # 数据自身时间与陈旧度：checked 回答"何时检查"，data_time 回答"数据有多新"
@@ -840,17 +856,19 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
 
     bits: list[str] = []
     for item in missing:
-        domain = item.get("domain") if isinstance(item, Mapping) else str(item)
+        item_domain = item.get("domain") if isinstance(item, Mapping) else str(item)
+        item_unit = _domain_unit(str(item_domain))
         if isinstance(item, Mapping) and item.get("total_rows"):
-            bits.append(f"{domain}（缺失 {item['total_rows']} {unit}）")
+            bits.append(f"{item_domain}（缺失 {item['total_rows']} {item_unit[0]}）")
         else:
-            bits.append(f"{domain}（缺失）")
+            bits.append(f"{item_domain}（缺失）")
     for item in degraded:
         if isinstance(item, Mapping):
-            domain = item.get("domain", "")
-            providers = sources.get(domain) or []
+            item_domain = item.get("domain", "")
+            item_unit = _domain_unit(str(item_domain))
+            providers = sources.get(item_domain) or []
             suffix = " → ".join(providers) if providers else "数据降级"
-            unknown_chain = domain == "quote" and (
+            unknown_chain = item_domain == "quote" and (
                 dq.get("unknown_chain_codes") or dq.get("quote_chain_known") is False
             )
             if unknown_chain:
@@ -858,11 +876,11 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
             if item.get("total_rows") and item.get("missing_rows"):
                 missing_count = item["missing_rows"]
                 if not providers and not unknown_chain:
-                    bits.append(f"{domain}（缺 {missing_count} {unit}）")
+                    bits.append(f"{item_domain}（缺 {missing_count} {item_unit[0]}）")
                 else:
-                    bits.append(f"{domain}（{suffix}，缺 {missing_count} {unit}）")
+                    bits.append(f"{item_domain}（{suffix}，缺 {missing_count} {item_unit[0]}）")
             else:
-                bits.append(f"{domain}（{suffix}）")
+                bits.append(f"{item_domain}（{suffix}）")
         else:
             domain = str(item)
             providers = sources.get(domain) or []

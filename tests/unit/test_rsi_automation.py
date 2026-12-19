@@ -41,9 +41,7 @@ def _record(
 class TestPlanConfigChanges:
     def test_enable_candidate_requires_two_pools_and_clean(self):
         changes, skipped = rsp.plan_config_changes(_record(n_pools=2, dirty=False))
-        assert [(c["path"], c["from"], c["to"]) for c in changes] == [
-            ("rsi.scoring.enabled", False, True)
-        ]
+        assert [(c["path"], c["from"], c["to"]) for c in changes] == [("rsi.scoring.enabled", False, True)]
         # 非开关类 recommendations 记录为 no_config_switch
         assert any(s["key"] == "trend_pullback" and s["reason"] == "no_config_switch" for s in skipped)
         assert any(s["key"] == "bottom_divergence" and s["reason"] == "no_config_switch" for s in skipped)
@@ -67,14 +65,10 @@ class TestPlanConfigChanges:
         changes, _ = rsp.plan_config_changes(
             _record(scoring_rec="keep_disabled", applied_scoring=True, adaptive_rec="keep_disabled")
         )
-        assert [(c["path"], c["from"], c["to"]) for c in changes] == [
-            ("rsi.scoring.enabled", True, False)
-        ]
+        assert [(c["path"], c["from"], c["to"]) for c in changes] == [("rsi.scoring.enabled", True, False)]
 
     def test_no_change_when_already_matches(self):
-        changes, skipped = rsp.plan_config_changes(
-            _record(scoring_rec="keep_disabled", applied_scoring=False)
-        )
+        changes, skipped = rsp.plan_config_changes(_record(scoring_rec="keep_disabled", applied_scoring=False))
         assert changes == []
         assert all(s["key"] != "scoring_enabled" for s in skipped)
 
@@ -82,9 +76,7 @@ class TestPlanConfigChanges:
 class TestPatchRsiYaml:
     def test_patch_preserves_comments_and_only_target_key(self):
         text = REAL_YAML.read_text(encoding="utf-8")
-        changes = [
-            {"section": "scoring", "field": "enabled", "from": False, "to": True, "path": "rsi.scoring.enabled"}
-        ]
+        changes = [{"section": "scoring", "field": "enabled", "from": False, "to": True, "path": "rsi.scoring.enabled"}]
         new_text = rsp.patch_rsi_yaml_text(text, changes)
         old = yaml.safe_load(text)
         new = yaml.safe_load(new_text)
@@ -102,9 +94,7 @@ class TestPatchRsiYaml:
     def test_apply_config_changes_writes_and_rejects_mismatch(self, tmp_path, monkeypatch):
         yaml_path = tmp_path / "rsi.yaml"
         yaml_path.write_text(REAL_YAML.read_text(encoding="utf-8"), encoding="utf-8")
-        changes = [
-            {"section": "scoring", "field": "enabled", "from": False, "to": True, "path": "rsi.scoring.enabled"}
-        ]
+        changes = [{"section": "scoring", "field": "enabled", "from": False, "to": True, "path": "rsi.scoring.enabled"}]
         dry = rsp.apply_config_changes(changes, yaml_path=yaml_path, dry_run=True)
         assert dry["changed"] is True and dry["written"] is False
         assert yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["rsi"]["scoring"]["enabled"] is False
@@ -123,9 +113,7 @@ class TestPatchRsiYaml:
             "get_rsi_config",
             lambda: {"scoring": {"enabled": False}, "adaptive": {"enabled": False}},
         )
-        result = rsp.apply_record_recommendations(
-            _record(n_pools=2), yaml_path=yaml_path, dry_run=True
-        )
+        result = rsp.apply_record_recommendations(_record(n_pools=2), yaml_path=yaml_path, dry_run=True)
         assert result["changed"] is True and result["written"] is False
         assert result["changes"][0]["path"] == "rsi.scoring.enabled"
         assert yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["rsi"]["scoring"]["enabled"] is False
@@ -201,9 +189,10 @@ class TestRsiRefreshHelpers:
         }
         assert rr.resolve_pool_window("core", config, today="2026-12-19") == ("2023-08-14", "2026-12-19")
         assert rr.resolve_pool_window("expanded", config, today="2026-12-19") == ("2016-01-01", "2026-12-19")
-        assert rr.resolve_pool_window(
-            "expanded", config, start="2018-01-01", end="2025-01-01"
-        ) == ("2018-01-01", "2025-01-01")
+        assert rr.resolve_pool_window("expanded", config, start="2018-01-01", end="2025-01-01") == (
+            "2018-01-01",
+            "2025-01-01",
+        )
         with pytest.raises(ValueError):
             rr.resolve_pool_window("nope", config)
 

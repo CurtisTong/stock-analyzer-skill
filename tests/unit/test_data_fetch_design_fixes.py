@@ -184,7 +184,9 @@ def test_probe_treats_skip_events_as_unknown(monkeypatch):
     monkeypatch.setattr("data.get_quote", lambda code, use_cache=True: None)
     monkeypatch.setattr(
         "data.get_last_fallback_chain",
-        lambda domain="quote", code=None: [{"provider": "tencent", "name": "tencent", "event": "circuit_open", "detail": ""}],
+        lambda domain="quote", code=None: [
+            {"provider": "tencent", "name": "tencent", "event": "circuit_open", "detail": ""}
+        ],
     )
     assert cli_base.probe_code_exists("sh600519") is None
 

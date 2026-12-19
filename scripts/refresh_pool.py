@@ -68,6 +68,46 @@ from strategies.filters import PRE_SCREEN_FILTER as FILTER  # noqa: F401
 # ---------- CLI 输出 ----------
 
 
+def _flatten_pool_codes(pool) -> list:
+    """把股票池结构（板块→代码列表，或代码列表）展平为去重代码列表。"""
+    if isinstance(pool, dict):
+        raw = []
+        for key, value in pool.items():
+            if str(key).startswith("_"):
+                continue
+            if isinstance(value, (list, tuple, set)):
+                raw.extend(value)
+    elif isinstance(pool, (list, tuple, set)):
+        raw = list(pool)
+    else:
+        raw = []
+    return sorted({str(c) for c in raw if c})
+
+
+def _warm_factor_caches(codes: list) -> dict:
+    """刷新分红/筹码本地缓存（供 screener 只读因子使用）。"""
+    summary = {"codes": len(codes), "dividend": 0, "chip": 0}
+    if not codes:
+        return summary
+    try:
+        from data.dividend import refresh_dividend_snapshots
+
+        summary["dividend"] = len(refresh_dividend_snapshots(codes))
+    except Exception as e:  # noqa: BLE001 - 预热失败不阻断股票池流程
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("refresh_pool._warm_factor_caches.dividend", e)
+    try:
+        from strategies.factors.chip import prime_chip_cache
+
+        summary["chip"] = prime_chip_cache(codes, periods=12)
+    except Exception as e:  # noqa: BLE001
+        from common.exceptions.silent_fallback import log_silent_fallback
+
+        log_silent_fallback("refresh_pool._warm_factor_caches.chip", e)
+    return summary
+
+
 def print_diff(current: dict, new_pool: dict, stream=None):
     """打印新旧池对比。
 
@@ -126,6 +166,11 @@ def main():
         action="store_true",
         help="拉取全市场 A 股列表（约 5000 只），保存到 all_stocks.json",
     )
+    parser.add_argument(
+        "--refresh-factors",
+        action="store_true",
+        help="预热分红/筹码本地缓存（供 /screener 只读因子使用；会联网并发拉取）",
+    )
     args = parser.parse_args()
 
     if args.full_market:
@@ -156,6 +201,18 @@ def main():
             "top_n": args.top,
             "sort_by": args.sort or "default",
         }
+
+    if getattr(args, "refresh_factors", False):
+        codes = _flatten_pool_codes(ret)
+        if not codes:
+            try:
+                codes = _flatten_pool_codes(load_current_pool())
+            except Exception as e:  # noqa: BLE001 - 仅回退读取当前池，失败则不预热
+                from common.exceptions.silent_fallback import log_silent_fallback
+
+                log_silent_fallback("refresh_pool.load_current_pool", e)
+                codes = []
+        result["factors"] = _warm_factor_caches(codes)
 
     if args.json_output:
         print(json.dumps({"status": "ok", **result}, ensure_ascii=False, indent=2))

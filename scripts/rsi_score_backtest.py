@@ -224,12 +224,8 @@ def build_cost_sensitivity(bars, env_by_date, hold, top, costs, *, warmup=WARMUP
     """对给定成本网格逐点跑门槛关/开两臂，返回汇总与拐点。"""
     rows = []
     for cost in costs:
-        off_rounds = _round_returns(
-            bars, env_by_date, hold, top, enabled=False, cost=cost, warmup=warmup
-        )
-        on_rounds = _round_returns(
-            bars, env_by_date, hold, top, enabled=True, cost=cost, warmup=warmup
-        )
+        off_rounds = _round_returns(bars, env_by_date, hold, top, enabled=False, cost=cost, warmup=warmup)
+        on_rounds = _round_returns(bars, env_by_date, hold, top, enabled=True, cost=cost, warmup=warmup)
         off_m, on_m = _metrics(off_rounds), _metrics(on_rounds)
         rows.append(
             {
@@ -244,12 +240,8 @@ def build_cost_sensitivity(bars, env_by_date, hold, top, costs, *, warmup=WARMUP
                     "max_drawdown": on_m.get("max_drawdown"),
                     "win_rate": on_m.get("win_rate"),
                 },
-                "delta_return": (
-                    float(on_m.get("total_return", 0.0)) - float(off_m.get("total_return", 0.0))
-                ),
-                "delta_max_drawdown": (
-                    float(on_m.get("max_drawdown", 0.0)) - float(off_m.get("max_drawdown", 0.0))
-                ),
+                "delta_return": (float(on_m.get("total_return", 0.0)) - float(off_m.get("total_return", 0.0))),
+                "delta_max_drawdown": (float(on_m.get("max_drawdown", 0.0)) - float(off_m.get("max_drawdown", 0.0))),
             }
         )
     return summarize_cost_sensitivity(rows, costs)
@@ -418,9 +410,7 @@ def main(argv=None):
     rounds_off = _round_returns(
         bars, env_by_date, args.hold, args.top, enabled=False, cost=args.cost, warmup=args.warmup
     )
-    rounds_on = _round_returns(
-        bars, env_by_date, args.hold, args.top, enabled=True, cost=args.cost, warmup=args.warmup
-    )
+    rounds_on = _round_returns(bars, env_by_date, args.hold, args.top, enabled=True, cost=args.cost, warmup=args.warmup)
     off_m, on_m = _metrics(rounds_off), _metrics(rounds_on)
     arms_identical = rounds_off == rounds_on and bool(rounds_off)
     # 两臂非空也不等于"有证据"：若样本日/选股全空，相关性、收益对比都没有意义，
@@ -451,9 +441,7 @@ def main(argv=None):
     ys = [p["score"] for r in rounds_on for p in r["picks"]]
     if xs and len(xs) == len(ys):
         corr = _pearson(xs, ys)
-    cost_sens = build_cost_sensitivity(
-        bars, env_by_date, args.hold, args.top, cost_grid, warmup=args.warmup
-    )
+    cost_sens = build_cost_sensitivity(bars, env_by_date, args.hold, args.top, cost_grid, warmup=args.warmup)
     meta = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "source": f"offline:{path.name}",
