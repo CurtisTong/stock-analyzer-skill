@@ -130,6 +130,10 @@ install_wrapper() {
   echo "  ✓ $dst -> $src"
 }
 install_wrapper "$PKG_ROOT/bin/stock-analyzer" "$HOME/.local/bin"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "  ⚠ 未在 PATH 中检测到 $HOME/.local/bin，请加入 PATH 后重启终端才能用 stock-analyzer 启动器" >&2 ;;
+esac
 
 echo
 echo "==> [7/7] 初始化股票池"

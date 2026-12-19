@@ -602,7 +602,7 @@ CI `checks` job 除两档**绝对阈值**（`.coveragerc` fail_under=48 / `.cove
 
 **CI-only 白名单机制**：趋势门禁依赖同一 job 前序 step 生成的 XML，pre-commit（本机）与 release validate（不跑覆盖率）都无法复刻，故登记在 `scripts/dev/sync_ci_precommit.py` 的 `CI_ONLY_GATES`（`step` 名 + `reason`）。校验语义：
 
-- 白名单门禁的 CI step 必须存在，且命令带阻断参数（`--check`/`--strict`/`--ci`/`--check-json`）；
+- 白名单门禁的 CI step 必须存在，且命令带阻断参数（`--check`/`--strict`/`--ci`/`--check-json`/`--check-dataset`）；
 - 命令**不得**出现在 pre-commit hook / release step（本地无产物时只会 skip，等于假门禁）；
 - 白名单与 `GATE_STEP_TO_HOOK` 互斥（同一门禁不能既三入口又 CI-only）；
 - 不提供 `coverage-trend` pre-commit hook：跑全量覆盖率需数分钟，且本机解释器与 CI 的 line-rate 差可达数 pp（超过 1.0pp 容差），只在"恰好本地有 XML"时误报；干净 checkout 无 XML 时 hook 恒 skip，收益为零。
@@ -612,7 +612,7 @@ CI `checks` job 除两档**绝对阈值**（`.coveragerc` fail_under=48 / `.cove
 - 默认走**三入口**：ci.yml `checks` 加 step → `.pre-commit-config.yaml` 加 local hook（同命令签名）→ `release.yml` `validate` 加 step → 在 `sync_ci_precommit.py` 的 `GATE_STEP_TO_HOOK` 登记 step 名 ↔ hook id。
 - 只有依赖 job 内产物、确实无法本地/发版复刻时，才登记 `CI_ONLY_GATES` 并写明理由；`sync_ci_precommit.py --check` 会拒绝任何未登记的阻断门禁命令。
 
-**门禁清单现状**：阻断门禁由 12 项增至 **13 项**（第八轮新增覆盖率趋势 `coverage_check.py --check`；其中覆盖率趋势为 CI-only，其余按三入口镜像或既有契约执行）。
+**门禁清单现状**：阻断门禁由 12 项增至 **16 项**（第八轮新增覆盖率趋势 `coverage_check.py --check`；2026-12-19 新增调度契约/触发评估/定时槽位文档 3 条三入口门禁；其中覆盖率趋势为 CI-only，其余按三入口镜像或既有契约执行）。
 
 ### 包含网络请求的测试
 

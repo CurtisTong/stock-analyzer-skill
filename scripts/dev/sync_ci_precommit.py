@@ -64,6 +64,9 @@ GATE_STEP_TO_HOOK = {
     "skill 数量三处一致性校验": "check-skill-count",
     "CHANGELOG [Unreleased] 段唯一性校验": "check-changelog",
     "allowed-tools 自审计": "check-allowed-tools",
+    "Skill 调度契约自审计": "check-skill-orchestration",
+    "触发评估数据集校验": "check-trigger-eval-dataset",
+    "定时调度槽位文档校验": "check-scheduling-docs",
     "脚本目录受管区域校验": "check-script-catalog",
     "命令契约 commands.json 校验（LLM 消费产物防腐化）": "check-command-contract",
     "静默吞错 lint（P0-4c：全仓清零后改为阻断）": "lint-silent-excepts",
@@ -77,7 +80,7 @@ _RE_DEV_SCRIPT = re.compile(r"(scripts/dev/[\w./-]+\.py)")
 _RE_FLAG = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 
 # "阻断型门禁"参数集合：用于发现 ci.yml checks 中未登记的新门禁 step。
-_GATE_FLAGS = frozenset({"--check", "--strict", "--ci", "--check-json"})
+_GATE_FLAGS = frozenset({"--check", "--strict", "--ci", "--check-json", "--check-dataset"})
 
 # === CI-only 门禁白名单（review 2026-11-30 §19.6-1，第八轮修复）===
 # 少数门禁只在 CI checks job 内成立：依赖同一 job 前序 step 生成的产物，

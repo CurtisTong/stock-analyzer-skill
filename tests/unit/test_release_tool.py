@@ -150,7 +150,7 @@ def test_release_gates_match_workflow_validate_commands():
     （本地全绿、发版红）；反向遗漏同样要拦。
     """
     gates = rel.release_gates()
-    assert len(gates) == 12
+    assert len(gates) == 15
     local = {" ".join(argv[1:]) for _name, argv in gates}  # 去掉解释器，只比对脚本 + 参数
     workflow = _workflow_gate_signatures()
 

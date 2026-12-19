@@ -15,7 +15,7 @@
      本脚本会在动任何文件之前预检，缺段直接退出）；
   2. 本脚本按顺序执行：package.json bump → ``sync_version.py --version`` →
      ``sync_skill_test_versions.py``（写模式）→ 同步发版日期（README / CLAUDE.md /
-     product-architecture / INDEX）→ 12 条发版门禁 → ``git add -u`` →
+     product-architecture / INDEX）→ 全部门禁（与 release.yml validate 同源）→ ``git add -u`` →
      ``chore(release): 发布 vX.Y.Z`` → annotated tag → push main + tag；
   3. push tag 触发 GitHub Actions 发布（npm Trusted Publishing + GitHub Release）。
 
@@ -99,7 +99,7 @@ def render_plan(version: str, current: str, date: str, *, skip_gates: bool, no_p
     if skip_gates:
         steps.append("⚠️ 跳过发版门禁（--skip-gates）")
     else:
-        steps.append("跑 12 条发版门禁（与 release.yml validate 同源）")
+        steps.append(f"跑 {len(release_gates())} 条发版门禁（与 release.yml validate 同源）")
     steps.append(f'git commit -m "chore(release): 发布 v{version}"')
     steps.append(f'git tag -a v{version} -m "Release v{version}"')
     if no_push:
@@ -268,6 +268,9 @@ def release_gates() -> list[tuple[str, list[str]]]:
         ("skill 数量三处一致", [py, "scripts/dev/sync_skill_count.py", "--check"]),
         ("CHANGELOG [Unreleased] 唯一", [py, "scripts/dev/gen_changelog.py", "--check"]),
         ("allowed-tools 自审计", [py, "scripts/dev/check_allowed_tools.py", "--ci"]),
+        ("Skill 调度契约自审计", [py, "scripts/dev/check_skill_orchestration.py", "--ci"]),
+        ("触发评估数据集校验", [py, "scripts/dev/eval_skill_triggers.py", "--check-dataset"]),
+        ("定时调度槽位文档校验", [py, "scripts/dev/gen_scheduling_docs.py", "--check"]),
         ("脚本目录受管区域", [py, "scripts/dev/gen_script_catalog.py", "--check"]),
         ("命令契约 commands.json", [py, "scripts/dev/gen_script_catalog.py", "--check-json"]),
         ("静默吞错 lint", [py, "scripts/dev/lint_silent_excepts.py", "--strict"]),

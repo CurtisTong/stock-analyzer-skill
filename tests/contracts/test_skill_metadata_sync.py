@@ -289,3 +289,45 @@ def test_trigger_eval_dataset_valid_and_matcher_works():
     }
     assert trigger_eval.is_skill_invoked(payload, "stock") is True
     assert trigger_eval.is_skill_invoked(payload, "research") is False
+
+
+def test_trigger_eval_runner_end_to_end_with_fake_claude(tmp_path):
+    """P2：--run 执行链路（JSON 解析/正负例判定）用假 claude CLI 离线回归。"""
+    import stat
+
+    from dev import eval_skill_triggers as trigger_eval
+
+    fake = tmp_path / "fake-claude"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "print(json.dumps({'messages': [{'content': ["
+        "{'type': 'tool_use', 'name': 'Skill', 'input': {'skill': 'stock-analyzer:stock'}}]}]}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    data = {
+        "pass_threshold": 0.5,
+        "splits": {
+            "validation": [
+                {
+                    "id": "p1",
+                    "query": "看看茅台",
+                    "target_skill": "stock",
+                    "expected_skill": "stock",
+                    "should_trigger": True,
+                },
+                {
+                    "id": "n1",
+                    "query": "解释一下 PE",
+                    "target_skill": "backtest",
+                    "expected_skill": "learn",
+                    "should_trigger": False,
+                },
+            ]
+        },
+    }
+    report = trigger_eval.evaluate(data, "validation", runs=1, claude_bin=str(fake), timeout=10)
+    assert report["passed"] == 2 and report["total"] == 2
+    assert report["rows"][0]["trigger_rate"] == 1.0
+    assert report["rows"][1]["trigger_rate"] == 0.0

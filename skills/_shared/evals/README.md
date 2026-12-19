@@ -20,4 +20,5 @@ python3 scripts/dev/eval_skill_triggers.py --run --split validation --out /tmp/t
 
 ## Claude Code 插件 eval（可选 nightly）
 
-具备 Claude Code 环境的维护任务可使用官方 `claude plugin eval` 写 `tool_used: Skill` grader 做同类回归；本项目离线 CI 只跑 `--check-dataset`，真实模型评估按需或在 nightly 手动执行，结果存档到 runners 报告，不写入本地持仓/校准数据。
+- 仓库提供 `.github/workflows/skill-eval-nightly.yml`（每周一北京时间 03:00 / `workflow_dispatch`）：仅在配置 `ANTHROPIC_API_KEY` secret 时安装 Claude CLI 并跑 `--run --split validation --out trigger-eval-report.json`，缺 secret 自动跳过，不阻塞 PR，结果作为 artifact 保留。
+- 具备 Claude Code 环境的维护任务也可使用官方 `claude plugin eval` 写 `tool_used: Skill` grader 做同类回归；本项目离线 CI 只跑 `--check-dataset`，真实模型评估结果不在本地写入持仓/校准数据。

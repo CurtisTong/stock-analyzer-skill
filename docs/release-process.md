@@ -116,7 +116,7 @@ python3 scripts/dev/release.py 1.36.0
 | 2 同步版本 | `scripts/dev/sync_version.py --version X.Y.Z`（pyproject / plugin / marketplace / 12 个 SKILL.md / methodology / README badge+footer / product-architecture / CLAUDE.md / docs/INDEX / 测试常量） | 报错 |
 | 3 同步测试常量 | `scripts/dev/sync_skill_test_versions.py`（写模式） | 报错 |
 | 4 同步发版日期 | README footer / CLAUDE.md / product-architecture / docs/INDEX 的日期 | 缺文件只跳过，不报错 |
-| 5 门禁 | 12 条发版门禁（与 release.yml `validate` 同源，清单见 §5） | 回滚 + 退出码 1 |
+| 5 门禁 | 15 条发版门禁（与 release.yml `validate` 同源，清单见 §5） | 回滚 + 退出码 1 |
 | 6 commit | `chore(release): 发布 vX.Y.Z`（只 `git add -u`，不带未跟踪文件） | 报错 |
 | 7 tag | annotated tag `vX.Y.Z` | 报错 |
 | 8 push | `git push origin main && git push origin vX.Y.Z` → 触发 Release workflow | 报错 |
@@ -179,7 +179,7 @@ git push origin main --tags                            # 触发 Release workflow
 3. **补发旧版本**（npm `latest` 已是更高版本时）→ 工作流跳过 publish（避免 `latest` dist-tag 回退）、
    只补 GitHub Release；不要在旧 tag 上强行 `npm publish`，需要发布新内容请按常规流程 bump 新版本。
 4. **适用范围**：补发只对 **v1.35.0 及之后**的 tag 有效——dispatch 会用该 tag 的内容跑新工作流的
-   12 条门禁，而 v1.34.0 及更早的 tag 缺少/late 修正门禁脚本（v1.34.0 的 validate 当时就红过，
+   15 条门禁，而 v1.34.0 及更早的 tag 缺少/late 修正门禁脚本（v1.34.0 的 validate 当时就红过，
    v1.30.0/v1.32.0 甚至没有 `check_docs_links.py`），会在 validate 阶段失败。更早版本缺 npm 包
    只能发新版本覆盖，不要试图补发。
 
@@ -197,12 +197,15 @@ git push origin main --tags                            # 触发 Release workflow
 | 4 | skill 数量三处一致 | `sync_skill_count.py --check` |
 | 5 | CHANGELOG `[Unreleased]` 唯一 | `gen_changelog.py --check` |
 | 6 | allowed-tools 自审计 | `check_allowed_tools.py --ci` |
-| 7 | 脚本目录受管区域 | `gen_script_catalog.py --check` |
-| 8 | 命令契约 `commands.json` | `gen_script_catalog.py --check-json` |
-| 9 | 静默吞错 lint | `lint_silent_excepts.py --strict` |
-| 10 | 文档索引相对链接 | `check_docs_links.py --check` |
-| 11 | 文档声明数字单源 | `check_doc_numbers.py --check` |
-| 12 | CI ↔ pre-commit ↔ release 门禁同步 | `sync_ci_precommit.py --check` |
+| 7 | Skill 调度契约自审计 | `check_skill_orchestration.py --ci` |
+| 8 | 触发评估数据集校验 | `eval_skill_triggers.py --check-dataset` |
+| 9 | 定时调度槽位文档校验 | `gen_scheduling_docs.py --check` |
+| 10 | 脚本目录受管区域 | `gen_script_catalog.py --check` |
+| 11 | 命令契约 `commands.json` | `gen_script_catalog.py --check-json` |
+| 12 | 静默吞错 lint | `lint_silent_excepts.py --strict` |
+| 13 | 文档索引相对链接 | `check_docs_links.py --check` |
+| 14 | 文档声明数字单源 | `check_doc_numbers.py --check` |
+| 15 | CI ↔ pre-commit ↔ release 门禁同步 | `sync_ci_precommit.py --check` |
 
 此外：`测试验证` 跑 Py3.11/3.12/3.13 全量 pytest（覆盖率下限 48）；`publish` 前跑 `npm pack --dry-run` 检查包内容白名单。
 

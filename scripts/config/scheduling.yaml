@@ -70,19 +70,19 @@ slots:
     require_data_date: false
     backfill_at: null
     notes: ""
-  - name: close_snapshot
+  - name: close_snapshot_probe
     at: "15:05"
     title: "收盘快照（合并 job）"
     who: "宏观+研判"
     slot_minutes: 5
-    content_owner: "待定（DSH 现有）"
-    runner_state: not_connected
-    runner_note: "未接（P1 合并快照）"
-    runner_command: null
-    deadline: "15:10"
+    content_owner: "待定（DSH 现有；移交前只跑探针）"
+    runner_state: probe
+    runner_note: "`close_snapshot_probe` 探针（market_anchor 收盘快照冒烟，不发群）"
+    runner_command: ["scripts/market_anchor.py", "--no-portfolio", "-j"]
+    deadline: "15:30"
     require_data_date: true
     backfill_at: null
-    notes: "指数+宽度+ETF ≈1.9s，一次取数两方消费"
+    notes: "指数+宽度+ETF ≈1.9s，一次取数两方消费；内容权移交前 runner 只做探针"
   - name: stop_review
     at: "15:10"
     title: "止损复核"

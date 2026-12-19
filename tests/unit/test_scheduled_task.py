@@ -330,15 +330,20 @@ def test_kline_empty_result_exits_nonzero_with_json(monkeypatch, capsys):
 
 
 def test_premarket_slot_is_registered():
-    """首版只挂 08:45 盘前一条；跑通后再按表扩。"""
+    """08:45 盘前探针 + 15:05 收盘探针（均不接管内容权）。"""
     names = [t.name for t in st.TASKS]
-    assert names == ["premarket_probe"], f"首版只应有 premarket_probe，实际 {names}"
-    task = st.TASKS[0]
+    assert names == ["premarket_probe", "close_snapshot_probe"], f"实际 {names}"
+    task = next(t for t in st.TASKS if t.name == "premarket_probe")
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
     assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
     assert task.backfill_at is None, "盘前探针不做次日兜底"
     assert task.name.endswith("_probe"), "内容权在 DSH，runner 侧只能是探针"
+    close_probe = next(t for t in st.TASKS if t.name == "close_snapshot_probe")
+    assert close_probe.at == "15:05"
+    assert close_probe.probe is True
+    assert Path(close_probe.command[1]).name == "market_anchor.py"
+    assert "--no-portfolio" in close_probe.command and "-j" in close_probe.command
 
 
 def test_premarket_runs_on_trading_day_after_slot(tmp_path: Path):
@@ -482,7 +487,7 @@ def test_slots_config_valid_and_tasks_derived():
         "premarket_probe",
         "gap_check",
         "tail_decision",
-        "close_snapshot",
+        "close_snapshot_probe",
         "stop_review",
         "screener",
         "backtest",
@@ -492,7 +497,7 @@ def test_slots_config_valid_and_tasks_derived():
     assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
     assert len(set(names)) == len(names), "槽位名必须唯一"
     expected_tasks = [s["name"] for s in slots if s.get("runner_command")]
-    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe"]
+    assert [t.name for t in st.TASKS] == expected_tasks == ["premarket_probe", "close_snapshot_probe"]
     assert [t.name for t in st.build_tasks(slots)] == expected_tasks
 
 
@@ -558,3 +563,111 @@ def test_tick_dry_run_with_real_tasks_writes_nothing(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert "DRY-RUN premarket_probe" in out
     assert not tmp_path.exists() or not any(tmp_path.iterdir())
+
+
+# ---------- 次日兜底顺序 / 推送 / 探针静默 ----------
+
+
+def test_tick_backfills_previous_day_in_window_before_due_tasks(tmp_path: Path, monkeypatch):
+    """08:00-08:45 补跑上一交易日未完成槽，且先于当日到期任务串行执行。"""
+    event_order: list[tuple[str, str | None]] = []
+    real_run_task = st.run_task
+
+    def tracking_run(task, now, state_dir, **kwargs):
+        event_order.append((task.name, kwargs.get("target_date").isoformat() if kwargs.get("target_date") else None))
+        return real_run_task(task, now, state_dir, **kwargs)
+
+    monkeypatch.setattr(st, "run_task", tracking_run)
+    backfill_task = _task(name="demo", at="15:05", backfill_at="08:00", command=("true",))
+    due_task = _task(name="morning", at="08:30", command=("true",))
+    now = _at("2026-11-20", 8, 35)
+    assert st.tick(now, (due_task, backfill_task), tmp_path) == st.EXIT_OK
+    assert event_order == [("demo", "2026-11-19"), ("morning", "2026-11-20")]
+    prev_key = st.task_key(date(2026, 11, 19), backfill_task)
+    assert st.is_done(st.read_state(tmp_path, prev_key))
+
+
+def test_tick_backfill_window_stops_at_0845(tmp_path: Path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(st, "run_task", lambda *a, **k: calls.append(a) or st.EXIT_OK)
+    task = _task(name="demo", at="15:05", backfill_at="08:00", command=("true",))
+    assert st.tick(_at("2026-11-20", 8, 46), (task,), tmp_path) == st.EXIT_OK
+    assert calls == [], "08:45 后不再补跑，交给当日槽位"
+    assert st.read_state(tmp_path, st.task_key(date(2026, 11, 19), task)) == {}
+
+
+def test_tick_backfill_runs_once_and_failure_is_not_masked(tmp_path: Path, monkeypatch):
+    task = _task(name="demo", at="15:05", backfill_at="08:00", command=("false",))
+    assert st.tick(_at("2026-11-20", 8, 10), (task,), tmp_path) == st.EXIT_FAILED
+    prev_key = st.task_key(date(2026, 11, 19), task)
+    assert st.read_state(tmp_path, prev_key)["status"] == "failed"
+    # 失败后再 tick 会重试到 08:45；不会因为当日 skip_not_due 被掩盖成 OK
+    assert st.tick(_at("2026-11-20", 8, 15), (task,), tmp_path) == st.EXIT_FAILED
+
+
+def test_tick_backfill_exports_target_date_env(tmp_path: Path, capfd):
+    task = _task(
+        name="envdemo",
+        at="15:05",
+        backfill_at="08:00",
+        command=(
+            "python3",
+            "-c",
+            "import os; print('TARGET=' + os.environ.get('TARGET_DATE', ''))",
+        ),
+    )
+    assert st.tick(_at("2026-11-20", 8, 10), (task,), tmp_path) == st.EXIT_OK
+    assert "TARGET=2026-11-19" in capfd.readouterr().out
+
+
+def test_send_webhook_posts_text_json(monkeypatch):
+    captured = {}
+
+    class _Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        captured["url"] = req.full_url
+        captured["timeout"] = timeout
+        captured["ctype"] = req.headers.get("Content-type")
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert st._send_webhook("测试告警", "https://example.invalid/hook", timeout=3) is True
+    assert captured["url"] == "https://example.invalid/hook"
+    assert captured["timeout"] == 3
+    assert captured["body"] == {"msgtype": "text", "text": {"content": "测试告警"}}
+
+
+def test_notify_push_requires_env_and_handles_failure(monkeypatch, capsys):
+    sent = []
+    monkeypatch.delenv(st.WEBHOOK_ENV, raising=False)
+    st._notify("告警A", True)
+    assert "未配置" in capsys.readouterr().out
+    monkeypatch.setenv(st.WEBHOOK_ENV, "https://example.invalid/hook")
+    monkeypatch.setattr(st, "_send_webhook", lambda msg, url: sent.append((msg, url)) or True)
+    st._notify("告警B", True)
+    assert sent == [("告警B", "https://example.invalid/hook")]
+    out = capsys.readouterr().out
+    assert "ALERT 告警B" in out and "push 已发送" in out
+    monkeypatch.setattr(st, "_send_webhook", lambda msg, url: False)
+    st._notify("告警C", True)
+    assert "push 发送失败" in capsys.readouterr().out
+
+
+def test_probe_never_sends_webhook_even_with_push(tmp_path: Path, monkeypatch, capsys):
+    sent = []
+    monkeypatch.setenv(st.WEBHOOK_ENV, "https://example.invalid/hook")
+    monkeypatch.setattr(st, "_send_webhook", lambda msg, url: sent.append(msg) or True)
+    probe_task = _task(name="demo_probe", at="15:05", command=("false",), probe=True)
+    assert st.tick(_at("2026-11-20", 16, 0), (probe_task,), tmp_path, push=True) == st.EXIT_FAILED
+    assert sent == [], "探针强制关闭外部推送"
+    out = capsys.readouterr().out
+    assert "ALERT" in out and "push 已发送" not in out

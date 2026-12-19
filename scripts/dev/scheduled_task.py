@@ -102,6 +102,7 @@ class Task:
     require_data_date: bool = False
     canaries: tuple[str, ...] = ("sh601857", "sh600519", "sz000001")
     backfill_at: str | None = "08:00"
+    probe: bool = False
 
 
 # 槽位唯一事实源：scripts/config/scheduling.yaml。
@@ -114,6 +115,8 @@ _PY = sys.executable
 SCHEDULING_CONFIG = _HERE / "config" / "scheduling.yaml"
 RUNNER_STATES = frozenset({"probe", "not_connected", "mechanism"})
 _PROBE_SUFFIX = "_probe"
+BACKFILL_DEADLINE = "08:45"
+WEBHOOK_ENV = "STOCK_SCHEDULER_WEBHOOK_URL"
 
 
 def parse_hhmm(value: str) -> dtime:
@@ -202,6 +205,7 @@ def build_tasks(slots: tuple[dict, ...] | list[dict] | None = None) -> tuple[Tas
                 require_data_date=bool(slot.get("require_data_date", False)),
                 canaries=tuple(canaries) if canaries else ("sh601857", "sh600519", "sz000001"),
                 backfill_at=slot.get("backfill_at"),
+                probe=slot.get("runner_state") == "probe",
             )
         )
     return tuple(tasks)
@@ -406,12 +410,36 @@ def decide(
     return "run"
 
 
+def _send_webhook(message: str, url: str, timeout: float = 5.0) -> bool:
+    """发送企业微信/钉钉兼容的 text webhook；仅由显式 --push + 环境变量启用。"""
+    import json
+    import urllib.request
+
+    payload = json.dumps({"msgtype": "text", "text": {"content": message}}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+    except (OSError, ValueError) as exc:
+        print(f"WARN push 发送失败: {exc}", flush=True)
+        return False
+    if not 200 <= status < 300:
+        print(f"WARN push HTTP {status}: {message}", flush=True)
+        return False
+    return True
+
+
 def _notify(message: str, enable_push: bool) -> None:
-    """失败/告警通知。P0 只打日志；消息推送模块已移除。"""
+    """失败/告警通知：始终打日志；仅 --push 且配置 webhook 时外发。"""
     print(f"ALERT {message}", flush=True)
     if not enable_push:
         return
-    print(f"(push 通道未接线，已跳过) {message}", flush=True)
+    url = os.environ.get(WEBHOOK_ENV, "").strip()
+    if not url:
+        print(f"(push 未配置 {WEBHOOK_ENV}，已跳过) {message}", flush=True)
+        return
+    ok = _send_webhook(message, url)
+    print(f"(push {'已发送' if ok else '发送失败'}) {message}", flush=True)
 
 
 def run_task(
@@ -430,6 +458,8 @@ def run_task(
     清掉并重跑（review 2026-11-27 §4.10）。仍先抢 flock：若旧进程其实还活着并
     持有锁，这里会走「已有实例在跑」分支，不会并发起第二份。
     """
+    if task.probe:
+        push = False  # 探针只留日志，禁止外发群消息
     day = target_date or now.date()
     key = task_key(day, task)
     state = read_state(state_dir, key)
@@ -538,29 +568,62 @@ def tick(
             flush=True,
         )
 
+    priority = {EXIT_OK: 0, EXIT_DATA_NOT_READY: 1, EXIT_FAILED: 2}
+
+    def _merge_result(name: str, code: int) -> None:
+        previous = results.get(name, EXIT_OK)
+        if priority.get(code, 2) > priority.get(previous, 0):
+            results[name] = code
+        else:
+            results.setdefault(name, code)
+
+    # 次日兜底必须在所有当日槽位之前串行执行（08:00 → 08:45 盘前，不并行）。
+    if trading:
+        for task in tasks:
+            if not task.backfill_at:
+                continue
+            prev = previous_trading_day(today)
+            if is_done(read_state(state_dir, task_key(prev, task))):
+                continue
+            window_start = parse_hhmm(task.backfill_at)
+            window_end = min(parse_hhmm(task.at), parse_hhmm(BACKFILL_DEADLINE))
+            if not (window_start <= now.time() < window_end):
+                continue
+            print(f"BACKFILL {task.name} 目标日 {prev}", flush=True)
+            code = run_task(
+                task,
+                now,
+                state_dir,
+                dry_run=dry_run,
+                push=push and not task.probe,
+                target_date=prev,
+            )
+            _merge_result(task.name, code)
+
     for task in tasks:
+        task_push = push and not task.probe
         key = task_key(today, task)
         state = read_state(state_dir, key)
         # mtime 兜底：旧状态文件没有 started_at 时，用文件最后写入时间判 running 年龄
         decision = decide(task, now, state, trading, mtime=state_mtime(state_dir, key))
         if decision == "skip_done":
-            results[task.name] = EXIT_OK
+            _merge_result(task.name, EXIT_OK)
             continue
         if decision == "skip_not_trading_day":
             print(f"SKIP {task.name} 今日非交易日")
-            results[task.name] = EXIT_OK
+            _merge_result(task.name, EXIT_OK)
             continue
         if decision == "skip_not_due":
-            results[task.name] = EXIT_OK
+            _merge_result(task.name, EXIT_OK)
             continue
         if decision == "skip_running":
             print(f"SKIP {task.name} 正在运行")
-            results[task.name] = EXIT_OK
+            _merge_result(task.name, EXIT_OK)
             continue
         if decision == "skip_deadline_missed":
             # 已过 deadline 且已告警过一次：停止重试，也不再重复刷告警
             print(f"SKIP {task.name} 已过 deadline 且已告警，停止重试")
-            results[task.name] = EXIT_OK
+            _merge_result(task.name, EXIT_OK)
             continue
         if decision == "alert_stale_running":
             # 进程被杀后状态卡在 running：显式告警 + 允许重跑（run_task 仍会先抢
@@ -568,42 +631,35 @@ def tick(
             _notify(
                 f"{task.name} 状态 running 已超过 {STALE_RUNNING_THRESHOLD}"
                 f"（started_at={state.get('started_at', '无')}），疑似进程被杀，按失败处理并重跑",
-                push,
+                task_push,
             )
-            results[task.name] = run_task(
-                task, now, state_dir, dry_run=dry_run, push=push, target_date=today, restart_stale=True
+            code = run_task(
+                task, now, state_dir, dry_run=dry_run, push=task_push, target_date=today, restart_stale=True
             )
+            _merge_result(task.name, code)
             continue
         if decision == "alert_not_started":
-            _notify(f"{task.name} 到 {task.deadline} 仍未开始跑（数据可能未就绪）", push)
-            results[task.name] = EXIT_DATA_NOT_READY
+            _notify(f"{task.name} 到 {task.deadline} 仍未开始跑（数据可能未就绪）", task_push)
+            _merge_result(task.name, EXIT_DATA_NOT_READY)
             continue
         if decision == "alert_data_not_ready":
             # 已 started 但数据到 deadline 仍未就绪：告警 + 落 deadline_missed，
             # 后续 tick 走 skip_deadline_missed，停止无限重试（review §4.10）
-            _notify(f"{task.name} 已开跑但数据到 {task.deadline} 仍未就绪，停止重试（当日槽位作废）", push)
+            _notify(f"{task.name} 已开跑但数据到 {task.deadline} 仍未就绪，停止重试（当日槽位作废）", task_push)
             state["status"] = "deadline_missed"
             state["alerted_at"] = now.isoformat(timespec="seconds")
             write_state(state_dir, key, state)
-            results[task.name] = EXIT_DATA_NOT_READY
+            _merge_result(task.name, EXIT_DATA_NOT_READY)
             continue
-        results[task.name] = run_task(task, now, state_dir, dry_run=dry_run, push=push, target_date=today)
-
-        # 次日兜底：上一交易日的槽没跑成，在 backfill 窗口内重跑一次
-        if task.backfill_at and results[task.name] != EXIT_OK:
-            prev = previous_trading_day(today)
-            prev_state = read_state(state_dir, task_key(prev, task))
-            if not is_done(prev_state):
-                window_start = parse_hhmm(task.backfill_at)
-                if window_start <= now.time() <= parse_hhmm(task.at):
-                    results[task.name] = run_task(task, now, state_dir, dry_run=dry_run, push=push, target_date=prev)
+        code = run_task(task, now, state_dir, dry_run=dry_run, push=task_push, target_date=today)
+        _merge_result(task.name, code)
 
     if not tasks:
         print(f"TICK {now.isoformat(timespec='seconds')} trading_day={trading} " f"tasks=0（P0：未接入业务槽位）")
         return EXIT_OK
 
     print(f"TICK {now.isoformat(timespec='seconds')} trading_day={trading} results={results}")
-    if any(code == EXIT_FAILED for code in results.values()):
+    if any(code not in (EXIT_OK, EXIT_DATA_NOT_READY) for code in results.values()):
         return EXIT_FAILED
     if any(code == EXIT_DATA_NOT_READY for code in results.values()):
         return EXIT_DATA_NOT_READY
@@ -617,7 +673,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="列出已接入的 runner 任务与今日状态")
     parser.add_argument("--slots", action="store_true", help="列出 scheduling.yaml 全部规划槽位与归属")
     parser.add_argument("--dry-run", action="store_true", help="只打日志，不执行命令")
-    parser.add_argument("--push", action="store_true", help="失败时推微信（P1 接线，默认关）")
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help=f"失败时推 webhook（需环境变量 {WEBHOOK_ENV}，探针永不外发，默认关）",
+    )
     parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR), help="状态目录")
     args = parser.parse_args(argv)
 
@@ -648,7 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         if not matched:
             print(f"❌ 未知任务: {args.task}；已注册: {[t.name for t in TASKS]}", file=sys.stderr)
             return EXIT_FAILED
-        return run_task(matched[0], now, state_dir, dry_run=args.dry_run, push=args.push)
+        return run_task(matched[0], now, state_dir, dry_run=args.dry_run, push=args.push and not matched[0].probe)
 
     if args.tick:
         return tick(now, TASKS, state_dir, dry_run=args.dry_run, push=args.push)

@@ -117,7 +117,7 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 08:45 | 盘前策略卡 | 宏观 | 5min | 内容权在 DSH，runner 只跑取数探针，不推送 |
 | 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | quote 带不出宽度，需单独调 `market_breadth.py` |
 | 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min |  |
-| 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF ≈1.9s，一次取数两方消费 |
+| 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF ≈1.9s，一次取数两方消费；内容权移交前 runner 只做探针 |
 | 15:10 | 止损复核 | 操盘 | 10min | 与条件单判定分开，口径不同 |
 | 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口，幂等键以 16:30 首槽为准；末根日期齐才跑 |
 | 17:00 | OOS 回测 | 策略 | 15min | 落文件不推送 |
@@ -144,7 +144,7 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 08:45 | 盘前策略卡 | DSH schedule（宏观） | `premarket_probe` 探针（Qu 取数冒烟） | `{date}__premarket_probe__0845` |
 | 09:30 | 跳空检查 + breadth | 待定（DSH 现有） | 未接 | `{date}__gap_check__0930` |
 | 14:30 | 尾盘决策 + breadth | 待定（DSH 现有） | 未接 | `{date}__tail_decision__1430` |
-| 15:05 | 收盘快照（合并 job） | 待定（DSH 现有） | 未接（P1 合并快照） | `{date}__close_snapshot__1505` |
+| 15:05 | 收盘快照（合并 job） | 待定（DSH 现有；移交前只跑探针） | `close_snapshot_probe` 探针（market_anchor 收盘快照冒烟，不发群） | `{date}__close_snapshot_probe__1505` |
 | 15:10 | 止损复核 | 待定（DSH 现有） | 未接 | `{date}__stop_review__1510` |
 | 16:30 | 全池选股 | 待定（策略建议 runner/P1） | 未接 | `{date}__screener__1630` |
 | 17:00 | OOS 回测 | 待定（策略） | 未接 | `{date}__backtest__1700` |
@@ -153,14 +153,18 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 <!-- END GENERATED: owners -->
 
 **当前结论**：08:45 内容权在 DSH（宏观那条 prompt 已带首行生成时间与交接），
-runner 只跑 `premarket_probe`，所以今天**不会双推**。其余槽位在归属定死前，
-runner 一律不接。
+runner 只跑 `premarket_probe`；15:05 内容权仍在 DSH/待定，runner 只跑
+`close_snapshot_probe` 探针（`market_anchor.py --no-portfolio -j`，不发群）。
+两者均为 `_probe` 且强制关闭推送，所以今天**不会双推**。其余槽位在归属定死前，
+runner 一律不接；交接前必须先停旧 owner 调度。
 
 ## 8. 分期
 
 - **P0（本提交）**：`is_trading_day()`、runner、幂等+锁、退出码与日志、本文件。
   **不接任何业务槽位**，空跑一天只打日志（`--push` 默认关）。
-- **P1**：按上表逐槽接入，先接 15:05 收盘快照（最便宜、依赖最少）。
+- **P1**：按上表逐槽接入。15:05 收盘快照已先以 `close_snapshot_probe` 探针接入
+  （数据源 `market_anchor.py --no-portfolio -j`，只验证链路与数据就绪）；待 DSH/旧
+  owner 停用并完成内容权移交后，才可去掉 `_probe` 后缀并开启正文推送。
 - 前提：`scripts/data/portfolio.json` 尚未就绪，09:30 / 14:30 / 15:10 目前只能跑
   条件单，不得写依赖持仓的逻辑。
 
@@ -174,3 +178,9 @@ runner 一律不接。
 - **定时调度 ≠ 交互 skill 调度**：launchd runner 执行确定性脚本（不加载 SKILL.md、
   不依赖会话模型、不读用户上下文）；交互 skill 仅在用户会话中按描述/命令触发。
   两套机制不共享触发入口、不互相调用，内容 owner 交接遵循 §7 的硬规则。
+- **次日兜底顺序**：`tick` 先在 `BACKFILL_DEADLINE=08:45` 前串行补跑上一交易日未完成
+  槽位（`TARGET_DATE=上一交易日`），再处理当日 08:45 盘前等槽位；`_probe` 任务永不
+  外发推送。
+- **告警推送（`--push`）**：仅 `--push` 且设置环境变量
+  `STOCK_SCHEDULER_WEBHOOK_URL` 时发送兼容企业微信/钉钉的 text JSON webhook；
+  未配置则只打印并跳过，失败只告警不覆盖任务状态。默认关闭，探针强制关闭。
