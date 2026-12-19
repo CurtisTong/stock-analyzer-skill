@@ -75,6 +75,7 @@
 - **dev**: allow gitignored runtime files in allowed-tools audit
 - **data**: unify fetch failover guards and clean up fetch design
 - **experts**: harden calibration scoring, statistics, and sync merge
+- **screener**: harden data quality and factor scoring
 
 ### Changed
 - remove notification push module
