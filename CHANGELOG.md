@@ -67,6 +67,7 @@
 - **valuation**: 增加确定性估值计算与校验脚本
 - **rsi**: harden validation pipeline and add expanded pool
 - **rsi**: add scheduled refresh and auto config apply
+- **screener**: add industry-neutral ranking, deferred event scoring, and time OOS evidence
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
