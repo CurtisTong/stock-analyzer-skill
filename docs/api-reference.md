@@ -147,6 +147,8 @@ python3 scripts/screener.py [options]
 - `--min-amount <万>`：最低成交额，单位万元（默认 5000）
 - `--min-cap <亿>`：最低总市值，单位亿元（默认 40）
 - `--exclude-loss`：剔除 EPS<=0 标的
+- `--industry-neutral`：行业中性化（行业内截面分位归一化，小行业回退全样本）
+- `--no-normalize`：禁用因子截面归一化（保留原始评分）
 - `--deadline <秒>`：整体任务超时（默认 1800s；环境变量 `STOCK_SCREENER_DEADLINE` 可覆盖；超时为 watchdog `os._exit(2)` 真终止，stdout 无部分结果）
 - `-q` / `--quiet`：静默模式，禁用进度条
 - `--json` / `-j`：JSON 格式输出（由 `scripts/common/cli_base.py::create_parser` 全局提供）
@@ -271,7 +273,9 @@ python3 scripts/stock.py sh600989 --no-finance  # 加速模式
 python3 scripts/backtest.py --walk-forward --train-weights --strategy balanced --train-days 120 --test-days 30 --n-windows 5 --top 3 -j
 ```
 
-`--train-weights` 仅与 `--walk-forward` 一起使用。`weight_selection` 给出训练目标、候选数、基准权重、交易成本和状态。`windows` 中的 `trial_scores`、`trial_errors`、`valid_trials`、`selected_trial`、`selected_weights` 和 `oos_total_return_pct` 可逐窗复核。无有效窗口时退出 1 并返回 `error_code=no_data`，收益与回撤为 `null`。部分失败时保留有效窗口并禁止方向结论。详见[策略验证](strategy-validation.md)。
+逐窗结果补充 `effective_universe_codes` / `effective_universe_size` / `min_window_universe_size`，供时间样本外证据核对实际入池规模与指纹（不能用请求代码数替代）。
+
+`--train-weights` 仅与 `--walk-forward` 一起使用。`weight_selection` 给出训练目标、候选数、基准权重、交易成本和状态。`windows` 中的 `trial_scores`、`trial_errors`、`valid_trials`、`selected_trial`、`selected_weights` 和 `oos_total_return_pct` 可逐窗复核。无有效窗口时退出 1 并返回 `error_code=no_data`，收益与回撤为 `null`。部分失败时保留有效窗口并禁止方向结论。逐窗 `oos_returns`、测试日期与冻结权重是 `time_oos` 证据复算依据，连续验证与认证门槛见[策略验证](strategy-validation.md)。
 
 ### source_scores.py - 数据源评分（2026-11-29 新增）
 

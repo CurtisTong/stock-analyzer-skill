@@ -548,7 +548,12 @@ def _build_parser():
     parser.add_argument(
         "--no-normalize",
         action="store_true",
-        help="禁用因子 z-score 标准化（保留 V1 原始评分）",
+        help="禁用因子截面归一化（保留 V1 原始评分）",
+    )
+    parser.add_argument(
+        "--industry-neutral",
+        action="store_true",
+        help="行业中性化：因子在行业内做截面分位归一化（行业样本<5回退全样本；需启用归一化）",
     )
     parser.add_argument(
         "--no-regime",

@@ -20,8 +20,8 @@ from data.helpers import (
     prefetch_finance_all,
 )
 from classifier import infer_industry
+from common.industry_taxonomy import canonical_industry
 from strategies import get_strategy
-from strategies.factors.registry import get_factor_keys
 
 from business.screening_service import (
     ScreeningService,
@@ -30,7 +30,8 @@ from business.screening_service import (
     compute_factor_parts,
     compute_phase1_parts,
     compute_weighted_score,
-    normalize_factors_batch,
+    apply_factor_normalization,
+    enrich_deferred_event_scores,
     build_result_row,
     prefetch_kline_after_close,
     ResultRowContext,
@@ -102,6 +103,7 @@ def analyze_code(
         phase1=True,
         regime=regime,
         no_chip=getattr(args, "no_chip", False),
+        include_event=getattr(args, "include_event", True),
     )
     return _get_screening_service()._analyze_stock(ctx)
 
@@ -127,9 +129,14 @@ def analyze_code_phase1(quote, args, finance_cache=None, regime=None):
     # _hard_filter 返回 (reasons, warnings)；phase1 路径不消费 warnings
     rejected, _filter_warnings = svc._hard_filter(quote, fin, filters)
     industry = infer_industry(quote.get("name", ""), quote_code, fetcher_industry=quote.get("industry", ""))
-    parts = compute_phase1_parts(fin, quote, industry, weights=get_strategy(args.strategy))
-    if getattr(args, "no_chip", False):
-        parts["chip"] = 50
+    industry_standard = canonical_industry(industry, quote.get("name", ""), quote_code)
+    parts = compute_phase1_parts(
+        fin,
+        quote,
+        industry,
+        weights=get_strategy(args.strategy),
+        include_chip=not getattr(args, "no_chip", False),
+    )
     total = compute_weighted_score(parts, args.strategy, regime=regime)
     return build_result_row(
         ResultRowContext(
@@ -144,6 +151,7 @@ def analyze_code_phase1(quote, args, finance_cache=None, regime=None):
                 "trend": 0,
             },
             industry=industry,
+            industry_standard=industry_standard,
             total=total,
             parts=parts,
             rejected=rejected,
@@ -151,25 +159,9 @@ def analyze_code_phase1(quote, args, finance_cache=None, regime=None):
     )
 
 
-def _apply_factor_normalization(rows, strategy, regime=None):
-    """对所有候选股的因子做 z-score 标准化并重新计算 score。"""
-    valid_rows = [r for r in rows if not r.get("rejected")]
-    if len(valid_rows) < 3:
-        return
-    # 情绪是参考列（0-100 绝对分，权重恒 0），不做分位归一化——归一化会把
-    # "绝对情绪强度"变成"截面分位"，且让缺失值误填成中性 50（此前
-    # --show-sentiment 恒显 50.0 常量列，零信息）。
-    keys = [k for k in get_factor_keys() if k != "sentiment"]
-    # 缺失因子必须保持缺失（None），不能预填 0：
-    # 预填 0 会让缺值股在分位数归一化中被排到该因子最低分位，
-    # 正是 v1.24.0 要修掉的"缺值当 0"缺陷——修复在归一化层做了，
-    # 但调用方预填后让该修复在生产路径上不可达。
-    parts_list = [{k: r.get(k) for k in keys} for r in valid_rows]
-    normed = normalize_factors_batch(parts_list)
-    for row, n in zip(valid_rows, normed):
-        for k in keys:
-            row[k] = round(n[k], 1)
-        row["score"] = round(compute_weighted_score(n, strategy, regime=regime), 1)
+def _apply_factor_normalization(rows, strategy, regime=None, industry_neutral=False):
+    """对所有候选股的因子做截面归一化并重新计算 score（委托共享实现）。"""
+    apply_factor_normalization(rows, strategy, regime=regime, industry_neutral=industry_neutral)
 
 
 def _apply_sector_momentum(rows: list, exclude: bool) -> list:
@@ -333,7 +325,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         t_p1 = _time.perf_counter()
         rows_p1 = [analyze_code_phase1(q, args, finance_cache, regime=regime) for q in quotes]
         if not args.no_normalize and len(rows_p1) >= 3:
-            _apply_factor_normalization(rows_p1, args.strategy, regime=regime)
+            _apply_factor_normalization(
+                rows_p1,
+                args.strategy,
+                regime=regime,
+                industry_neutral=getattr(args, "industry_neutral", False),
+            )
         # 先配对再排序，避免 sort 后 zip 将 quote 与错误 row 配对
         pairs = list(zip(quotes, rows_p1))
         pairs.sort(key=lambda qr: qr[1].get("score", 0), reverse=True)
@@ -362,7 +359,12 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             for q in top_quotes
         ]
         if not args.no_normalize and len(rows) >= 3:
-            _apply_factor_normalization(rows, args.strategy, regime=regime)
+            _apply_factor_normalization(
+                rows,
+                args.strategy,
+                regime=regime,
+                industry_neutral=getattr(args, "industry_neutral", False),
+            )
         t_p2 = _time.perf_counter() - t_p2
         t_total = _time.perf_counter() - t_pipeline_start
         phase_stats = {
@@ -385,11 +387,17 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         kline_cache, kline_warnings, not_ready_codes = prefetch_kline_after_close([q["code"] for q in quotes])
         data_warnings.extend(kline_warnings)
         quotes = _drop_not_ready_quotes(quotes, not_ready_codes)
+        # 事件因子延后到粗排短名单：主体因子先对全候选池打分（event 中性 50），
+        # 避免默认板块池单阶段逐票触发 event_score 的 N×6 次外部事件请求。
+        from types import SimpleNamespace
+
+        bulk_args = SimpleNamespace(**vars(args))
+        bulk_args.include_event = False
         rows = [
             analyze_code(
                 q,
                 args.strategy,
-                args,
+                bulk_args,
                 finance_cache,
                 regime=regime,
                 kline_cache=kline_cache,
@@ -397,7 +405,18 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
             for q in quotes
         ]
         if not args.no_normalize and len(rows) >= 3:
-            _apply_factor_normalization(rows, args.strategy, regime=regime)
+            _apply_factor_normalization(
+                rows,
+                args.strategy,
+                regime=regime,
+                industry_neutral=getattr(args, "industry_neutral", False),
+            )
+        # 短名单补齐真实事件分：Top × 3（至少 10 只，与两阶段 Phase 2 名额同口径）
+        enrich_deferred_event_scores(
+            rows,
+            args.strategy,
+            shortlist_size=max(int(getattr(args, "top", 10) or 10) * 3, 10),
+        )
         t_total = _time.perf_counter() - t_pipeline_start
         _cb("phase2", {"count": len(rows), "elapsed": t_total, "total": t_total})
 

@@ -8,8 +8,9 @@
 | --- | --- | --- |
 | `validation_status=in_sample` | 目前没有足够证据授予时间样本外认证 | 包括未运行、未达标及只有跨池检验的策略 |
 | `cross_pool_verified=true` | 已记录的股票池达到指标门槛，且实际成分通过重合度检查 | 不能据此判断不同时间区间的稳定性 |
-| `time_oos_verified=false` | 多股票脚本没有核验独立的时间留出区间 | 运行 `--walk-forward` 也不会自动修改策略注册状态 |
-| `oos_verified` | 保留给经过独立时间样本外验证的状态 | 当前跨池脚本不会授予此状态，旧文件中的标记也要复核 |
+| `time_oos_verified=true` | 结构化 `time_oos` 证据通过门禁：`--train-weights` 训练选参+冻结测试、至少 3 个互不重叠有效窗口、实际入池 ≥30 只、由逐窗收益复算的累计收益 >0 / 胜率 ≥50% / 夏普 >0、证据未过期（90 天） | 不能单独证明未来收益；股票池静态幸存者偏差与未标注的财报修订仍需披露 |
+| `time_oos_verified=false` | 没有可复核的时间样本外证据，或证据未通过/已过期 | 运行 `--walk-forward` 本身不会改写状态；须用 `scripts/dev/oos_time_refresh.py` 落盘结构化证据 |
+| `oos_verified` | 读取侧由结构化 `time_oos` 证据复算通过后授予 | 手写顶层字段、跨池通过或失败回测都不会授予；旧文件中的标记会被重算 |
 | `unknown` | 未注册策略 | 需先核对策略名称和实现 |
 
 从 `strategies.get_validation(name)` 读取最新判定。筛选和回测报告关注 `_validation_status`、`_validation_note` 及数据完整性。未记录的新策略按注册表默认值展示。禁止把样本内胜率用于宣传或推算未来上涨概率。
@@ -49,6 +50,28 @@
 2. 仅按训练窗扣费后复合收益选优。同分时优先保留先出现的候选，基准最先。若基准失败或有效候选少于两组，跳过该窗。胜出权重随后固定，在测试期运行一次。测试失败不会重新选参。
 3. 核对试验的真实起止日、有效候选和权重。财报最早于法定截止日和已知披露日中较晚者的次日可见。缺少可见财报的证券分别列在 `train_missing_finance_codes`、`test_missing_finance_codes`。日线口径不一致时中止该次试验。
 4. 训练模式不使用实时 ST 名单、市场权重叠加、情绪、事件和筹码快照。涨跌幅按板块估计，历史股票池、实际停牌和后续财务修订仍可能影响外推。测试结果不写入验证历史，不自动授予 `oos_verified`。
+
+### 时间样本外证据落盘（`scripts/dev/oos_time_refresh.py`）
+
+手工跑 `--walk-forward --train-weights` 只打印结果，不会自动修改策略注册状态。需要把一次可复核的时间样本外验证固化为证据时，使用：
+
+```bash
+# 先看计划与命令（不触网/不写文件）
+python3 scripts/dev/oos_time_refresh.py --dry-run -j
+# 对 large 池逐个策略跑 train 120 / test 60 × 3 个不重叠窗口
+python3 scripts/dev/oos_time_refresh.py --strategies balanced,quality_value,growth_momentum,defensive,turning_point,ma_volume_momentum \
+  --pool-type large --train-days 120 --test-days 60 --n-windows 3 --top 5
+```
+
+脚本调用 `scripts/backtest.py --walk-forward --train-weights -j`，把结果转成 `data/strategy_oos_validation.json` 中该策略的 `time_oos` 证据（逐窗测试日期、冻结权重、`oos_returns`、实际入池名单与指纹、汇总指标），再由读取侧 `evaluate_time_oos` 复算：
+
+- 要求 `--train-weights` 训练选参 + 冻结测试且 `weight_selection.status=complete`；
+- 至少 3 个有效窗口，测试段按日期严格递进且互不重叠，逐窗有有效收益；
+- 实际入池（所有窗口最小值）≥30 只，去重名单/数量与指纹一致；
+- 逐窗收益复算的累计收益、胜率、夏普与汇总字段一致（容差 0.05/0.15/0.05）；
+- 门槛：累计收益 >0、胜率 ≥50%、夏普 >0；证据有效期 90 天。
+
+通过时才写入 `oos_verified` / `time_oos_verified=true`；未通过仍记录证据但保持 `in_sample` 并在 `validation_note` 说明原因。写入 `pools` 跨池结果时保留已有 `time_oos` 证据并重新复核。静态股票池与未标注修订带来的偏差仍须披露，不能仅凭认证省略。
 
 ### 时间样本外试点（2026-12-14）
 

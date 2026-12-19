@@ -253,6 +253,15 @@ def test_default_still_runs_one_fixed_pair_per_window(market, monkeypatch):
     assert seen[0].eval_end_date == seen[1].eval_start_date
 
 
+def test_effective_universe_recorded_for_time_oos_evidence(market):
+    """walk-forward 结果记录实际入池名单/最小窗口规模，供时间 OOS 证据核对。"""
+    result = wf.run_walk_forward(replace(CONFIG, n_windows=2)).to_dict()
+    assert result["n_valid_windows"] == 2
+    assert result["effective_universe_codes"] == sorted(CODES)
+    assert result["effective_universe_size"] == len(CODES)
+    assert result["min_window_universe_size"] == len(CODES)
+
+
 def test_cli_opt_in_and_failed_exit(market, monkeypatch, capsys):
     args = ["backtest", "--codes", ",".join(CODES), "--top", "1", "--train-weights", "-j"]
     monkeypatch.setattr(sys, "argv", args)

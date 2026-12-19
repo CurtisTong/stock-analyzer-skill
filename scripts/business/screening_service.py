@@ -28,6 +28,7 @@ from common import (
     to_float,
 )
 from common.exceptions import DataNotReadyError, ValidationError
+from common.industry_taxonomy import canonical_industry
 from common.validators import validate_code
 from data import get_quotes, get_kline, get_finance
 from data.helpers import (
@@ -593,6 +594,9 @@ class AnalyzeContext:
     phase1: bool = False
     regime: str = "neutral"
     no_chip: bool = False
+    # 事件因子需逐票调用外部事件接口（每股最多 6 类），批量粗排时先跳过，
+    # 排序后由 enrich_deferred_event_scores 对短名单补齐（见 screening_pipeline）。
+    include_event: bool = True
 
 
 @dataclass
@@ -607,6 +611,8 @@ class ResultRowContext:
     total: float
     parts: dict
     rejected: list
+    # 申万一级近似行业（行业中性化/基准口径）；缺省由 build_result_row 兜底计算
+    industry_standard: str = ""
     # P1（2026-11-27 审查 §4.9）：硬过滤软警告必须在入选行可见。
     # 财务过期时 EPS<0/商誉超阈/质押超阈按设计降级为 warnings 而非 rejected，
     # 但原 ResultRowContext 没有 warnings 字段，只有 rejected 早退分支带 warnings
@@ -665,6 +671,9 @@ class ScreeningService:
         strategy: str = "balanced",
         filters: Optional[Dict[str, Any]] = None,
         envelope: bool = False,
+        normalize: bool = True,
+        industry_neutral: bool = False,
+        regime=None,
     ) -> List[Dict[str, Any]] | Dict[str, Any]:
         """
         选股筛选。
@@ -678,6 +687,11 @@ class ScreeningService:
                 判级复用 ``common.data_quality``（与 screener CLI 同一实现），
                 空结果/全失败按 CLI 的 ``no_data`` 语义落 ``data_quality.status=
                 failed``（见 :meth:`_screen_envelope`）。
+            normalize: 是否对 >=3 只有效结果做截面因子归一化并重算 score
+                （默认 True，与 CLI 管线 `_apply_factor_normalization` 同口径；
+                False 保留 raw 因子加权分，供需要原始分的调用方使用）。
+            industry_neutral: 归一化时是否按行业分组排名（小行业回退全样本）。
+            regime: 可选市场状态枚举；传入时与 CLI 一样应用 regime overlay。
 
         Returns:
             筛选结果列表（envelope=False）或信封 dict（envelope=True）
@@ -740,6 +754,15 @@ class ScreeningService:
             except Exception as e:
                 logger.warning(f"分析失败 {code}: {e}")
                 continue
+
+        # 与 CLI 管线同口径：>=3 只有效候选先做截面归一化再排序
+        if normalize:
+            apply_factor_normalization(
+                results,
+                strategy,
+                regime=regime,
+                industry_neutral=industry_neutral,
+            )
 
         # 排序
         results.sort(key=lambda r: r.get("score", 0), reverse=True)
@@ -834,6 +857,7 @@ class ScreeningService:
             ctx.code,
             fetcher_industry=quote_dict.get("industry", ""),
         )
+        industry_standard = canonical_industry(industry, quote_dict.get("name", ""), ctx.code)
 
         # 硬过滤
         rejected, filter_warnings = self._hard_filter(quote_dict, fin, ctx.filters, code=ctx.code)
@@ -848,7 +872,13 @@ class ScreeningService:
 
         # 计算因子得分（传入策略权重，跳过权重为 0 的因子）
         features = self._compute_features(ctx.code, ctx.kline_bars)
-        parts = compute_factor_parts(fin, quote_dict, features, industry, weights=get_strategy(ctx.strategy))
+        strategy_weights = get_strategy(ctx.strategy)
+        if not ctx.include_event:
+            # 事件因子延后到短名单补齐：此处权重置 0 使 compute_all_factors 跳过
+            # event_score（避免逐票网络请求）；compute_weighted_score 仍用原策略权重，
+            # 缺失的 event 自动按中性 50 计入，不影响量纲。
+            strategy_weights = {**strategy_weights, "event": 0.0}
+        parts = compute_factor_parts(fin, quote_dict, features, industry, weights=strategy_weights)
         if ctx.no_chip:
             parts["chip"] = 50
         # 情绪参考列（v1.26 阶段 1）：权重 0 不影响评分，只作参考
@@ -869,6 +899,7 @@ class ScreeningService:
                         fin=fin,
                         features=features,
                         industry=industry,
+                        industry_standard=industry_standard,
                         total=0,
                         parts=parts,
                         rejected=rejected,
@@ -885,6 +916,7 @@ class ScreeningService:
                 fin=fin,
                 features=features,
                 industry=industry,
+                industry_standard=industry_standard,
                 total=total,
                 parts=parts,
                 rejected=[],
@@ -1116,26 +1148,53 @@ def compute_factor_parts(fin, quote_dict, features, industry, weights=None):
 
 # 两阶段管线：
 # Phase 1（轻量快速筛选）：仅算不依赖 K 线的因子
-#   quality / valuation / liquidity / chip(static)
-# Phase 2（精准评分）：在 Phase 1 Top N×3 上补 K 线依赖因子
-#   momentum / volatility / dividend
+#   quality / valuation / liquidity（event 需外部网络请求，延后到 Phase 2）
+# Phase 2（精准评分）：在 Phase 1 Top N×3 上补 K 线依赖因子 + 事件因子
+#   momentum / volatility / dividend / event
 PHASE1_FACTORS = ("quality", "valuation", "liquidity", "chip")
-PHASE2_FACTORS = ("momentum", "volatility", "dividend")
+PHASE2_FACTORS = ("momentum", "volatility", "dividend", "event")
 
 
-def compute_phase1_parts(fin, quote_dict, industry: str, weights=None) -> dict:
+def compute_phase1_parts(
+    fin,
+    quote_dict,
+    industry: str,
+    weights=None,
+    include_chip: bool = True,
+) -> dict:
     """Phase 1：算 quality/valuation/liquidity/chip（不依赖 K 线）。
 
     适用于全市场 5000 只初筛，3-5 秒内完成。
     chip 使用静态评分（仅股东户数变化率，零网络开销）。
 
+    event 因子虽不依赖 K 线，但 ``event_score`` 每只股票会触发多类外部事件
+    接口请求，放进 Phase 1 会把"轻量粗筛"变成 N×6 次网络调用；因此 Phase 1
+    不计算事件分（缺失按中性 50 参与加权），Phase 2 对入围短名单再计算真实值。
+    ``include_chip=False``（``--no-chip``）时不请求筹码缓存，按中性 50 占位，
+    与 ``ScreeningService._analyze_stock`` 的 no_chip 语义保持一致。
+
     Args:
         weights: 策略权重 dict。传入时权重为 0 的因子跳过计算。
+        include_chip: 是否计算筹码因子（False 时按中性 50 占位）。
     """
     code = quote_dict.get("code", "")
-    parts = compute_phase_factors(1, fin, quote_dict, {}, industry, code, weights=weights)
-    # Phase 1 chip 使用静态评分
-    parts["chip"] = chip_score_static(code)
+    parts = compute_phase_factors(
+        1,
+        fin,
+        quote_dict,
+        {},
+        industry,
+        code,
+        weights=weights,
+        exclude={"event"},
+    )
+    chip_weighted = weights is None or weights.get("chip", 0) != 0
+    if chip_weighted:
+        if include_chip:
+            # Phase 1 chip 使用静态评分（仅股东户数变化率，零网络开销）
+            parts["chip"] = chip_score_static(code)
+        else:
+            parts["chip"] = 50.0
     return parts
 
 
@@ -1201,8 +1260,83 @@ def compute_weighted_score(parts, strategy, regime=None):
     return total_score
 
 
+def _rank_percentiles(pairs: list[tuple[int, float]]) -> dict[int, float]:
+    """截面分位数：rank / (m+1) × 100，同值取平均排名（ties）。"""
+    m = len(pairs)
+    if m == 0:
+        return {}
+    sorted_pairs = sorted(pairs, key=lambda x: x[1])
+    ranks: dict[int, float] = {}
+    i = 0
+    while i < m:
+        j = i
+        while j + 1 < m and sorted_pairs[j + 1][1] == sorted_pairs[i][1]:
+            j += 1
+        avg_rank = (i + 1 + j + 1) / 2
+        for idx in range(i, j + 1):
+            ranks[sorted_pairs[idx][0]] = avg_rank
+        i = j + 1
+    return {idx: max(0.0, min(100.0, rank / (m + 1) * 100)) for idx, rank in ranks.items()}
+
+
+def _normalize_global(parts_list: List[Dict[str, float]], keys: List[str]) -> List[Dict[str, float]]:
+    """全样本截面归一化（原有行为）：大样本分位数，小样本 MAD。"""
+    import statistics
+
+    n = len(parts_list)
+    use_quantile = n >= 30
+
+    # 缺失值（缺 key 或值为 None）不参与分布统计，归一化后填中性 50 —— 与
+    # compute_weighted_score 的"缺失因子按 50 处理"口径一致，避免缺值股被排到最低分位。
+    factor_values = {k: [p[k] for p in parts_list if p.get(k) is not None] for k in keys}
+
+    if use_quantile:
+        factor_ranks = {}
+        for k in keys:
+            pairs = [(i, p[k]) for i, p in enumerate(parts_list) if p.get(k) is not None]
+            factor_ranks[k] = _rank_percentiles(pairs)
+
+        out = []
+        for idx, p in enumerate(parts_list):
+            normed = dict(p)
+            for k in keys:
+                normed[k] = factor_ranks[k].get(idx, 50.0)
+            out.append(normed)
+        return out
+
+    # 小样本降级：MAD 标准化（仅基于非缺失值）
+    factor_medians: Dict[str, float] = {k: statistics.median(vals) for k, vals in factor_values.items() if vals}
+    factor_mads: Dict[str, Optional[float]] = {}
+    for k in keys:
+        vals = factor_values[k]
+        if not vals:
+            factor_mads[k] = None
+            continue
+        med = factor_medians[k]
+        mad = statistics.median([abs(v - med) for v in vals])
+        factor_mads[k] = mad if mad > 0 else 1.0
+
+    out = []
+    for p in parts_list:
+        normed = dict(p)
+        for k in keys:
+            x = p.get(k)
+            factor_mad = factor_mads[k]
+            if x is None or factor_mad is None:
+                # 缺失或该因子全截面缺失：中性 50
+                normed[k] = 50.0
+                continue
+            # MAD 标准化：50 + (x - median) / (1.4826 * MAD) * 15
+            z = (x - factor_medians[k]) / (1.4826 * factor_mad)
+            normed[k] = max(0.0, min(100.0, 50 + z * 15))
+        out.append(normed)
+    return out
+
+
 def normalize_factors_batch(
     parts_list: List[Dict[str, float]],
+    industries: Optional[List[str]] = None,
+    min_group_size: int = 5,
 ) -> List[Dict[str, float]]:
     """对一批股票因子做 cross-sectional 分位数归一化。
 
@@ -1216,12 +1350,19 @@ def normalize_factors_batch(
     解决问题：Z-score 的均值/标准差受极值影响，在 5000 只股票截面上
     个别财务异常股会压缩大多数股票的分差，导致区分度不足。
 
+    行业中性化（可选，参考 Barra/Qlib 的行业中性因子实践）：
+    传入 ``industries`` 时，对样本数 >= ``min_group_size`` 的行业内重新做分位
+    排名，使因子区分度反映"同业相对强弱"而非"哪个行业整体得分高"；小行业
+    （样本不足）回退全样本结果，缺失因子仍保持中性 50。默认不传时与旧行为一致。
+
     缺失值处理（v1.24.0）：缺 key 或值为 None（dividend/dcf/cyclical 数据
     不足时因子返回 None）不参与分布统计，归一化后统一填中性 50——与
     compute_weighted_score 的缺失兜底口径一致，避免缺值股被排到最低分位。
 
     Args:
         parts_list: 候选股因子 dict 列表
+        industries: 可选，与 parts_list 等长的行业标签列表（用于行业内中性化）
+        min_group_size: 行业内有效样本数下限，低于该值的行业回退全样本
 
     Returns:
         归一化后的因子 dict 列表（顺序与输入对应）
@@ -1231,84 +1372,127 @@ def normalize_factors_batch(
     # 单股时无 cross-sectional 信息可计算，跳过归一化
     if len(parts_list) < 2:
         return [dict(p) for p in parts_list]
-    import statistics
-
     keys = get_factor_keys()  # 从注册表自动获取
-    n = len(parts_list)
-    use_quantile = n >= 30  # 大样本用分位数，小样本用 MAD
+    out = _normalize_global(parts_list, keys)
 
-    # 缺失值（缺 key 或值为 None，如 dividend/dcf 数据不足时因子返回 None）
-    # 不参与分布统计，归一化后填中性 50 —— 与 compute_weighted_score 的
-    # "缺失因子按 50 处理"口径一致，避免缺值股被排到最低分位。
-    factor_values = {k: [p[k] for p in parts_list if p.get(k) is not None] for k in keys}
-
-    if use_quantile:
-        # 分位数归一化：rank / (m+1) * 100，m 为该因子非缺失样本数
-        # 使用平均排名处理 ties
-        factor_ranks = {}
-        for k in keys:
-            pairs = [(i, p[k]) for i, p in enumerate(parts_list) if p.get(k) is not None]
-            m = len(pairs)
-            if m == 0:
-                factor_ranks[k] = {}
-                continue
-            # 排序后建立 value -> rank 映射（ties 取平均排名）
-            sorted_pairs = sorted(pairs, key=lambda x: x[1])
-            ranks = {}
-            i = 0
-            while i < m:
-                j = i
-                # 找到所有相同值的索引
-                while j + 1 < m and sorted_pairs[j + 1][1] == sorted_pairs[i][1]:
-                    j += 1
-                # 平均排名（1-based）
-                avg_rank = (i + 1 + j + 1) / 2
-                for idx in range(i, j + 1):
-                    ranks[sorted_pairs[idx][0]] = avg_rank
-                i = j + 1
-            factor_ranks[k] = ranks
-
-        out = []
-        for idx, p in enumerate(parts_list):
-            normed = dict(p)
-            for k in keys:
-                if idx in factor_ranks[k]:
-                    # rank / (m+1) * 100 -> [0, 100] 范围
-                    m = len(factor_ranks[k])
-                    normed[k] = max(0.0, min(100.0, factor_ranks[k][idx] / (m + 1) * 100))
-                else:
-                    normed[k] = 50.0
-            out.append(normed)
+    if not industries or len(industries) != len(parts_list) or min_group_size < 2:
         return out
-
-    else:
-        # 小样本降级：MAD 标准化（仅基于非缺失值）
-        factor_medians: Dict[str, float] = {k: statistics.median(vals) for k, vals in factor_values.items() if vals}
-        factor_mads: Dict[str, Optional[float]] = {}
+    groups: dict[str, list[int]] = {}
+    for idx, industry in enumerate(industries):
+        groups.setdefault(str(industry or "默认"), []).append(idx)
+    for idxs in groups.values():
+        if len(idxs) < min_group_size:
+            continue
         for k in keys:
-            vals = factor_values[k]
-            if not vals:
-                factor_mads[k] = None
+            pairs = [(i, parts_list[i].get(k)) for i in idxs if parts_list[i].get(k) is not None]
+            if len(pairs) < 2:
                 continue
-            med = factor_medians[k]
-            mad = statistics.median([abs(v - med) for v in vals])
-            factor_mads[k] = mad if mad > 0 else 1.0
+            local_scores = _rank_percentiles(pairs)
+            for i, score in local_scores.items():
+                out[i][k] = score
+    return out
 
-        out = []
-        for p in parts_list:
-            normed = dict(p)
-            for k in keys:
-                x = p.get(k)
-                factor_mad = factor_mads[k]
-                if x is None or factor_mad is None:
-                    # 缺失或该因子全截面缺失：中性 50
-                    normed[k] = 50.0
-                    continue
-                # MAD 标准化：50 + (x - median) / (1.4826 * MAD) * 15
-                z = (x - factor_medians[k]) / (1.4826 * factor_mad)
-                normed[k] = max(0.0, min(100.0, 50 + z * 15))
-            out.append(normed)
-        return out
+
+def apply_factor_normalization(
+    rows: List[Dict[str, Any]],
+    strategy: str,
+    regime=None,
+    industry_neutral: bool = False,
+) -> None:
+    """对候选行做批量因子归一化并重算 score（就地修改 rows）。
+
+    与 CLI 管线共用同一实现：``run_screening`` 与 ``ScreeningService.screen``
+    都经由此函数，避免程序化入口与 CLI 排名口径分叉。
+    ``industry_neutral=True`` 时按行业分组排名（优先用申万一级近似
+    ``industry_standard``，缺失时回退 ``industry``；小行业回退全样本）。
+    """
+    valid_rows = [r for r in rows if not r.get("rejected")]
+    if len(valid_rows) < 3:
+        return
+    # 情绪是参考列（0-100 绝对分，权重恒 0），不做分位归一化——归一化会把
+    # "绝对情绪强度"变成"截面分位"，且让缺失值误填成中性 50（此前
+    # --show-sentiment 恒显 50.0 常量列，零信息）。
+    keys = [k for k in get_factor_keys() if k != "sentiment"]
+    # 缺失因子必须保持缺失（None），不能预填 0：
+    # 预填 0 会让缺值股在分位数归一化中被排到该因子最低分位，
+    # 正是 v1.24.0 要修掉的"缺值当 0"缺陷——修复在归一化层做了，
+    # 但调用方预填后让该修复在生产路径上不可达。
+    parts_list = [{k: r.get(k) for k in keys} for r in valid_rows]
+    industries = (
+        [str(r.get("industry_standard") or r.get("industry") or "综合") for r in valid_rows]
+        if industry_neutral
+        else None
+    )
+    normed = normalize_factors_batch(parts_list, industries=industries)
+    for row, n in zip(valid_rows, normed):
+        for k in keys:
+            row[k] = round(n[k], 1)
+        row["score"] = round(compute_weighted_score(n, strategy, regime=regime), 1)
+
+
+def enrich_deferred_event_scores(
+    rows: List[Dict[str, Any]],
+    strategy: str,
+    shortlist_size: int,
+    event_scorer=None,
+) -> List[Dict[str, Any]]:
+    """对粗筛短名单补齐事件因子分并重算总分（就地修改 rows）。
+
+    设计动机（投资/工程权衡）：``event_score`` 每只股票会触发最多 6 类外部事件
+    接口请求，但策略权重仅 0.05。单阶段默认路径若对全部候选逐票请求，会让
+    "轻量选股"退化为 N×6 次网络调用；改为：
+      1. 主体因子先把全候选池粗排（event 缺失按中性 50 计入）；
+      2. 只对排名前 ``shortlist_size`` 的有效候选补齐真实事件分；
+      3. 在既有总分上叠加 ``(event - 50) × event_weight``，事件分作为 0-100
+         绝对重叠层（短名单内不再做全样本分位排名，避免假装拥有全截面分布）。
+
+    事件取数失败/返回 None 时保持中性 50 不变，不阻断主流程；非短名单候选
+    保持原得分。返回原 rows（调用方随后统一排序/截断）。
+    """
+    valid = [r for r in rows if isinstance(r, dict) and not r.get("rejected")]
+    if not valid:
+        return rows
+    event_weight = float(get_strategy(strategy).get("event", 0.0) or 0.0)
+    if event_weight <= 0:
+        return rows
+    # 仅对包含因子评分的真实候选行生效；跳过测试/合成占位行（无因子列）
+    scored = [r for r in valid if any(k in r for k in ("quality", "valuation", "momentum", "liquidity"))]
+    if not scored:
+        return rows
+    scored.sort(key=lambda r: float(r.get("score", 0.0) or 0.0), reverse=True)
+    limit = max(int(shortlist_size or 0), 0)
+    shortlist = scored[:limit] if limit else scored
+    if not shortlist:
+        return rows
+
+    if event_scorer is None:
+        from strategies.factors.event import event_score as event_scorer  # type: ignore[no-redef]
+
+    def _safe_score(code: str):
+        try:
+            value = event_scorer(code)
+            if value is None:
+                return None
+            value = float(value)
+            return value if value == value else None  # NaN → 缺失
+        except Exception as exc:  # noqa: BLE001 - 单票事件取数失败不阻断整批
+            log_silent_fallback("business.screening_service.enrich_deferred_event_scores", exc)
+            return None
+
+    codes = list(dict.fromkeys(str(r.get("code")) for r in shortlist if r.get("code")))
+    if not codes:
+        return rows
+    from common import parallel_fetch_dict
+
+    event_scores = parallel_fetch_dict(codes, _safe_score, timeout=60, label="screener:event")
+    for row in shortlist:
+        value = event_scores.get(str(row.get("code")))
+        if value is None:
+            continue
+        row["event"] = round(float(value), 1)
+        base_score = float(row.get("score", 0.0) or 0.0)
+        row["score"] = round(base_score + (float(value) - 50.0) * event_weight, 1)
+    return rows
 
 
 def compute_weighted_score_with_norm(
@@ -1371,6 +1555,9 @@ def build_result_row(ctx: ResultRowContext):
     fin = ctx.fin
     features = ctx.features
     industry = ctx.industry
+    industry_standard = ctx.industry_standard or canonical_industry(
+        industry, quote_dict.get("name", ""), code
+    )
     total = ctx.total
     parts = ctx.parts
     rejected = ctx.rejected
@@ -1380,6 +1567,7 @@ def build_result_row(ctx: ResultRowContext):
         "name": quote_dict.get("name", ""),
         "board": bd,
         "industry": industry,
+        "industry_standard": industry_standard,
         "score": round(total, 1),
         "price": quote_dict.get("price"),
         "change_pct": quote_dict.get("change_pct"),
@@ -1458,6 +1646,8 @@ __all__ = [
     "compute_factor_parts",
     "compute_weighted_score",
     "normalize_factors_batch",
+    "apply_factor_normalization",
+    "enrich_deferred_event_scores",
     "compute_weighted_score_with_norm",
     "build_result_row",
     "analyze_code",

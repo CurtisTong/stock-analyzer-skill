@@ -7,6 +7,7 @@ A 股个股类型分类器。
 
 from common import to_float, board_type
 from common.exceptions.silent_fallback import log_silent_fallback
+from common.industry_taxonomy import SHENWAN_LEVEL1, canonical_industry  # noqa: F401 - re-export
 
 # ── 类型 → 推荐指标映射 ──
 

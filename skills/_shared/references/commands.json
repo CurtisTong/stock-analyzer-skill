@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T04:19:26Z",
+    "generated_at": "2026-12-19T05:16:10Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -3697,6 +3697,7 @@
         "--board-limit",
         "--exclude-board",
         "--no-normalize",
+        "--industry-neutral",
         "--no-regime",
         "--no-chip",
         "--show-sentiment",
@@ -3841,7 +3842,15 @@
           ],
           "required": false,
           "action": "store_true",
-          "help": "禁用因子 z-score 标准化（保留 V1 原始评分）"
+          "help": "禁用因子截面归一化（保留 V1 原始评分）"
+        },
+        {
+          "flags": [
+            "--industry-neutral"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "行业中性化：因子在行业内做截面分位归一化（行业样本<5回退全样本；需启用归一化）"
         },
         {
           "flags": [

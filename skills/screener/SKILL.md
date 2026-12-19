@@ -32,6 +32,7 @@ A 股选股策略系统：先排雷，再打分，最后给可执行跟踪清单
 --full-market     全市场模式（约 5000 只股票）
 --exclude-board   排除指定板块（默认排除北交所）
 --no-constraints  禁用组合约束（板块集中度 + 趋势降权）
+--industry-neutral 行业中性化：因子按申万一级近似行业做截面分位排名（行业有效样本 <5 回退全样本；需启用归一化）
 ```
 
 也可直接用自然语言触发，例如"按成长动量筛资源板块前 5 名"。
@@ -138,6 +139,10 @@ python3 scripts/screener.py --full-market --sector 创业板 --strategy growth_m
 - `--exclude-loss`：剔除 EPS<=0 标的
 
 策略含义详见 [`../_shared/references/strategies.md`](../_shared/references/strategies.md)。
+
+> 行业中性化（`--industry-neutral`）：在截面归一化时按申万一级近似行业（`industry_standard`，见 `common/industry_taxonomy.py`）分组排名，避免把"选行业"误当成"选个股"；小行业（有效样本 <5）回退全样本。原始行业仍保留在 `industry` 字段供阈值/展示使用。
+>
+> 延迟事件因子：单阶段默认路径与两阶段 Phase 1 粗筛均不逐票请求事件接口（`event` 缺失按中性 50 计入）；粗排后仅对 Top × 3（至少 10 只）短名单补齐真实事件分并叠加 `(event - 50) × event_weight`，事件取数失败保持中性不阻断。
 
 ### Step 2: 解释评分
 

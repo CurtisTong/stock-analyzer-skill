@@ -521,8 +521,10 @@ def validate_oos_file(
     1. 每个请求策略的每个请求池都有 ``validated_at``，且落在本次运行窗口内
        （防"写后未刷新，读到上一轮旧结果"）；
     2. 实际入池名单去重后与数量及非空指纹一致。
-    3. ``validation_status`` 保持 in_sample，``time_oos_verified`` 必须为 False。
-       按所有已记录池重算 ``cross_pool_verified``，误报和漏报都视为写侧不一致。
+    3. ``time_oos_verified`` / ``validation_status=oos_verified`` 只能由结构化
+       ``time_oos`` 证据复算得到（跨池核验不证明时间样本外表现）；其余策略
+       保持 ``in_sample`` 且 ``time_oos_verified=false``。按所有已记录池重算
+       ``cross_pool_verified``，误报和漏报都视为写侧不一致。
 
     Args:
         oos_path: 待校验 JSON 路径（测试注入 tmp_path）。
@@ -556,8 +558,11 @@ def validate_oos_file(
             continue
 
         status = entry.get("validation_status")
-        if status not in ALLOWED_STATUSES:
-            report.violations.append(f"[{strategy}] validation_status 非法：{status!r}（只允许 {ALLOWED_STATUSES}）")
+        time_status, time_note = _oos.evaluate_time_oos(entry.get("time_oos"))
+        time_expected = time_status == "time_oos_verified"
+        allowed_statuses = ("in_sample", "oos_verified") if time_expected else ALLOWED_STATUSES
+        if status not in allowed_statuses:
+            report.violations.append(f"[{strategy}] validation_status 非法：{status!r}（只允许 {allowed_statuses}）")
         else:
             report.statuses[strategy] = status
 
@@ -565,8 +570,11 @@ def validate_oos_file(
         time_oos = entry.get("time_oos_verified")
         if type(cross_pool) is not bool:
             report.violations.append(f"[{strategy}] cross_pool_verified 必须为布尔值")
-        if time_oos is not False:
-            report.violations.append(f"[{strategy}] time_oos_verified 必须为 false，跨池核验不证明时间样本外表现")
+        if type(time_oos) is not bool or time_oos is not time_expected:
+            detail = "跨池核验不证明时间样本外表现" if not time_expected else time_note
+            report.violations.append(
+                f"[{strategy}] time_oos_verified 必须为 {str(time_expected).lower()}，{detail}"
+            )
         if "error" in entry:
             report.violations.append(f"[{strategy}] 策略记录含回测错误")
 

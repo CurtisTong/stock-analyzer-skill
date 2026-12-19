@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Optional
 
+from common import normalize_quote_code
 from common.exceptions import DataNotReadyError
 from strategies import get_strategy
 
@@ -108,6 +109,11 @@ class WalkForwardResult:
     # 因 DataNotReadyError 被剔除出日期轴候选的票（不占用重试预算、不用旧 bar）。
     date_axis: dict = field(default_factory=dict)
     weight_selection: dict = field(default_factory=dict)
+    # 实际参与评估的股票池（各有效窗口 effective_universe_codes 并集）：
+    # 时间样本外证据需要可核对的真实入池名单（n_stocks 不能用请求数）。
+    effective_universe_codes: list = field(default_factory=list)
+    effective_universe_size: int = 0
+    min_window_universe_size: int = 0
 
     def to_dict(self) -> dict:
         """转为 dict 便于 JSON 序列化。"""
@@ -134,6 +140,9 @@ class WalkForwardResult:
             "windows": self.windows,
             "errors": self.errors,
             "date_axis": self.date_axis,
+            "effective_universe_codes": self.effective_universe_codes,
+            "effective_universe_size": self.effective_universe_size,
+            "min_window_universe_size": self.min_window_universe_size,
         }
         if self.config.universe_history:
             payload["config"]["universe_history"] = self.config.universe_history.mode
@@ -840,6 +849,17 @@ def _run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
                     result.errors.append(f"window {w}: {label}期存在无可见财报或财务来源降级，结果仅供核对")
 
         result.oos_returns.extend(oos_returns)
+        # 记录本窗真实入池名单（优先 OOS 报告，缺失时回退 IS 报告；引擎会返回
+        # effective_universe_codes）。时间 OOS 证据据此校验池规模与指纹。
+        window_codes = oos_result.get("effective_universe_codes") or is_result.get("effective_universe_codes") or []
+        window_members = sorted({normalize_quote_code(c) for c in window_codes if c})
+        if window_members:
+            result.effective_universe_codes = sorted(
+                set(result.effective_universe_codes) | set(window_members)
+            )
+            result.effective_universe_size = len(result.effective_universe_codes)
+            if not result.min_window_universe_size or len(window_members) < result.min_window_universe_size:
+                result.min_window_universe_size = len(window_members)
         # IS 指标改为**汇总后**计算（原先逐窗口算夏普再取算术平均）。
         # IS 与 OOS 必须同口径才可比：OOS 是全窗口期收益拼接后算一次夏普，
         # 若 IS 用"各窗口夏普的算术平均"（= mean of Sharpes），两者差异既来自
