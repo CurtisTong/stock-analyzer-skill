@@ -76,6 +76,7 @@
 - **data**: unify fetch failover guards and clean up fetch design
 - **experts**: harden calibration scoring, statistics, and sync merge
 - **screener**: harden data quality and factor scoring
+- **screener**: close review findings and restore CI gates
 
 ### Changed
 - remove notification push module
