@@ -66,6 +66,7 @@
 - **research**: 增加多步研究可重放运行记录
 - **valuation**: 增加确定性估值计算与校验脚本
 - **rsi**: harden validation pipeline and add expanded pool
+- **rsi**: add scheduled refresh and auto config apply
 
 ### Fixed
 - **sector**: handle dict-shaped eastmoney diff in sector summary
