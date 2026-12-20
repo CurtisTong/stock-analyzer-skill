@@ -46,6 +46,8 @@ packages = []
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["scripts"]
+# 外部 monitor 脚本集成测试依赖仓库外目录，默认不收集；需要时显式按文件路径运行。
+norecursedirs = ["external_monitor", "*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv"]
 addopts = "-ra --strict-markers"
 markers = [
     "unit: 纯函数/单类单元测试",

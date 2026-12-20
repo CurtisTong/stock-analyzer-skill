@@ -271,6 +271,7 @@ def envelope(
     quote_evidence: QuoteEvidence | None = None,
     failed: Sequence[str] = (),
     degraded: Sequence[str] = (),
+    validated_fallback: Sequence[str] = (),
     row_stats: Mapping[str, tuple[int, int]] | None = None,
     data_time: str | None = None,
     staleness_ttl: int | None = None,
@@ -290,6 +291,9 @@ def envelope(
         failed: 入口已判定的失败域（如 ``result["data_failed"]``），优先于字段探测。
         degraded: 入口已判定"域有值但不可信"的降级域（如部分标的价格 <=0），
             与降级链发现的降级域合并，不重复。
+        validated_fallback: 已由入口按域质量校验（复权/新鲜度/字段完整性）确认可用的
+            备用源域。命中降级链时仅记录 ``fallback_domains`` 并保留结论强度，
+            不进入 ``degraded_domains``；未声明的域仍按"走降级源"收紧结论。
         row_stats: {域: (缺失行数, 总行数)}——有行级事实时，missing/degraded 会带上
             missing_rows/total_rows，首行按"缺 N/M 只"渲染（域级计数对使用者没有意义）。
         data_time: 数据自身时间（ISO）；不传则取 payload 的 ``fetch_time``/``data_time``，
@@ -306,6 +310,8 @@ def envelope(
     data: dict[str, Any] = dict(payload)
     missing: list[str] = []
     degraded_domains = list(dict.fromkeys(domain for domain in degraded if domain in required))
+    validated_ok = {str(domain) for domain in validated_fallback if domain in required}
+    fallback_domains: list[str] = []
     checked_iso = checked_at or _now()
     checked_dt = _market_wall(checked_iso)
     resolved_time = data_time or _payload_time(data)
@@ -361,11 +367,15 @@ def envelope(
         if winner:
             winners[domain] = winner
         if providers or domain in degraded_domains:
-            if domain not in degraded_domains:
-                degraded_domains.append(domain)
-            for key in field_map.get(domain, ()):
-                if key not in degraded_fields:
-                    degraded_fields.append(key)
+            if domain in validated_ok and domain not in degraded_domains:
+                if domain not in fallback_domains:
+                    fallback_domains.append(domain)
+            else:
+                if domain not in degraded_domains:
+                    degraded_domains.append(domain)
+                for key in field_map.get(domain, ()):
+                    if key not in degraded_fields:
+                        degraded_fields.append(key)
 
     # 陈旧判级（P0-4c）：数据有值但太旧，等同"来自降级源"——值保留、结论收紧。
     # 只对 quote 域生效：财务/K 线的 fetch_time 是取数时刻而非数据所属期间，
@@ -423,6 +433,7 @@ def envelope(
         "degraded": [_entry(d) for d in degraded_domains],
         "missing_domains": list(missing),
         "degraded_domains": degraded_domains,
+        "fallback_domains": fallback_domains,
         "row_counts": {d: {"missing_rows": int(m), "total_rows": int(t)} for d, (m, t) in stats.items() if t},
         "degraded_fields": degraded_fields,
         "sources": sources,
@@ -849,6 +860,9 @@ def render_header(data_quality: Mapping[str, Any] | None) -> str:
         count = f"{total_rows - miss_rows}/{total_rows} {label}" if total_rows else f"{total}/{total}"
         src_text = f"数据源 {src}" if src else "数据源 未记录"
         parts = [f"> 数据完整性：{STATUS_OK} {count}", src_text]
+        fallback = list(dq.get("fallback_domains") or [])
+        if fallback:
+            parts.append("备用源 " + "、".join(fallback))
         if stamp:
             parts.append(stamp)
         parts.append(checked)

@@ -157,7 +157,7 @@ def _read_regime_state() -> dict:
     """读取 scripts/data/regime_state.json，返回 (regime, updated_at, age_minutes)。
 
     regime_state.json 实际是权重快照，regime 字段可能不存在；
-    age_minutes 用于在 health_report 中判断数据是否过期（> 1h 提示 /market full）。
+    age_minutes 用于判断快照是否过期（> 1h 仅提示数据未记录/过期，不再引导无效命令）。
     """
     from datetime import timezone
     from pathlib import Path
@@ -514,13 +514,15 @@ def health_report(
     # M3 真实 regime 读取
     regime_info = _read_regime_state()
     regime_age = regime_info.get("age_minutes")
-    if regime_age is None or regime_age > 60:
+    if regime_age is None:
+        regime_hint = "未记录最新市场状态；需要时运行 /market quick 查看（不影响报价与持仓核对）"
+    elif regime_age > 60:
         regime_hint = (
-            f"regime_state.json 数据缺失或过期 {regime_age} 分钟，"
-            f"建议先 /market full 拉取最新市场状态（market_anchor 输出更准）"
+            f"regime_state 已过期 {regime_age} 分钟；"
+            "需要时运行 /market quick 查看最新市场状态（不影响报价与持仓核对）"
         )
     else:
-        regime_hint = f"regime_state.json 更新于 {regime_age} 分钟前，" f"建议先 /market full 拉取最新市场状态"
+        regime_hint = f"regime_state 更新于 {regime_age} 分钟前（仅作参考，需要时用 /market quick 复核）"
 
     # M4 动态 screener_hint：基于真实 industry 最大值
     industry_dist = concentration.get("details", {}).get("industry", {})

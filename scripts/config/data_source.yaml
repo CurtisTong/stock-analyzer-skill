@@ -3,6 +3,8 @@
 # 读取并覆盖代码默认值）。数字越大优先级越高。
 # 配置生效口径：风控面分组/冷却阈值每次调用动态读取；其余优先级/超时/重试/熔断/限流/TTL
 # 在进程启动后首次初始化即缓存为单例，修改 YAML 后需重启进程生效（不是运行期热更新）。
+# 重试口径：多源故障转移链已提供跨源重试，quote/kline 单源 retry 设为 1（单次尝试，
+# 快速切换下一源），避免主源超时 3 次拖慢冷启动；财务主源可重试 2 次。
 
 # 行情数据源优先级 (数字越大优先级越高)
 quote_sources:
@@ -10,19 +12,19 @@ quote_sources:
     priority: 10
     enabled: true
     timeout: 10
-    retry: 3
+    retry: 1
 
   eastmoney:
     priority: 8
     enabled: true
     timeout: 10
-    retry: 3
+    retry: 1
 
   xueqiu:
     priority: 8
     enabled: true
     timeout: 10
-    retry: 2
+    retry: 1
 
   pytdx:
     priority: 4
@@ -39,19 +41,19 @@ quote_sources:
     priority: 5
     enabled: true
     timeout: 10
-    retry: 2
+    retry: 1
 
   ths:
     priority: 3
     enabled: true
     timeout: 10
-    retry: 2
+    retry: 1
 
   efinance:
     priority: 3
     enabled: true
     timeout: 15
-    retry: 2
+    retry: 1
 
   akshare:
     priority: 2
@@ -86,6 +88,7 @@ kline_sources:
     priority: 0
     enabled: true
     timeout: 15
+    retry: 1
     max_datalen: 1024
 
   # P0-2 收口 (2026-11-27 review §4.2)：pytdx 不支持复权（返回不复权数据，
@@ -99,6 +102,7 @@ kline_sources:
     priority: 0.5
     enabled: true
     timeout: 5
+    retry: 1
     max_datalen: 800
     # 局域网通达信端口直连，K 线全市场 + 历史回溯深度大
     # 需要：pip install pytdx + 本地通达信客户端开启 7709 端口
@@ -109,36 +113,42 @@ kline_sources:
     priority: 8
     enabled: true
     timeout: 15
+    retry: 1
     max_datalen: 500
 
   tencent:
     priority: 6
     enabled: true
     timeout: 15
+    retry: 1
     max_datalen: 500
 
   efinance:
     priority: 4
     enabled: true
     timeout: 20
+    retry: 1
     max_datalen: 500
 
   akshare:
     priority: 3
     enabled: true
     timeout: 30
+    retry: 1
     max_datalen: 500
 
   tushare:
     priority: 2
     enabled: true
     timeout: 30
+    retry: 1
     max_datalen: 500
 
   baostock:
     priority: 1
     enabled: true
     timeout: 30
+    retry: 1
     max_datalen: 500
     # P1-1: baostock 匿名登录按 IP 限流，触发后封 IP（几小时到 24 小时恢复）。
     # 不支持 multiprocessing（spawn 子进程无法继承 login 态），只能单进程顺序执行。
@@ -150,6 +160,7 @@ kline_sources:
     priority: 2
     enabled: true
     timeout: 30
+    retry: 1
     max_datalen: 500
     # 跨市场 K 线：处理 us:（美股）和 hk:（港股）前缀代码
     # 需要安装 yfinance 包：pip install yfinance>=0.2
@@ -160,7 +171,7 @@ finance_sources:
     priority: 10
     enabled: true
     timeout: 15
-    retry: 3
+    retry: 2
 
   akshare:
     priority: 3

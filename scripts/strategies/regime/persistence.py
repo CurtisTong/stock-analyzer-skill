@@ -3,7 +3,7 @@
 复用 portfolio/_file_utils.py 的 atomic_write（原子写入 + 文件锁）。
 复用 macro_indicators.py 的 TTL 过期模式。
 
-状态文件：scripts/data/regime_state.json
+状态文件：scripts/data/regime_state.json（运行时生成，不入库）
 TTL：7 天（覆盖任何假期周，包括国庆黄金周）
 """
 

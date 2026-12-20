@@ -75,6 +75,13 @@
 - **scheduler**: complete P0-P1 slot owners, snapshot reuse, and content push
 
 ### Fixed
+- **data_quality**: clean K 线经备用源提供时以 `fallback_domains` 披露并保留结论强度，避免单源故障切换误杀技术面/综合评分
+- **portfolio**: 移除过期的入库 `regime_state.json` 与指向 `/market full` 的无效提示，未记录/过期状态改为如实说明
+- **monitor**: `--cleanup` 消费 `cache.max_size`/`cache.max_age` 并按文件数上限回收超限缓存
+- **sources**: quote/kline 单源重试收敛为 1 次、财务主源 2 次，并放宽个股并行等待窗口，避免主源超时抽干故障转移预算
+- **scheduler**: 新增 18:45 `calibration` 槽位，自动结算到期专家预测并更新校准库
+- **packaging**: 外部 monitor 集成测试移出默认收集；明确定时调度脚本仅随仓库 runner 运行、不进入 npm skill 分发包
+- **docs**: 同步产品架构版本、测试数量与调度文档
 - **sector**: handle dict-shaped eastmoney diff in sector summary
 - **dev**: allow gitignored runtime files in allowed-tools audit
 - **data**: unify fetch failover guards and clean up fetch design

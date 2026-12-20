@@ -569,7 +569,7 @@ class TestRegimeHint:
         report = pm.health_report(quotes={})
         assert "regime" in report
         assert "age_minutes" in report["regime"]
-        # 当前 regime_state.json 实际过期（~24000 分钟）
+        # regime_state.json 不入库；有文件时为 int，否则 None
         # 不会断言具体值，但应该返回 int 或 None
         assert report["regime"]["age_minutes"] is None or isinstance(report["regime"]["age_minutes"], int)
 
@@ -578,6 +578,15 @@ class TestRegimeHint:
         monkeypatch.setattr("portfolio.health_report._read_regime_state", lambda: {"age_minutes": 61})
         report = PortfolioManager().health_report(quotes={})
         assert "过期" in report["regime_hint"]
+        assert "/market full" not in report["regime_hint"]
+
+    def test_regime_hint_missing_is_honest(self, monkeypatch):
+        """未记录状态时不编造过期分钟，也不引导不会回写文件的命令。"""
+        monkeypatch.setattr("portfolio.health_report._read_regime_state", lambda: {"age_minutes": None})
+        report = PortfolioManager().health_report(quotes={})
+        assert "未记录最新市场状态" in report["regime_hint"]
+        assert "/market quick" in report["regime_hint"]
+        assert "/market full" not in report["regime_hint"]
 
 
 class TestScreenerHintDynamic:

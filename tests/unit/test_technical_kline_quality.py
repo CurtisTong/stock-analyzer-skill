@@ -120,3 +120,27 @@ def test_intraday_bars_may_repeat_a_calendar_date(tech_mod, monkeypatch):
     bars[1]["day"] = "2026-12-15 11:30:00"
     monkeypatch.setattr(tech_mod, "stale_trading_days", partial(tech_mod.stale_trading_days, today=date(2026, 12, 15)))
     assert tech_mod._build_kline_quality(bars, scale=60)["degraded"] == []
+
+
+def test_validated_fallback_kline_keeps_score(tech_mod, monkeypatch, capsys):
+    """备用源 K 线通过复权/新鲜度校验时，只披露 fallback_domains，不拦截技术结论。"""
+    bars = _bars(last_day="2026-12-15")
+    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: None)
+    monkeypatch.setattr(tech_mod, "fetch_kline", lambda *a: bars)
+    monkeypatch.setattr(tech_mod, "fetch_batch", lambda *a: [{"price": 10.0, "source": "tencent"}])
+    monkeypatch.setattr(
+        "common.data_quality._chain_events",
+        lambda domain, code=None: (
+            [{"provider": "eastmoney", "name": "东财", "event": "error", "detail": "NetworkError"}]
+            if domain == "kline"
+            else []
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["technical.py", "sh600000", "-j"])
+    tech_mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["data_quality"]["status"] == "ok"
+    assert out["data_quality"]["fallback_domains"] == ["kline"]
+    assert out["data_quality"]["degraded_domains"] == []
+    assert out["data_quality"]["conclusions_allowed"] is True
+    assert out["score"] is not None and out["features"]

@@ -18,6 +18,7 @@
   - 18:30 `post_review`（复用 15:05 快照）
 - 快照消费：`data/close_snapshot.py` 结构/新鲜度校验；`market_anchor.py --from-close-snapshot` 复用同日快照；`TARGET_DATE` 历史日误用显式拒绝。
 - 推送：`webhook.py` 告警/内容双通道，`--push` 只负责告警；内容通道 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 可选。
+- 2026-12-20 体检修复：K 线备用源通过质量校验时仅以 `fallback_domains` 披露、不再误杀技术面/综合评分；清理过期入库 `regime_state.json` 与死路提示；quote/kline 单源重试收敛降低冷启动延迟；18:45 `calibration` 槽位自动结算到期专家预测；外部 monitor 测试移出默认收集；明确调度脚本仅随仓库 runner 运行（npm 仅分发 skill 运行时入口）；文档版本与测试数字同步。
 
 ## P0 / 阻塞项（需用户数据或凭据）
 
@@ -67,4 +68,4 @@
 
 | 日期 | 事项 |
 | --- | --- |
-| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项 |
+| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项；完成体检 P1/P2 代码修复与回归测试 |

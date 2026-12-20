@@ -47,8 +47,8 @@ README、产品架构和用户指南以本文为准。最近修订于 2026-12-14
 ## 六、依据与证据
 
 - 40 fetcher 故障转移（核心链 38），统计口径见[产品架构](product-architecture.md)。
-- 5000+ 项自动化测试覆盖行情、策略和持仓行为，分布于 328 个测试文件。
-- `pytest --collect-only` 实测 5613 项，2026-12-19。收集数量不表示全部通过。
+- 5000+ 项自动化测试覆盖行情、策略和持仓行为，分布于 331 个测试文件。
+- `pytest --collect-only` 实测 5766 项，2026-12-20。收集数量不表示全部通过。
 
 2026-12-14 用修复后的引擎实跑双池复验（60 日、每期 5 日、top 5；default 224 只、large 54 只）。五个策略两池累计收益均为负，全部保持 `in_sample`；`turning_point` 无有效调仓期，未写入记录。large 池 balanced 与 ma_volume_momentum 胜率 50.0%，但累计收益仍为负，不构成验证通过。详见[策略验证](strategy-validation.md)与[历史记录](../data/strategy_oos_validation.json)。
 

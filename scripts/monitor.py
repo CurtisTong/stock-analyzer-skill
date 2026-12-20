@@ -316,10 +316,15 @@ def main() -> None:
         else:
             print(format_sources_table(sources_info))
     elif args.cleanup:
-        from common.cache import cleanup_by_size, cleanup_tmp_files
+        from common.cache import _effective_cache_limits, cleanup_by_count, cleanup_by_size, cleanup_tmp_files
 
+        max_files, max_age = _effective_cache_limits()
         cleanup_tmp_files()
-        cleaned = cache_cleanup() + cleanup_by_size(max_size_mb=500)
+        cleaned = (
+            cache_cleanup(max_age_seconds=max_age)
+            + cleanup_by_size(max_size_mb=500)
+            + cleanup_by_count(max_files=max_files)
+        )
         # review §4.11：此前 -j 只覆盖真健康检查/cache/sources 三条分支，
         # --cleanup 在 JSON 模式下仍打中文行（"接受却忽略"）。补齐 JSON 分支。
         if args.log_json:

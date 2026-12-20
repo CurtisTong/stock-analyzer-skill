@@ -6,7 +6,7 @@
 
 > 版本：v1.38.0 | 更新日期：2026-12-15（架构事实核对）
 >
-> **历史注记（v1.16.0 重构）**：finance 域 完成（删除 7 个死字段 + 全量 Optional[float]=None + 多字段零值检测 + get_finance() 返 (records, FinanceMeta) 元组 + 全局 RateLimiter + 429 退避 + 主板/科创板/北交所披露 board_overrides）；tests 框架重构（分 5 层：unit / contracts / integration / e2e / fixtures）；止损破位 breakdown 信号新增；skill schema 清理（删除 `.agents/skills/` 陈旧副本、`.claude/.codex` git 跟踪遗留、sector/market 失效路径修正）；近 40 个 [Unreleased] 区块合并。详见 [CHANGELOG.md](../CHANGELOG.md)。当前版本能力见 [§6.1](#61-当前版本v13312026-11-21)。
+> **历史注记（v1.16.0 重构）**：finance 域 完成（删除 7 个死字段 + 全量 Optional[float]=None + 多字段零值检测 + get_finance() 返 (records, FinanceMeta) 元组 + 全局 RateLimiter + 429 退避 + 主板/科创板/北交所披露 board_overrides）；tests 框架重构（分 5 层：unit / contracts / integration / e2e / fixtures）；止损破位 breakdown 信号新增；skill schema 清理（删除 `.agents/skills/` 陈旧副本、`.claude/.codex` git 跟踪遗留、sector/market 失效路径修正）；近 40 个 [Unreleased] 区块合并。详见 [CHANGELOG.md](../CHANGELOG.md)。当前版本能力见 [§6.1](#61-当前版本v13802026-12-15)。
 
 ---
 
@@ -373,9 +373,9 @@ flowchart LR
 
 ## 六、产品路线图
 
-### 6.1 当前版本（v1.33.1，2026-11-21）
+### 6.1 当前版本（v1.38.0，2026-12-15）
 
-| 能力域              | v1.33.1 已交付                                                                                                  |
+| 能力域              | v1.38.0 已交付                                                                                                  |
 | ------------------- | --------------------------------------------------------------------------------------------------------------- |
 | 数据源              | 40 个实测 fetcher 类（对外口径 38）× 12 数据域；雪球/同花顺；yfinance 美股；pytdx 局域网；板块 akshare→东财→ETF 降级 |
 | 分析引擎            | 五层分析（基本面/估值/技术/板块/风险收益）；缠论 9 模块；技术面 MACD/KDJ/BOLL/RSI/MA                            |
@@ -385,9 +385,9 @@ flowchart LR
 | 监控                | 数据源健康检查与缓存状态（`scripts/monitor.py`）；消息推送能力已移除                                            |
 | 回测                | 成交净值、回撤与基准对照，权重优化和滚动验证。多池按实际入池名单检查重合度，跨池达标仍保持 `in_sample` |
 | 风控                | ST/退市/商誉/质押/涨跌停过滤；集中度 15% 单股 30% 单行业；时间止损；极端预案                                    |
-| 文档/质量           | 12 skill；mdBook 文档站；CI 防漂移门禁（版本/元数据/契约）；测试 3300+（2026-11-21 审查记录 3365 passed / 12 skipped）；零外部依赖 |
+| 文档/质量           | 12 skill；mdBook 文档站；CI 防漂移门禁（版本/元数据/契约）；测试 5700+（2026-12-20 全量 5753 passed / 0 skipped，13 项 network 标记未运行）；零外部依赖（核心脚本 stdlib + PyYAML） |
 
-### 6.2 规划中（v1.33.1+）
+### 6.2 规划中（v1.38.0+）
 
 | 功能          | 优先级 | 预计    | 状态                      |
 | ------------- | ------ | ------- | ------------------------- |
@@ -490,4 +490,4 @@ flowchart LR
 
 ---
 
-_文档版本管理：本文档由**产品专家**主审（见 [INDEX.md §6](INDEX.md#6-文档维护责任)），随项目版本更新；架构事实核对日期 2026-11-22。数据源数量、专家数量、CLI / JSON 契约变更时须同步修订本文。_
+_文档版本管理：本文档由**产品专家**主审（见 [INDEX.md §6](INDEX.md#6-文档维护责任)），随项目版本更新；架构事实核对日期 2026-12-20。数据源数量、专家数量、CLI / JSON 契约变更时须同步修订本文。_

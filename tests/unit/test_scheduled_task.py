@@ -340,6 +340,7 @@ def test_premarket_slot_is_registered():
         "backtest",
         "factor_ic",
         "post_review",
+        "calibration",
     ], f"实际 {names}"
     task = next(t for t in st.TASKS if t.name == "premarket")
     assert task.at == "08:45"
@@ -501,6 +502,7 @@ def test_slots_config_valid_and_tasks_derived():
         "backtest",
         "factor_ic",
         "post_review",
+        "calibration",
     ]
     assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
     assert len(set(names)) == len(names), "槽位名必须唯一"
@@ -516,6 +518,7 @@ def test_slots_config_valid_and_tasks_derived():
             "backtest",
             "factor_ic",
             "post_review",
+            "calibration",
         ]
     )
     assert [t.name for t in st.build_tasks(slots)] == expected_tasks

@@ -102,7 +102,7 @@ def fetch_stock_bundle(code: str, kline_scale: int = 240, kline_len: int = 120) 
     ) as e:
         logger.warning("获取行情失败 %s: %s", code, e)
     try:
-        result["kline"] = f_k.result(timeout=30)
+        result["kline"] = f_k.result(timeout=60)
     except (
         TimeoutError,
         ConnectionError,
@@ -113,7 +113,7 @@ def fetch_stock_bundle(code: str, kline_scale: int = 240, kline_len: int = 120) 
     ) as e:
         logger.warning("获取K线失败 %s: %s", code, e)
     try:
-        result["finance"] = f_f.result(timeout=30)
+        result["finance"] = f_f.result(timeout=60)
     except (
         TimeoutError,
         ConnectionError,

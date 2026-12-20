@@ -137,3 +137,15 @@ def test_read_only_diagnostics_never_clean_cache(monitor_cli, monkeypatch, tmp_p
     else:
         monitor_cli.main()
         json.loads(capsys.readouterr().out)
+
+
+def test_cleanup_consumes_configured_limits_and_count(monitor_cli, monkeypatch, capsys):
+    """--cleanup 消费 YAML 的 max_age/max_size，并按文件数上限回收超限缓存。"""
+    monkeypatch.setattr(monitor_cli, "cache_cleanup", lambda max_age_seconds=0: 1)
+    monkeypatch.setattr("common.cache.cleanup_tmp_files", lambda: 0)
+    monkeypatch.setattr("common.cache.cleanup_by_size", lambda **kwargs: 1)
+    monkeypatch.setattr("common.cache.cleanup_by_count", lambda max_files=0: 2)
+    monkeypatch.setattr("common.cache._effective_cache_limits", lambda: (1000, 604800))
+    monkeypatch.setattr(sys, "argv", ["monitor.py", "--cleanup", "-j"])
+    monitor_cli.main()
+    assert json.loads(capsys.readouterr().out) == {"cleaned_files": 4}

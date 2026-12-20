@@ -123,6 +123,7 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 17:00 | OOS 回测 | 策略 | 15min | 落 scripts/data/scheduled/backtest.json，不推送 |
 | 17:30 | 因子 IC | 策略 | 5min | 落 scripts/data/scheduled/factor_ic.json，不推送 |
 | 18:30 | 盘后复盘 | 宏观 | 10min | 复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数 |
+| 18:45 | 专家预测校准 | 策略 | 5min | 结算到期专家预测并更新校准库；无到期预测时幂等跳过，无真实样本时不改权重 |
 <!-- END GENERATED: slots -->
 
 ## 7. 槽位归属表（一个槽只允许一个内容 owner）
@@ -150,6 +151,7 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 17:00 | OOS 回测 | runner（策略回测） | `backtest`（scheduled_job 落盘，不发群） | `{date}__backtest__1700` |
 | 17:30 | 因子 IC | runner（因子 IC） | `factor_ic`（scheduled_job 落盘，不发群） | `{date}__factor_ic__1730` |
 | 18:30 | 盘后复盘 | runner（盘后复盘） | `post_review`（读取 15:05 快照落盘/按需推内容） | `{date}__post_review__1830` |
+| 18:45 | 专家预测校准 | runner（专家校准） | `calibration`（到期预测结算与校准落盘，不发群） | `{date}__calibration__1845` |
 <!-- END GENERATED: owners -->
 
 **当前结论**：DSH 全部 active 调度已清空（2026-12-19 核验
@@ -165,8 +167,9 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
   **不接任何业务槽位**，空跑一天只打日志（`--push` 默认关）。
 - **P1**：无持仓依赖的槽位已接入 runner：07:20 `overnight_external`、08:45
   `premarket`、15:05 `close_snapshot`、16:30 `screener`、17:00 `backtest`、
-  17:30 `factor_ic`、18:30 `post_review`；策略类槽位经 `scripts/dev/scheduled_job.py`
-  落 `scripts/data/scheduled/<name>.json`。09:30/14:30/15:10 受 `portfolio.json`
+  17:30 `factor_ic`、18:30 `post_review`、18:45 `calibration`；策略类槽位经
+  `scripts/dev/scheduled_job.py` 落 `scripts/data/scheduled/<name>.json`（`calibration`
+  用 `--quiet` 单行摘要写 `.out`，并结算到期预测）。09:30/14:30/15:10 受 `portfolio.json`
   与条件单输入前提阻塞，保持 `not_connected`，不得在数据就绪前接入。
 - 前提：`scripts/data/portfolio.json` 尚未就绪，09:30 / 14:30 / 15:10 目前只能跑
   条件单，不得写依赖持仓的逻辑。
@@ -178,6 +181,8 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
   不会被执行，避免 runner 抢内容权。
 - 文档槽位表由 `python3 scripts/dev/gen_scheduling_docs.py` 生成并 `--check` 校验，
   禁止手改受管区域。
+- 分发边界：调度 runner / 槽位脚本属于仓库本地运维工具，只在仓库环境运行，
+  不进入 npm skill 分发包（npm 仅携带 skill 运行时入口、包初始化与市场时钟）。
 - **定时调度 ≠ 交互 skill 调度**：launchd runner 执行确定性脚本（不加载 SKILL.md、
   不依赖会话模型、不读用户上下文）；交互 skill 仅在用户会话中按描述/命令触发。
   两套机制不共享触发入口、不互相调用，内容 owner 交接遵循 §7 的硬规则。

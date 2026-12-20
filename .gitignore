@@ -68,6 +68,7 @@ scripts/data/premarket_card.md
 scripts/data/scheduled/
 scripts/data/post_review_card.md
 scripts/data/post_review_card.json
+scripts/data/regime_state.json
 scripts/data/overnight_external.md
 scripts/data/overnight_external.json
 scripts/data/premarket_card.json

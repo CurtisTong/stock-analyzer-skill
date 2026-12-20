@@ -263,6 +263,8 @@ def main():
         required=("quote", "kline"),
         failed=failed,
         degraded=degraded,
+        # K 线本身通过复权/新鲜度/完整度校验时，备用源故障切换只披露不拦截结论。
+        validated_fallback=("kline",) if "kline" not in failed + degraded else (),
         reported_sources={"quote": str(quote.get("source") or ""), "kline": kline_quality["source"]},
         conclusion_keys=("score",),
         code=code,

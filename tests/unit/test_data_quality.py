@@ -456,3 +456,73 @@ class TestStaleness:
             staleness_ttl=900,
         )
         assert "数据 2026-11-27T09:50" in dq.render_header(out["data_quality"])
+
+
+class TestValidatedFallback:
+    """备用源故障切换：入口已完成域质量校验时只披露，不拦截结论。"""
+
+    def test_validated_fallback_discloses_without_blocking(self, monkeypatch):
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: (
+                [{"provider": "eastmoney", "name": "东财", "event": "error", "detail": "NetworkError"}]
+                if domain == "kline"
+                else []
+            ),
+        )
+        out = dq.envelope(
+            {"price": 12.3, "kline": [1, 2], "score": 88},
+            required=("quote", "kline"),
+            field_map={"quote": ("price",), "kline": ("kline",)},
+            conclusion_keys=("score",),
+            validated_fallback=("kline",),
+        )
+        d = out["data_quality"]
+        assert d["status"] == "ok"
+        assert d["degraded_domains"] == []
+        assert d["fallback_domains"] == ["kline"]
+        assert d["sources"]["kline"] == ["eastmoney"]
+        assert d["conclusions_allowed"] is True
+        assert out["score"] == 88 and out["kline"] == [1, 2]
+        assert "备用源 kline" in dq.render_header(d)
+
+    def test_unvalidated_fallback_still_degrades(self, monkeypatch):
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: (
+                [{"provider": "eastmoney", "name": "东财", "event": "error", "detail": ""}] if domain == "kline" else []
+            ),
+        )
+        out = dq.envelope(
+            {"price": 12.3, "kline": [1, 2], "score": 88},
+            required=("quote", "kline"),
+            field_map={"quote": ("price",), "kline": ("kline",)},
+            conclusion_keys=("score",),
+        )
+        d = out["data_quality"]
+        assert d["status"] == "degraded"
+        assert d["degraded_domains"] == ["kline"]
+        assert d["fallback_domains"] == []
+        assert d["conclusions_allowed"] is False and out["score"] is None
+
+    def test_validated_fallback_does_not_override_explicit_degradation(self, monkeypatch):
+        monkeypatch.setattr(
+            dq,
+            "_chain_events",
+            lambda domain, code=None: [{"provider": "eastmoney", "event": "error"}] if domain == "kline" else [],
+        )
+        out = dq.envelope(
+            {"price": 12.3, "kline": [1, 2], "score": 88},
+            required=("quote", "kline"),
+            field_map={"quote": ("price",), "kline": ("kline",)},
+            conclusion_keys=("score",),
+            degraded=("kline",),
+            validated_fallback=("kline",),
+        )
+        d = out["data_quality"]
+        assert d["status"] == "degraded"
+        assert d["degraded_domains"] == ["kline"]
+        assert d["fallback_domains"] == []
+        assert d["conclusions_allowed"] is False and out["score"] is None

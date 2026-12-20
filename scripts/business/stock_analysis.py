@@ -113,6 +113,7 @@ def with_data_quality(
         conclusion_keys=("score", "technical", "chan", "advice", "buy_signals", "sell_signals", "position_advice"),
         degraded=degraded,
         failed=failed,
+        validated_fallback=("kline",) if "kline" not in failed + degraded else (),
         reported_sources=reported_sources,
         quote_evidence=quote_evidence,
         events={"quote": []} if "quote" in failed else None,
@@ -211,7 +212,7 @@ def _analyze(
     f_index = ex.submit(get_quote, "sh000001")
 
     try:
-        quote = f_quote.result(timeout=15)
+        quote = f_quote.result(timeout=30)
     except Exception as e:
         logger.warning("获取行情失败 %s: %s", code, e)
         result["data_warnings"].append(f"⚠ 行情数据获取失败（{type(e).__name__}），以下分析可能不完整")
@@ -228,7 +229,7 @@ def _analyze(
             # v1.24.0 数据血缘：拼降级事件链（谁失败、为什么切）
             _attach_fallback_details(result, "quote", code=code, evidence=getattr(quote, "evidence", None))
     try:
-        kline = f_kline.result(timeout=30)
+        kline = f_kline.result(timeout=60)
     except Exception as e:
         logger.warning("获取K线失败 %s: %s", code, e)
         result["data_warnings"].append(f"⚠ K线数据获取失败（{type(e).__name__}），技术面分析将跳过")
@@ -254,7 +255,7 @@ def _analyze(
         # （is_degraded/degraded_fields）与财报过期信息在业务层蒸发，
         # 导致 stock.py 的 data_quality 信封恒 status=ok / conclusions_allowed=true，
         # 同一份财报在 screener 会降级、在 stock 不会。
-        finance_result = f_finance.result(timeout=45) if f_finance else None
+        finance_result = f_finance.result(timeout=60) if f_finance else None
         if isinstance(finance_result, tuple) and len(finance_result) == 2:
             finance, finance_meta = finance_result
         else:
@@ -277,7 +278,7 @@ def _analyze(
     # 大盘指数行情（不再用个股 quote 当指数 quote）
     index_quote = None
     try:
-        index_quote = f_index.result(timeout=15)
+        index_quote = f_index.result(timeout=30)
     except Exception as e:
         logger.debug("获取大盘指数行情失败: %s", e)
 
