@@ -73,6 +73,7 @@
 - **scheduler**: complete follow-up gates, probe wiring, and eval workflow
 - **scheduler**: hand off close snapshot slot to runner
 - **scheduler**: complete P0-P1 slot owners, snapshot reuse, and content push
+- **scheduler**: wire holdings-based intraday slots
 
 ### Fixed
 - **scheduler**: 接入 09:30 `gap_check` / 14:30 `tail_decision` / 15:10 `stop_review` 持仓类槽位，读取真实持仓与可选条件单，只读落盘并遵守数据护栏
