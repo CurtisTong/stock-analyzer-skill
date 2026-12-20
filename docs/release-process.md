@@ -227,6 +227,7 @@ git push origin main --tags                            # 触发 Release workflow
 | `403 cannot publish over previously published version` | 该版本已存在 | 正常保护；补发走 §4（会跳过 publish） |
 | `provenance attestation` 缺失 | `id-token: write` 缺失 / 仓库私有 | 补权限；私有仓库无法生成 provenance |
 | npm 有包、但 GitHub Release 缺失 | 旧版工作流里后置校验因 registry 传播延迟假红，Release job 被跳过（2026-12-09 实际发生） | 在失败 run 点 **Re-run failed jobs**（会重跑 publish + 被跳过的 Release）；或重新 dispatch（npm 已有版本会自动只补 Release） |
+| 发布后校验 `发布后校验失败：registry 上找不到` 但 npm 页面已有包 | registry 边缘传播慢于 2 分钟（v1.39.0 实测；publish 与 GitHub Release 已成功） | 工作流等待窗口已放宽到约 5 分钟；历史失败 run 可 Re-run failed jobs，或忽略该后置校验红点并核对 npm/GitHub Release 实际产物 |
 | OIDC 已配置但仍 403/404 | Trusted publisher 的 **Allowed actions** 未勾选 `npm publish`（2026-09-03 后新建默认只允许 stage publish） | 到包 Settings → Trusted publishing 编辑，勾选直接发布 |
 | 刚配好 trusted publisher 却一直失败 | 超过 **2 天**首次发布期限，配置已过期 | 删除重建，并在 2 天内完成首次发布 |
 

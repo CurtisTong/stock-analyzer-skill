@@ -347,8 +347,9 @@ jobs:
           set -euo pipefail
           PKG_NAME=$(node -p "require('./package.json').name")
           found=0
-          for i in $(seq 1 12); do
-            # 版本级端点比 packument 传播更快；两条路径任一可见即算成功
+          for i in $(seq 1 30); do
+            # 版本级端点比 packument 传播更快；两条路径任一可见即算成功。
+            # v1.39.0 实测 registry 边缘传播超过 2 分钟，等待窗口放宽到约 5 分钟。
             if curl -fsS --max-time 10 "https://registry.npmjs.org/${PKG_NAME}/${PKG_VERSION}" >/dev/null 2>&1; then
               found=1
               break
@@ -360,7 +361,7 @@ jobs:
             sleep 10
           done
           if [ "$found" -ne 1 ]; then
-            echo "::error::发布后校验失败：registry 上找不到 ${PKG_NAME}@${PKG_VERSION}（已等待约 2 分钟）"
+            echo "::error::发布后校验失败：registry 上找不到 ${PKG_NAME}@${PKG_VERSION}（已等待约 5 分钟）"
             exit 1
           fi
           echo "::notice::registry 校验通过：${PKG_NAME}@${PKG_VERSION}"
