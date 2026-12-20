@@ -28,6 +28,8 @@ jobs:
       - name: 跑全量测试（unit + integration + contracts + e2e + dispatch）
         shell: bash
         # 2026-12-04：--timeout 从 60 放宽到 180（与 nightly-network 同口径）。
+        # 2026-12-20：v1.39.0 发布时 py3.11 在 180s 超时（RSI canonical 闭环本地 ~41s，
+        # 共享 runner 叠加 xdist/覆盖率后放大），放宽到 300s，避免发版被慢用例误杀。
         # 共享 runner 上 subprocess 型用例（CLI 聚合/RSI 闭环）被放大，60s 会把
         # 慢测试判超时，--maxfail=10 累计后整个 job 中止（test job 三版本持续红、
         # 单次 ~10 分钟）；实测同命令在 ubuntu 单跑 rc=0（最慢 36.6s）。
@@ -39,7 +41,7 @@ jobs:
             -q \
             --maxfail=10 \
             -m "not network" \
-            --timeout=180 \
+            --timeout=300 \
             -n auto \
             --durations=10 \
             --cov=scripts --cov=experts \
