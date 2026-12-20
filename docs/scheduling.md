@@ -115,10 +115,10 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 07:20 | 隔夜外盘 | 宏观 | 3min | 美股/VIX 可选源失败只标注 degraded，不阻塞后续槽位 |
 | 08:00 | 上一交易日兜底 | runner | 5min | 必须早于 08:45 |
 | 08:45 | 盘前策略卡 | 宏观 | 5min | DSH active=0 已核验；runner 接管盘前策略卡，数据缺失显式降级 |
-| 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | quote 带不出宽度；portfolio.json 就绪前只能跑条件单，暂不接 runner |
-| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min | portfolio.json 就绪前只能跑条件单，暂不接 runner |
+| 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | 读取 portfolio.json 持仓/自选、可选 conditional_orders.json 与市场宽度；只读提醒，不写持仓、不代下单 |
+| 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min | 读取真实持仓与行情复核日内波动/止损距离/条件单触发；只读，不写持仓、不代下单 |
 | 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧调度已清空 |
-| 15:10 | 止损复核 | 操盘 | 10min | 与条件单判定分开；portfolio.json 就绪前暂不接 runner |
+| 15:10 | 止损复核 | 操盘 | 10min | 成本纪律线 -5% / 止损参考线 -8% 与条件单触发复核；与条件单判定分开，只读，不写持仓、不代下单 |
 | 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底 |
 | 17:00 | OOS 回测 | 策略 | 15min | 落 scripts/data/scheduled/backtest.json，不推送 |
 | 17:30 | 因子 IC | 策略 | 5min | 落 scripts/data/scheduled/factor_ic.json，不推送 |
@@ -143,10 +143,10 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 07:20 | 隔夜外盘 | runner（隔夜外盘） | `overnight_external`（隔夜外盘落盘/按需推内容） | `{date}__overnight_external__0720` |
 | 08:00 | 上一交易日兜底 | runner（兜底机制） | 通用兜底（不作为独立内容槽） | `{date}__backfill_prev_day__0800` |
 | 08:45 | 盘前策略卡 | runner（盘前策略卡） | `premarket`（盘前策略卡落盘/按需推内容；DSH 旧调度已清空并移交） | `{date}__premarket__0845` |
-| 09:30 | 跳空检查 + breadth | 待定（需 portfolio.json/条件单输入） | 未接（前提未就绪） | `{date}__gap_check__0930` |
-| 14:30 | 尾盘决策 + breadth | 待定（需 portfolio.json/条件单输入） | 未接（前提未就绪） | `{date}__tail_decision__1430` |
+| 09:30 | 跳空检查 + breadth | runner（跳空检查） | `gap_check`（跳空检查+条件单/breadth 落盘，不发群） | `{date}__gap_check__0930` |
+| 14:30 | 尾盘决策 + breadth | runner（尾盘复核） | `tail_decision`（尾盘复核+条件单/breadth 落盘，不发群） | `{date}__tail_decision__1430` |
 | 15:05 | 收盘快照（合并 job） | runner（收盘快照） | `close_snapshot`（合并快照落盘；DSH 旧调度已移除并移交） | `{date}__close_snapshot__1505` |
-| 15:10 | 止损复核 | 待定（需 portfolio.json） | 未接（前提未就绪） | `{date}__stop_review__1510` |
+| 15:10 | 止损复核 | runner（止损复核） | `stop_review`（收盘后成本口径止损复核落盘，不发群） | `{date}__stop_review__1510` |
 | 16:30 | 全池选股 | runner（策略选股） | `screener`（scheduled_job 落盘，不发群） | `{date}__screener__1630` |
 | 17:00 | OOS 回测 | runner（策略回测） | `backtest`（scheduled_job 落盘，不发群） | `{date}__backtest__1700` |
 | 17:30 | 因子 IC | runner（因子 IC） | `factor_ic`（scheduled_job 落盘，不发群） | `{date}__factor_ic__1730` |
@@ -155,24 +155,26 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 <!-- END GENERATED: owners -->
 
 **当前结论**：DSH 全部 active 调度已清空（2026-12-19 核验
-`~/.dsh/storages/schedule.json` active=0）。08:45 盘前策略卡与 15:05 收盘快照
-内容权均已移交 runner（`runner_state=owner`）：
+`~/.dsh/storages/schedule.json` active=0）。08:45 盘前策略卡、15:05 收盘快照与
+持仓类槽位内容权均已移交 runner（`runner_state=owner`）：
 - 08:45 `premarket` 执行 `scripts/dev/premarket_card.py`，落 `scripts/data/premarket_card.{json,md}`；
-- 15:05 `close_snapshot` 执行 `scripts/dev/close_snapshot.py`，落 `scripts/data/close_snapshot.json`。
+- 15:05 `close_snapshot` 执行 `scripts/dev/close_snapshot.py`，落 `scripts/data/close_snapshot.json`；
+- 09:30/14:30/15:10 执行 `gap_check.py` / `tail_decision.py` / `stop_review.py`，只读真实 `portfolio.json` 与可选 `conditional_orders.json`，落 `scripts/data/<slot>.{json,md}`。
 其余槽位在归属定死前 runner 一律不接；交接前仍须先停旧 owner 调度。
 
 ## 8. 分期
 
 - **P0（本提交）**：`is_trading_day()`、runner、幂等+锁、退出码与日志、本文件。
   **不接任何业务槽位**，空跑一天只打日志（`--push` 默认关）。
-- **P1**：无持仓依赖的槽位已接入 runner：07:20 `overnight_external`、08:45
-  `premarket`、15:05 `close_snapshot`、16:30 `screener`、17:00 `backtest`、
-  17:30 `factor_ic`、18:30 `post_review`、18:45 `calibration`；策略类槽位经
-  `scripts/dev/scheduled_job.py` 落 `scripts/data/scheduled/<name>.json`（`calibration`
-  用 `--quiet` 单行摘要写 `.out`，并结算到期预测）。09:30/14:30/15:10 受 `portfolio.json`
-  与条件单输入前提阻塞，保持 `not_connected`，不得在数据就绪前接入。
-- 前提：`scripts/data/portfolio.json` 尚未就绪，09:30 / 14:30 / 15:10 目前只能跑
-  条件单，不得写依赖持仓的逻辑。
+- **P1**：槽位已接入 runner：07:20 `overnight_external`、08:45 `premarket`、
+  09:30 `gap_check`、14:30 `tail_decision`、15:05 `close_snapshot`、15:10 `stop_review`、
+  16:30 `screener`、17:00 `backtest`、17:30 `factor_ic`、18:30 `post_review`、
+  18:45 `calibration`；策略类槽位经 `scripts/dev/scheduled_job.py` 落
+  `scripts/data/scheduled/<name>.json`（`calibration` 用 `--quiet` 单行摘要写 `.out`，
+  并结算到期预测）。持仓类槽位读取真实 `scripts/data/portfolio.json`（不入库），
+  找不到或回退示例持仓时 exit 2 `DATA-NOT-READY`，不使用示例数据冒充真实持仓。
+- 前提：真实 `scripts/data/portfolio.json` 已就绪；条件单输入为可选文件
+  `scripts/data/conditional_orders.json`，未配置时跳过条件单评估并在报告中明示。
 
 ## 9. 定时槽位配置化与交互 skill 边界
 
@@ -215,3 +217,33 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 - **次日兜底边界**：`close_snapshot` 与 `premarket_card` 不支持历史日重建，
   其 `backfill_at` 保持 null；若误以 `TARGET_DATE=上一交易日` 运行会显式报错，
   禁止用次日现价冒充 T 日快照。其余支持历史口径的槽位再启用 `backfill_at`。
+
+## 10. 持仓类槽位与条件单口径
+
+- **脚本**：`scripts/dev/position_slot.py` 共享只读快照；`gap_check.py`（09:30）、
+  `tail_decision.py`（14:30）、`stop_review.py`（15:10）分别落盘
+  `scripts/data/<slot>.{json,md}`。三者均不写持仓、不代下单、不生成交易指令，
+  Markdown 首行使用 `data_quality` 信封；行情全部缺失/示例持仓返回 exit 2，
+  部分缺失/降级时保留事实并令 `conclusions_allowed=false`。
+- **成本口径**（与 `portfolio/health_report.py` 一致）：成本纪律线 `cost × 0.95`
+  （-5%）；止损参考线 `cost × 0.92`（-8%）。跳空幅度
+  `(今开 - 昨收) / 昨收 × 100`，绝对值 ≥3% 提示；尾盘当日涨跌幅绝对值 ≥5% 或距
+  止损参考线 ≤3% 进入复核清单。
+- **条件单输入**（可选，`scripts/data/conditional_orders.json`，不入库）：
+
+```json
+{
+  "version": 1,
+  "orders": [
+    {"id": "o1", "code": "sh600989", "side": "sell",
+     "trigger": "lte", "price": 18.40, "qty": 500, "note": "止损观察"}
+  ]
+}
+```
+
+  `side` 仅 `buy`/`sell`，`trigger` 仅 `lte`/`gte`，`price` 必须 >0，`qty` 可选且 >0。
+  文件不存在视为未配置；格式错误时报告明示错误并停止评估条件单，不猜测触发。
+- **自选目标价**：`watchlist[].target_buy` / `target_sell` 仅做价位到达提示，沿用
+  portfolio health 的 `reached_buy`/`reached_sell` 语义，不构成买卖指令。
+- **市场宽度**：`gap_check` / `tail_decision` 调用 `market_breadth.get_market_breadth`；
+  上游失败时只记录 `breadth_error`，不阻断持仓检查，不伪造宽度数值。

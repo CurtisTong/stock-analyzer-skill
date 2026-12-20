@@ -75,6 +75,7 @@
 - **scheduler**: complete P0-P1 slot owners, snapshot reuse, and content push
 
 ### Fixed
+- **scheduler**: 接入 09:30 `gap_check` / 14:30 `tail_decision` / 15:10 `stop_review` 持仓类槽位，读取真实持仓与可选条件单，只读落盘并遵守数据护栏
 - **eval**: 触发评估真实 runner 改用 `stream-json` + `--tools Skill --max-turns 1`，支持解析多行事件与 max-turns 非零退出码；澄清 `stock-help`/`backtest` 的命令参数用法边界
 - **data_quality**: clean K 线经备用源提供时以 `fallback_domains` 披露并保留结论强度，避免单源故障切换误杀技术面/综合评分
 - **portfolio**: 移除过期的入库 `regime_state.json` 与指向 `/market full` 的无效提示，未记录/过期状态改为如实说明

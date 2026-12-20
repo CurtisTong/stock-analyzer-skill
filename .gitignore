@@ -68,6 +68,12 @@ scripts/data/premarket_card.md
 scripts/data/scheduled/
 scripts/data/post_review_card.md
 scripts/data/post_review_card.json
+scripts/data/gap_check.json
+scripts/data/gap_check.md
+scripts/data/tail_decision.json
+scripts/data/tail_decision.md
+scripts/data/stop_review.json
+scripts/data/stop_review.md
 scripts/data/regime_state.json
 scripts/data/overnight_external.md
 scripts/data/overnight_external.json

@@ -22,10 +22,9 @@
 
 ## P0 / 阻塞项（需用户数据或凭据）
 
-- [ ] **09:30 `gap_check` / 14:30 `tail_decision` / 15:10 `stop_review` 接入**
-  - 阻塞：`scripts/data/portfolio.json` 不存在，且条件单输入未定义；当前按规则保持 `not_connected`，禁止提前接管。
-  - 解除条件：提供真实持仓/账户数据与条件单口径；随后为每个槽位明确内容 owner、脚本、deadline、回退与测试，再在 `scheduling.yaml` 增加 `runner_command` 并从 `not_connected` 切为 `owner`。
-  - 验收：dry-run tick、幂等键、数据护栏（`conclusions_allowed=false` 不生成仓位/交易结论）、`gen_scheduling_docs --check` 通过。
+- [x] **09:30 `gap_check` / 14:30 `tail_decision` / 15:10 `stop_review` 接入（2026-12-20）**
+  - 真实持仓 `scripts/data/portfolio.json` 已就绪（不入库）；新增共享 `scripts/dev/position_slot.py` 与三个只读槽位脚本，`scheduling.yaml` 三个槽位均切为 `owner` 并配置 `runner_command`/deadline/回退；条件单口径定义为可选 `scripts/data/conditional_orders.json`（见 `docs/scheduling.md §10`），未配置时明示跳过。
+  - 验收：新增 `tests/unit/test_position_slots.py` 覆盖跳空/尾盘/止损/条件单/示例持仓拒绝/格式错误；`tests/unit/test_scheduled_task.py` 覆盖槽位配置与 `gen_scheduling_docs --check`；`conclusions_allowed=false` 时仅列事实不生成交易结论。
 - [x] **真实触发评估（本机 Claude Code + OpenCode Go，2026-12-20）**
   - 本机通过 Claude Code CLI 接入 OpenCode Go（`stream-json` + `--tools Skill --max-turns 1`）实跑 validation；首轮 19/20，修正 `stock-help`/`backtest` description 边界后复跑 20/20。
   - 若需 nightly 自动化，仍需在 GitHub 仓库配置 secret `ANTHROPIC_API_KEY`（或等价网关配置）并手动触发 `.github/workflows/skill-eval-nightly.yml`。

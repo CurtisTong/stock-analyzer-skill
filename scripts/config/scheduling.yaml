@@ -49,27 +49,27 @@ slots:
     title: "跳空检查 + breadth"
     who: "操盘/宏观"
     slot_minutes: 5
-    content_owner: "待定（需 portfolio.json/条件单输入）"
-    runner_state: not_connected
-    runner_note: "未接（前提未就绪）"
-    runner_command: null
+    content_owner: "runner（跳空检查）"
+    runner_state: owner
+    runner_note: "`gap_check`（跳空检查+条件单/breadth 落盘，不发群）"
+    runner_command: ["scripts/dev/gap_check.py"]
     deadline: "10:00"
     require_data_date: false
     backfill_at: null
-    notes: "quote 带不出宽度；portfolio.json 就绪前只能跑条件单，暂不接 runner"
+    notes: "读取 portfolio.json 持仓/自选、可选 conditional_orders.json 与市场宽度；只读提醒，不写持仓、不代下单"
   - name: tail_decision
     at: "14:30"
     title: "尾盘决策 + breadth"
     who: "操盘/宏观"
     slot_minutes: 5
-    content_owner: "待定（需 portfolio.json/条件单输入）"
-    runner_state: not_connected
-    runner_note: "未接（前提未就绪）"
-    runner_command: null
+    content_owner: "runner（尾盘复核）"
+    runner_state: owner
+    runner_note: "`tail_decision`（尾盘复核+条件单/breadth 落盘，不发群）"
+    runner_command: ["scripts/dev/tail_decision.py"]
     deadline: "15:00"
     require_data_date: false
     backfill_at: null
-    notes: "portfolio.json 就绪前只能跑条件单，暂不接 runner"
+    notes: "读取真实持仓与行情复核日内波动/止损距离/条件单触发；只读，不写持仓、不代下单"
   - name: close_snapshot
     at: "15:05"
     title: "收盘快照（合并 job）"
@@ -88,14 +88,14 @@ slots:
     title: "止损复核"
     who: "操盘"
     slot_minutes: 10
-    content_owner: "待定（需 portfolio.json）"
-    runner_state: not_connected
-    runner_note: "未接（前提未就绪）"
-    runner_command: null
+    content_owner: "runner（止损复核）"
+    runner_state: owner
+    runner_note: "`stop_review`（收盘后成本口径止损复核落盘，不发群）"
+    runner_command: ["scripts/dev/stop_review.py"]
     deadline: "15:30"
-    require_data_date: false
+    require_data_date: true
     backfill_at: null
-    notes: "与条件单判定分开；portfolio.json 就绪前暂不接 runner"
+    notes: "成本纪律线 -5% / 止损参考线 -8% 与条件单触发复核；与条件单判定分开，只读，不写持仓、不代下单"
   - name: screener
     at: "16:30"
     title: "全池选股"

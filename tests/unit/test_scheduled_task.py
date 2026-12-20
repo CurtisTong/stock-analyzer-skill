@@ -335,7 +335,10 @@ def test_premarket_slot_is_registered():
     assert names == [
         "overnight_external",
         "premarket",
+        "gap_check",
+        "tail_decision",
         "close_snapshot",
+        "stop_review",
         "screener",
         "backtest",
         "factor_ic",
@@ -513,7 +516,10 @@ def test_slots_config_valid_and_tasks_derived():
         == [
             "overnight_external",
             "premarket",
+            "gap_check",
+            "tail_decision",
             "close_snapshot",
+            "stop_review",
             "screener",
             "backtest",
             "factor_ic",
@@ -547,7 +553,7 @@ def test_validate_slots_rejects_duplicate_and_invalid_ownership():
     with pytest.raises(ValueError, match="时点重复"):
         st.validate_slots([probe, dup_time])
 
-    unowned = dict(st.SLOTS[3], runner_command=["scripts/quote.py"])
+    unowned = dict(probe, name="planned", runner_state="not_connected", runner_command=["scripts/quote.py"])
     with pytest.raises(ValueError, match="不应配置 runner_command"):
         st.validate_slots([unowned])
 
@@ -595,7 +601,7 @@ def test_main_slots_lists_all_planned_slots(capsys):
     out = capsys.readouterr().out
     assert "close_snapshot" in out
     assert "screener" in out
-    assert "not_connected" in out
+    assert "owner" in out
     assert "mechanism" in out
 
 
