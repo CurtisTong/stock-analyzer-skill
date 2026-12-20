@@ -7,7 +7,8 @@
   - 正例：目标 skill 被调用；负例：目标 skill 不被调用。
 
 离线模式 --check-dataset 只校验结构/覆盖，不调用模型或网络。
-真实 runner 需要本机有 `claude` CLI（`claude -p <query> --output-format json`）。
+真实 runner 需要本机有 `claude` CLI（`claude -p <query> --output-format stream-json`，
+只挂载 Skill 工具并限制 1 轮，避免触发后继续执行耗时的业务脚本）。
 """
 
 from __future__ import annotations
@@ -102,10 +103,39 @@ def is_skill_invoked(payload: object, target: str) -> bool:
     return False
 
 
+def parse_claude_output(stdout: str) -> object | None:
+    """解析 Claude Code 输出：兼容单 JSON（旧版）与 stream-json 多行事件。"""
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError:
+        pass
+    events = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events or None
+
+
 def run_query(claude_bin: str, query: str, target: str, timeout: int) -> bool:
     try:
         proc = subprocess.run(
-            [claude_bin, "-p", query, "--output-format", "json"],
+            [
+                claude_bin,
+                "-p",
+                query,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--max-turns",
+                "1",
+                "--tools",
+                "Skill",
+            ],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -113,11 +143,10 @@ def run_query(claude_bin: str, query: str, target: str, timeout: int) -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    if proc.returncode != 0:
-        return False
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
+    # --max-turns 1 在已捕获 tool_use 事件后可能以非零码结束（error_max_turns）；
+    # 触发判定只看事件流中是否出现目标 Skill 调用，认证/启动失败仍解析不到 tool_use。
+    payload = parse_claude_output(proc.stdout)
+    if payload is None:
         return False
     return is_skill_invoked(payload, target)
 

@@ -75,6 +75,7 @@
 - **scheduler**: complete P0-P1 slot owners, snapshot reuse, and content push
 
 ### Fixed
+- **eval**: 触发评估真实 runner 改用 `stream-json` + `--tools Skill --max-turns 1`，支持解析多行事件与 max-turns 非零退出码；澄清 `stock-help`/`backtest` 的命令参数用法边界
 - **data_quality**: clean K 线经备用源提供时以 `fallback_domains` 披露并保留结论强度，避免单源故障切换误杀技术面/综合评分
 - **portfolio**: 移除过期的入库 `regime_state.json` 与指向 `/market full` 的无效提示，未记录/过期状态改为如实说明
 - **monitor**: `--cleanup` 消费 `cache.max_size`/`cache.max_age` 并按文件数上限回收超限缓存

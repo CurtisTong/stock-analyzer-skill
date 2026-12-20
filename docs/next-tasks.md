@@ -26,14 +26,12 @@
   - 阻塞：`scripts/data/portfolio.json` 不存在，且条件单输入未定义；当前按规则保持 `not_connected`，禁止提前接管。
   - 解除条件：提供真实持仓/账户数据与条件单口径；随后为每个槽位明确内容 owner、脚本、deadline、回退与测试，再在 `scheduling.yaml` 增加 `runner_command` 并从 `not_connected` 切为 `owner`。
   - 验收：dry-run tick、幂等键、数据护栏（`conclusions_allowed=false` 不生成仓位/交易结论）、`gen_scheduling_docs --check` 通过。
-- [ ] **真实触发评估（需要 Claude Code 环境）**
-  - 阻塞：当前环境无 `claude` CLI，且 `ANTHROPIC_API_KEY` 未配置。
-  - 步骤：在 GitHub 仓库配置 secret `ANTHROPIC_API_KEY`；手动触发 `.github/workflows/skill-eval-nightly.yml`（或本机运行 `python3 scripts/dev/eval_skill_triggers.py --run --split validation --out trigger-eval-report.json`）。
-  - 验收：下载 `skill-trigger-eval-report` artifact，针对 `passed=false` 条目迭代 description 后复跑 validation。
-- [ ] **四种客户端真实冒烟**
-  - 阻塞：当前环境 `claude` / `codex` / `dsh` 均不在 PATH。
-  - 步骤：在装有客户端的机器执行 `./install.sh`，确认 `~/.local/bin` 在 PATH；分别验证 Claude Code 插件、全局 symlink、Codex 项目/全局、DSH 项目入口从非仓库 cwd 调用 `stock-analyzer scripts/quote.py ...` 与 skill 触发。
-  - 验收：四端均能解析包根目录，无路径/权限报错。
+- [x] **真实触发评估（本机 Claude Code + OpenCode Go，2026-12-20）**
+  - 本机通过 Claude Code CLI 接入 OpenCode Go（`stream-json` + `--tools Skill --max-turns 1`）实跑 validation；首轮 19/20，修正 `stock-help`/`backtest` description 边界后复跑 20/20。
+  - 若需 nightly 自动化，仍需在 GitHub 仓库配置 secret `ANTHROPIC_API_KEY`（或等价网关配置）并手动触发 `.github/workflows/skill-eval-nightly.yml`。
+- [ ] **四种客户端真实冒烟（部分完成：2026-12-20）**
+  - 已完成：`./install.sh` 成功并安装 `~/.local/bin/stock-analyzer`；Claude Code 项目/全局 symlink 与插件 skill（`stock-analyzer:stock`）均触发成功；DSH 项目 `.dsh/skills` 与 `~/.dsh/skills` 全局入口从 `/tmp` 触发 `/stock` 并成功调用 `stock-analyzer scripts/stock.py`（后续 `market_anchor` 因超时手动中止）。
+  - 仍阻塞：本机无 `codex` CLI/应用；`.codex/skills` 与 `~/.codex/skills` 链接完整（12/12），Codex 真实客户端冒烟待安装后补跑。
 
 ## P1 / 运行前核对与后续增强
 
@@ -68,4 +66,4 @@
 
 | 日期 | 事项 |
 | --- | --- |
-| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项；完成体检 P1/P2 代码修复与回归测试 |
+| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项；完成体检 P1/P2 代码修复与回归测试；本机 Claude Code/DSH 实跑触发评估与客户端冒烟 |

@@ -291,6 +291,38 @@ def test_trigger_eval_dataset_valid_and_matcher_works():
     assert trigger_eval.is_skill_invoked(payload, "research") is False
 
 
+def test_trigger_eval_parses_stream_json_and_nonzero_max_turns():
+    """stream-json 多行事件 + max-turns 非零退出码仍能识别已发生的 Skill 调用。"""
+    import subprocess
+
+    from dev import eval_skill_triggers as trigger_eval
+
+    stream = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init"}),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "stock"}}]},
+                }
+            ),
+            json.dumps({"type": "result", "subtype": "error_max_turns"}),
+        ]
+    )
+
+    class R:
+        returncode = 1
+        stdout = stream
+
+    original = subprocess.run
+    subprocess.run = lambda *a, **k: R()
+    try:
+        assert trigger_eval.run_query("claude", "帮我看看贵州茅台", "stock", 5) is True
+        assert trigger_eval.run_query("claude", "帮我看看贵州茅台", "research", 5) is False
+    finally:
+        subprocess.run = original
+
+
 def test_trigger_eval_runner_end_to_end_with_fake_claude(tmp_path):
     """P2：--run 执行链路（JSON 解析/正负例判定）用假 claude CLI 离线回归。"""
     import stat
