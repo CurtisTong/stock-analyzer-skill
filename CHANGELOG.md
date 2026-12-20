@@ -91,6 +91,7 @@
 - **screener**: close review findings and restore CI gates
 - **skills**: align orchestration contracts and trim skill dispatch
 - close health-check P1/P2 findings
+- **eval**: run trigger eval with Claude Code stream-json
 
 ### Changed
 - remove notification push module
