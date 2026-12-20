@@ -149,7 +149,7 @@ def test_skill_invocation_modes(skill_path):
 VERSION_OVERRIDES = {
     # 当前所有 skill 与主版本一致
 }
-DEFAULT_VERSION = "1.38.0"
+DEFAULT_VERSION = "1.39.0"
 # <SYNC-SKILL-VERSIONS:END>
 
 

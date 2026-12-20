@@ -1,7 +1,7 @@
 ---
 name: learn
 description: 投资概念、指标和方法教学。用于理解 PE、ROE、K 线、技术指标、估值、回测和风险管理，或规划学习路径。只讲解概念与方法；具体标的实时分析交给相应分析技能，查命令用法用 stock-help。
-version: 1.38.0
+version: 1.39.0
 allowed-tools: Read(./skills/_shared/references/*.md) Read(./workflow.md)
 ---
 
