@@ -28,9 +28,11 @@
 - [x] **真实触发评估（本机 Claude Code + OpenCode Go，2026-12-20）**
   - 本机通过 Claude Code CLI 接入 OpenCode Go（`stream-json` + `--tools Skill --max-turns 1`）实跑 validation；首轮 19/20，修正 `stock-help`/`backtest` description 边界后复跑 20/20。
   - 若需 nightly 自动化，仍需在 GitHub 仓库配置 secret `ANTHROPIC_API_KEY`（或等价网关配置）并手动触发 `.github/workflows/skill-eval-nightly.yml`。
-- [ ] **四种客户端真实冒烟（部分完成：2026-12-20）**
-  - 已完成：`./install.sh` 成功并安装 `~/.local/bin/stock-analyzer`；Claude Code 项目/全局 symlink 与插件 skill（`stock-analyzer:stock`）均触发成功；DSH 项目 `.dsh/skills` 与 `~/.dsh/skills` 全局入口从 `/tmp` 触发 `/stock` 并成功调用 `stock-analyzer scripts/stock.py`（后续 `market_anchor` 因超时手动中止）。
-  - 仍阻塞：本机无 `codex` CLI/应用；`.codex/skills` 与 `~/.codex/skills` 链接完整（12/12），Codex 真实客户端冒烟待安装后补跑。
+- [x] **四种客户端真实冒烟（2026-12-20 完成）**
+  - `./install.sh` 成功并安装 `~/.local/bin/stock-analyzer`；项目级/全局 12 个 skill 链接有效。
+  - Claude Code：项目/全局 symlink 与插件 skill（`stock-analyzer:stock`）均触发成功。
+  - DSH：项目 `.dsh/skills` 与 `~/.dsh/skills` 全局入口从 `/tmp` 触发 `/stock`，并成功调用 `stock-analyzer scripts/stock.py`（后续 `market_anchor` 因超时手动中止）。
+  - Codex CLI 0.179.0：项目 `.codex/skills/learn/SKILL.md` 与全局 `/Users/curtis/.codex/skills/stock/SKILL.md` 均触发成功；从 `/tmp` 调用 `stock-analyzer scripts/quote.py sh600519 -j` 返回现价 1516.44（+2.02%）。
 
 ## P1 / 运行前核对与后续增强
 
@@ -65,4 +67,4 @@
 
 | 日期 | 事项 |
 | --- | --- |
-| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项；完成体检 P1/P2 代码修复与回归测试；本机 Claude Code/DSH 实跑触发评估与客户端冒烟 |
+| 2026-12-20 | 建立本待办文档；记录 P0/P1/P2 阻塞与运行前核对项；完成体检 P1/P2 代码修复与回归测试；本机 Claude Code/DSH/Codex 实跑触发评估与客户端冒烟 |
