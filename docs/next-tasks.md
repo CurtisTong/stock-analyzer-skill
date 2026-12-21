@@ -1,6 +1,6 @@
 # 后续任务与待办（TODO）
 
-> 更新：2026-12-21｜适用版本：v1.39.0 已发版（本批后续任务改动待下次发版）
+> 更新：2026-12-21｜适用版本：v1.40.0 已发版
 > 关联文档：[调度设计](scheduling.md) · [发布流程](release-process.md) · [开发者指南](developer-guide.md)
 
 ## 当前已完成基线
@@ -57,17 +57,18 @@
 
 - [x] **版本发布（v1.39.0，2026-12-20）**
   - 已按 [release-process.md](release-process.md) 完成 `CHANGELOG [Unreleased]` 整理、`scripts/dev/release.py 1.39.0` 版本/日期同步、门禁与 tag 推送（npm/GitHub Release 由 workflow 发布）。
-- [ ] **发版后复跑检查**
-  - `python3 scripts/dev/check_skill_orchestration.py --ci`
-  - `python3 scripts/dev/eval_skill_triggers.py --check-dataset`
-  - `python3 scripts/dev/gen_scheduling_docs.py --check`
-  - `python3 scripts/dev/sync_ci_precommit.py --check`
-  - `python3 -m pytest tests/ -q -m "not network"`（或 CI 三版本矩阵）
+- [x] **版本发布（v1.40.0，2026-12-21）**
+  - 已按 [release-process.md](release-process.md) 完成 `CHANGELOG [Unreleased]` 整理、`scripts/dev/release.py 1.40.0` 版本/日期同步、门禁与 tag 推送；首次 tag 触发的测试因时间耦合用例失败，修复 `market_anchor` 注入市场时钟（`20db6b54`）后按 §4 `workflow_dispatch` 使用 tag `v1.40.0` 完成发布（run `50762289670`）。
+  - npm `stock-analyzer-skill@1.40.0` 已可见（含 provenance attestation），GitHub Release `v1.40.0` 已创建并附带 tarball。
+- [x] **发版后复跑检查（2026-12-21）**
+  - 本地全部通过：`check_skill_orchestration.py --ci`、`eval_skill_triggers.py --check-dataset`、`gen_scheduling_docs.py --check`、`sync_ci_precommit.py --check`。
+  - 本地全量 `pytest tests/ -q -m "not network"`：5782 passed / 13 deselected（163.6s）；CI 三版本矩阵（3.11/3.12/3.13）通过。
 
 ## 变更记录
 
 | 日期 | 事项 |
 | --- | --- |
+| 2026-12-21 | 发布 v1.40.0（调度 DSH 驱动与快照回补 + 项目图标）：修复时间耦合测试后经 `workflow_dispatch` 完成 npm/GitHub Release；发版后复跑检查全绿 |
 | 2026-12-21 | 配置 DSH 自动化任务驱动 `scheduled_task.py --tick`（12 个槽位任务，实测投递成功并清理测试任务） |
 | 2026-12-21 | 按用户确认同步待办：策略槽位时间/参数由用户配置（默认 balanced + 16:30/17:00/17:30）；消息渠道先记待办；核验本机 DSH runner 4 个 plan 值守任务；移除 GitHub nightly 评估工作流（评估仅本机） |
 | 2026-12-21 | 推进后续任务：runner 单任务硬超时、screener `--from-close-snapshot` 口径接入、历史日指数/板块 ETF 回补与 premarket/close_snapshot 次日兜底、待办状态同步 |
