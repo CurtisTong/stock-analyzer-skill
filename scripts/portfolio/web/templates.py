@@ -19,6 +19,7 @@ INDEX_HTML_TEMPLATE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Portfolio · Claude Code</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230D1117'/%3E%3Crect x='14.5' y='34' width='3' height='18' rx='1.5' fill='%23E6EDF3'/%3E%3Crect x='11' y='38' width='10' height='10' rx='2.5' fill='%23E6EDF3'/%3E%3Crect x='29.5' y='27' width='3' height='21' rx='1.5' fill='%23E6EDF3'/%3E%3Crect x='26' y='31' width='10' height='13' rx='2.5' fill='%23E6EDF3'/%3E%3Crect x='44.5' y='24' width='3' height='20' rx='1.5' fill='%23E07A5F'/%3E%3Crect x='41' y='28' width='10' height='12' rx='2.5' fill='%23E07A5F'/%3E%3Cpath d='M46 8C46.7 13.5 48.5 15.3 54 16 48.5 16.7 46.7 18.5 46 24 45.3 18.5 43.5 16.7 38 16 43.5 15.3 45.3 13.5 46 8Z' fill='%23E07A5F'/%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #0d1117; --surface: #161b22; --elevated: #1c2333;
@@ -42,7 +43,7 @@ INDEX_HTML_TEMPLATE = r"""<!doctype html>
            margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
   header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.3px;
               display: flex; align-items: center; gap: 10px; }
-  header h1 .logo { color: var(--accent); font-size: 20px; }
+  header h1 .logo { display: inline-flex; align-items: center; flex-shrink: 0; }
   .badge { font-family: var(--mono); font-size: 11px; color: var(--text-muted);
            background: var(--elevated); border: 1px solid var(--border);
            padding: 2px 8px; border-radius: 999px; }
@@ -198,7 +199,7 @@ INDEX_HTML_TEMPLATE = r"""<!doctype html>
 
   <header>
     <h1>
-      <span class="logo">◆</span> Portfolio
+      <span class="logo" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="14" fill="#161B22" stroke="#30363D" stroke-width="2"/><rect x="14.5" y="34" width="3" height="18" rx="1.5" fill="#E6EDF3"/><rect x="11" y="38" width="10" height="10" rx="2.5" fill="#E6EDF3"/><rect x="29.5" y="27" width="3" height="21" rx="1.5" fill="#E6EDF3"/><rect x="26" y="31" width="10" height="13" rx="2.5" fill="#E6EDF3"/><rect x="44.5" y="24" width="3" height="20" rx="1.5" fill="#E07A5F"/><rect x="41" y="28" width="10" height="12" rx="2.5" fill="#E07A5F"/><path d="M46 8C46.7 13.5 48.5 15.3 54 16 48.5 16.7 46.7 18.5 46 24 45.3 18.5 43.5 16.7 38 16 43.5 15.3 45.3 13.5 46 8Z" fill="#E07A5F"/></svg></span> Portfolio
       <span class="badge">v__VERSION__</span>
       <span id="mode-badge" class="badge-mode real" style="display:none"></span>
     </h1>

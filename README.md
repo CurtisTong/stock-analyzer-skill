@@ -1,4 +1,4 @@
-# stock-analyzer-skill
+# <img src="docs/assets/icon.svg" alt="stock-analyzer-skill" width="32" height="32" align="absmiddle" /> stock-analyzer-skill
 
 面向 A 股个人投资者的 AI 投资研究与组合风控工作台。你可以在 Claude Code、Codex 或 DeepSeek Harness 中直接提问，也可以使用 `/portfolio`、`/market` 等 12 个斜杠命令。
 
