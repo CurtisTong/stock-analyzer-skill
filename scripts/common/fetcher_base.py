@@ -221,10 +221,9 @@ class BaseFetcher(ABC):
 
     def __init__(self, name: str, priority: float = 0, provider: str | None = None):
         self.name = name
-        # TODO(v2.0) 强制要求子类显式传 provider
-        # 当前保留隐式推断作为兼容层，避免大量子类重构。
         # 显式 provider 优先；否则从 name 推断（取最后一个 _ 前的段落，
         # 这样 "northbound_flow_eastmoney" -> "eastmoney"，"tencent_quote" -> "tencent"）
+        # 保留隐式推断以兼容既有子类。
         if provider is not None:
             self.provider = provider
         elif "_" in name:
