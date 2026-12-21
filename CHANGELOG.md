@@ -60,6 +60,11 @@
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 
+## [Unreleased] - 2026-12-21
+
+### Fixed
+- **scheduler**: inject market clock into close snapshot freshness check
+
 ## [1.40.0] - 2026-12-21（调度快照回补与项目图标）
 
 ### Added
