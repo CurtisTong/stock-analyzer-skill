@@ -63,6 +63,7 @@
 
 ### Added
 - **scheduler**: drive slots via DSH with timeouts and snapshot backfill
+- **assets**: add flat vector project icon and integrate into README and portfolio web
 
 ## [1.39.0] - 2026-12-20（全流程体检修复与调度扩展）
 
