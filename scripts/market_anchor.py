@@ -1381,7 +1381,8 @@ def main():
 
         from dev.clock import market_now
 
-        snapshot = load_close_snapshot(args.close_snapshot, expected_date=market_now().date())
+        now = market_now()
+        snapshot = load_close_snapshot(args.close_snapshot, now=now, expected_date=now.date())
         if not snapshot["ok"]:
             message = f"close_snapshot 不可用: {snapshot['reason']}"
             if args.json_output:
