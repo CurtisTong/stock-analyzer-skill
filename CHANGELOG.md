@@ -59,6 +59,11 @@
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 
+## [Unreleased] - 2026-12-21
+
+### Added
+- **scheduler**: drive slots via DSH with timeouts and snapshot backfill
+
 ## [1.39.0] - 2026-12-20（全流程体检修复与调度扩展）
 
 ### Added
