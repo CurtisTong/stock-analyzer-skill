@@ -4,9 +4,9 @@
 
 开发和集成请参考[开发者指南](developer-guide.md)。准备提交改动时，请先阅读[贡献指南](../CONTRIBUTING.md)。`archive/` 保留历史设计和审查记录，当前用法以维护中的指南为准。
 
-> 适用文档：stock-analyzer-skill v1.39.0
+> 适用文档：stock-analyzer-skill v1.40.0
 >
-> 上次核对：2026-12-20。`docs/` 共 **92 份** Markdown 文档，其中活跃 **55 份**，历史归档 **37 份**。本索引 **143 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
+> 上次核对：2026-12-21。`docs/` 共 **92 份** Markdown 文档，其中活跃 **55 份**，历史归档 **37 份**。本索引 **143 条相对链接**由 `scripts/dev/check_docs_links.py --check` 校验，文档数量由 `scripts/dev/check_doc_numbers.py --check` 核对。
 
 ---
 

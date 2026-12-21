@@ -10,7 +10,7 @@
 
 **所有结果仅供研究参考，不构成投资建议。工具不会代你下单，也不承诺收益。**
 
-[![Version](https://img.shields.io/badge/version-1.39.0-2563eb?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.40.0-2563eb?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](#许可)
 [![Deps](https://img.shields.io/badge/python_deps-stdlib_%2B_pyyaml-10b981?style=flat-square)](pyproject.toml)
@@ -253,4 +253,4 @@ python3 scripts/finance.py -c 600519,000001 --periods 4 -j --json-envelope
 
 本项目以 [MIT License](LICENSE) 开源，© 2026 curtis。第三方数据源各自适用独立的使用协议。商用或再分发数据前，请逐一核对[数据源使用条款](docs/data-source-license.md)。
 
-**v1.39.0** · 2026-12-20 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)
+**v1.40.0** · 2026-12-21 · 最后更新见 [CHANGELOG.md](CHANGELOG.md)

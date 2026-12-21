@@ -1,7 +1,7 @@
 ---
 name: stock-technical
 description: 具体标的的纯技术面分析：K 线、均线、MACD、KDJ、BOLL、RSI、量能、筹码、缠论和战法，判断支撑阻力与失效条件。用户只想看图形、指标或技术买卖点时使用；需要估值、基本面或综合投资结论时用 stock。
-version: 1.39.0
+version: 1.40.0
 allowed-tools: Bash(python3 scripts/technical.py *) Bash(python3 scripts/kline.py *) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/technical.py *) Bash(stock-analyzer scripts/kline.py *)
 ---
 

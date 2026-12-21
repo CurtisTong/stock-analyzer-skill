@@ -1,7 +1,7 @@
 ---
 name: sector
 description: 行业和主题板块分析。用于查看行业景气、板块轮动与相对强度、识别龙头或对比同业标的。按量化条件筛出候选时联用 screener，单只股票深度判断用 stock。
-version: 1.39.0
+version: 1.40.0
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *) Bash(python3 scripts/sector_etf_strength.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/stock.py *) Bash(python3 scripts/screener.py *) Read(./scripts/data/sector_*) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/sector.py *) Bash(stock-analyzer scripts/sector_etf_strength.py *) Bash(stock-analyzer scripts/sector_summary.py *) Bash(stock-analyzer scripts/stock.py *) Bash(stock-analyzer scripts/screener.py *)
 ---
 
