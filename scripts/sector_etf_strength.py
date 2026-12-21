@@ -137,14 +137,49 @@ def _quote_value(q, field_name: str):
     return getattr(q, field_name, None)
 
 
-def _fetch_etf_quotes(codes: list) -> dict:
+def _fetch_etf_quotes(codes: list, target_date=None) -> dict:
     """批量拉取 ETF 实时行情，code → quote dict。
 
     复用 scripts/data 层 get_quotes（多源自动切换）。
     单条失败不阻塞其他：返回的 dict 中失败 code 不存在。
+    target_date 非空时从历史日 K（截至目标日收盘）重建价格/涨跌幅，
+    换手/市值/PE 无历史源保持 None 并披露 missing_fields。
     """
     if not codes:
         return {}
+    if target_date is not None:
+        from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+        target = resolve_target_date(target_date)
+        out = {}
+        for code in codes:
+            try:
+                bars = get_kline_until(code, target, datalen=2)
+                last = bar_on_target(bars, target)
+                if last is None:
+                    continue
+                prev = bars[-2] if len(bars) >= 2 else None
+                change_pct = (
+                    round((last.close / prev.close - 1) * 100, 2)
+                    if prev is not None and prev.close > 0 and last.close > 0
+                    else None
+                )
+                out[code] = {
+                    "code": code,
+                    "name": "",
+                    "price": last.close,
+                    "change_pct": change_pct,
+                    "turnover": None,
+                    "total_cap": None,
+                    "pe": None,
+                    "missing_fields": ["turnover", "total_cap", "pe"],
+                }
+            except Exception as e:  # noqa: BLE001 - 单只 ETF 历史数据失败不阻塞其他
+                from common.exceptions.silent_fallback import log_silent_fallback
+
+                log_silent_fallback("sector_etf_strength._fetch_etf_quotes.historical", e)
+                logger.debug("历史 ETF K 线拉取失败 %s: %s", code, e)
+        return out
     quotes = get_quotes(codes, use_cache=True)
     out = {}
     for q in quotes:
@@ -431,7 +466,7 @@ def build_stock_sector_compare(
 # ═══════════════════════════════════════════════════════════════
 
 
-def compute_rotation_strength(window: int = 5) -> dict | None:
+def compute_rotation_strength(window: int = 5, target_date=None) -> dict | None:
     """N 日板块轮动强度（即时计算，无持久化层）。
 
     算法：
@@ -463,13 +498,24 @@ def compute_rotation_strength(window: int = 5) -> dict | None:
     if not etfs_meta:
         return None
 
+    from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+    target = resolve_target_date(target_date)
+
     # 并行拉 13 个 ETF 的 K 线（datalen=window+1，需 window+1 根算 N 日涨幅）
     etf_codes = [e["code"] for e in etfs_meta]
-    kline_results = parallel_map(
-        lambda c: get_kline(c, scale=240, datalen=window + 1),
-        etf_codes,
-        timeout=30,
-    )
+    if target is None:
+        kline_results = parallel_map(
+            lambda c: get_kline(c, scale=240, datalen=window + 1),
+            etf_codes,
+            timeout=30,
+        )
+    else:
+        kline_results = parallel_map(
+            lambda c: get_kline_until(c, target, datalen=window + 1),
+            etf_codes,
+            timeout=30,
+        )
 
     # 算每个 ETF 的当日 + N 日涨跌幅
     rows = []
@@ -477,6 +523,9 @@ def compute_rotation_strength(window: int = 5) -> dict | None:
     for meta in etfs_meta:
         code = meta["code"]
         klines = kline_results.get(code)
+        if target is not None and bar_on_target(klines, target) is None:
+            degraded.append(f"rotation.{code}")
+            continue
         if not klines or len(klines) < 2:
             degraded.append(f"rotation.{code}")
             continue
@@ -561,12 +610,14 @@ def _interpret_rotation(strength: float, risers: list, fallers: list) -> str:
 # ═══════════════════════════════════════════════════════════════
 
 
-def analyze(stock_code: str | None = None, fetch_index: bool = True) -> dict:
+def analyze(stock_code: str | None = None, fetch_index: bool = True, target_date=None) -> dict:
     """一次性返回所有数据，供 SKILL 直接消费。
 
     Args:
         stock_code: 可选。若提供，额外输出 stock_sector_compare。
         fetch_index: 是否拉取大盘指数（用于三段式对比）。technical 模式可关。
+        target_date: 可选历史日（YYYY-MM-DD/date）；提供时从截至该日收盘的 K 线
+            重建 ETF 价格/涨跌幅，不混入当日实时行情。
 
     Returns:
         dict:
@@ -579,7 +630,10 @@ def analyze(stock_code: str | None = None, fetch_index: bool = True) -> dict:
               "data_quality": {...}
             }
     """
-    as_of = datetime.now().isoformat(timespec="seconds")
+    from data.history import resolve_target_date
+
+    target = resolve_target_date(target_date)
+    as_of = f"{target.isoformat()}T15:00:00" if target is not None else datetime.now().isoformat(timespec="seconds")
 
     # 1. 加载 ETF 元数据
     etfs_meta = _load_sector_etfs()
@@ -597,9 +651,12 @@ def analyze(stock_code: str | None = None, fetch_index: bool = True) -> dict:
             "error": "sector_etf.csv 缺失或为空",
         }
 
-    # 2. 批量拉取 ETF 行情
+    # 2. 批量拉取 ETF 行情（历史日走 K 线重建）
     etf_codes = [e["code"] for e in etfs_meta]
-    etf_quotes = _fetch_etf_quotes(etf_codes)
+    if target is not None:
+        etf_quotes = _fetch_etf_quotes(etf_codes, target_date=target)
+    else:
+        etf_quotes = _fetch_etf_quotes(etf_codes)
 
     # 3. 计算强度 + 排序
     etfs = compute_etf_strength(etfs_meta, etf_quotes)

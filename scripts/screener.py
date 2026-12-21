@@ -49,6 +49,7 @@ from business.screening_service import (
     run_screening,
     ScreeningService,
 )
+from business.screening_pipeline import CloseSnapshotUnavailableError
 from data.helpers import prefetch_finance_all, prefetch_kline_all
 from common.exceptions.silent_fallback import log_silent_fallback
 
@@ -166,6 +167,7 @@ def _emit_json_with_validation(
     domain_coverage: dict | None = None,
     universe_coverage: dict | None = None,
     factor_failures: dict | None = None,
+    regime_source: dict | None = None,
 ) -> None:
     """JSON 模式下打印选股结果，每行 row 透传策略验证状态。
 
@@ -207,6 +209,7 @@ def _emit_json_with_validation(
         domain_coverage=domain_coverage,
         universe_coverage=universe_coverage,
         factor_failures=factor_failures,
+        regime_source=regime_source,
     )
     if envelope:
         # §13.5 第 4 条：信封模式顶层带免责声明。默认裸数组模式保持
@@ -224,6 +227,7 @@ def _json_payload_for_rows(
     domain_coverage: dict | None = None,
     universe_coverage: dict | None = None,
     factor_failures: dict | None = None,
+    regime_source: dict | None = None,
 ) -> dict:
     """按 rows 的报价缺失比例判 quote 域 failed / degraded，产出统一信封。
 
@@ -238,6 +242,8 @@ def _json_payload_for_rows(
     extra: dict = {"strategy": strategy}
     if data_warnings:
         extra["data_warnings"] = list(data_warnings)
+    if regime_source:
+        extra["regime_source"] = dict(regime_source)
     payload = dq.envelope_rows(
         rows,
         extra=extra,
@@ -608,6 +614,16 @@ def _build_parser():
         help="禁用市场状态 overlay（保留 V1 固定权重）",
     )
     parser.add_argument(
+        "--from-close-snapshot",
+        action="store_true",
+        help="读取同日 close_snapshot.json 复用 15:05 regime 口径（缺失/过期/日期不符 exit 2）",
+    )
+    parser.add_argument(
+        "--close-snapshot",
+        default=None,
+        help="close_snapshot.json 路径（默认 scripts/data/close_snapshot.json；仅用于 --from-close-snapshot）",
+    )
+    parser.add_argument(
         "--no-chip",
         action="store_true",
         help="禁用筹码因子（chip）评分",
@@ -861,6 +877,10 @@ def _run_main(args, parser=None):
     # 参数组合错误必须在触网/起 watchdog 之前收敛，避免"跑完才报参数错"。
     json_contract = _resolve_json_contract(args, parser)
     envelope = json_contract == "envelope"
+    if getattr(args, "close_snapshot", None) and not getattr(args, "from_close_snapshot", False):
+        _cli_usage_error(parser, "--close-snapshot 仅用于 --from-close-snapshot")
+    if getattr(args, "from_close_snapshot", False) and getattr(args, "no_regime", False):
+        _cli_usage_error(parser, "--from-close-snapshot 与 --no-regime 不能同时使用")
     # 进度输出策略：--quiet 全静默；JSON 模式进度走 stderr（不污染 stdout 的 JSON）；
     # 正常模式走 stdout（保持原 CLI 输出等价）
     quiet = getattr(args, "quiet", False)
@@ -890,6 +910,7 @@ def _run_main(args, parser=None):
     domain_coverage: dict | None = None
     universe_coverage: dict | None = None
     factor_failures: dict | None = None
+    regime_source: dict | None = None
 
     try:
         with wd:
@@ -902,7 +923,11 @@ def _run_main(args, parser=None):
         domain_coverage = result.get("domain_coverage")
         universe_coverage = result.get("universe_coverage")
         factor_failures = result.get("factor_failures")
+        regime_source = result.get("regime_source")
         halted_reason = result.get("halted_reason") or "macro_red"
+    except CloseSnapshotUnavailableError as exc:
+        emit_error(str(exc), getattr(args, "json_output", False), code="data_not_ready", exit_code=2)
+        return
     except KeyboardInterrupt:
         # 用户真按了 Ctrl+C
         print("\n⏹ 已中断", file=sys.stderr)
@@ -934,6 +959,7 @@ def _run_main(args, parser=None):
                 args.strategy,
                 envelope=envelope,
                 data_warnings=data_warnings,
+                regime_source=regime_source,
             )
         sys.exit(2)
         return  # unreachable but for type-checker
@@ -984,6 +1010,7 @@ def _run_main(args, parser=None):
             domain_coverage=domain_coverage,
             universe_coverage=universe_coverage,
             factor_failures=factor_failures,
+            regime_source=regime_source,
         )
     else:
         from common import data_quality as dq
@@ -999,9 +1026,20 @@ def _run_main(args, parser=None):
                     domain_coverage=domain_coverage,
                     universe_coverage=universe_coverage,
                     factor_failures=factor_failures,
+                    regime_source=regime_source,
                 )["data_quality"]
             )
         )
+        if regime_source:
+            print(
+                "📊 市场状态口径: close_snapshot"
+                f" target_date={regime_source.get('target_date', '')}"
+                f" captured_at={regime_source.get('captured_at', '')}"
+                f" snapshot={regime_source.get('snapshot_regime', '')}"
+                f" -> mapped={regime_source.get('mapped_regime', '')}"
+                f" confidence={regime_source.get('snapshot_regime_confidence', '')}"
+                f" degraded={regime_source.get('snapshot_degraded_fields') or []}"
+            )
         title = None
         if args.full_market:
             title = f"全市场筛选（{args.sector}）" if args.sector else "全市场筛选"

@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,13 +33,36 @@ DEFAULT_OUTPUT = _SCRIPTS_DIR / "data" / "close_snapshot.json"
 logger = logging.getLogger(__name__)
 
 
+def _resolve_backfill_target(target_date: str, captured: datetime) -> date | None:
+    """TARGET_DATE 为空或等于当日返回 None；历史日返回交易日 date。"""
+    if not target_date:
+        return None
+    try:
+        target = date.fromisoformat(target_date)
+    except ValueError as exc:
+        raise ValueError(f"TARGET_DATE 非法: {target_date!r}") from exc
+    if target == captured.date():
+        return None
+    if target > captured.date():
+        raise ValueError(f"TARGET_DATE={target_date} 晚于当前日 {captured.date().isoformat()}")
+    from data.config import is_trading_day
+
+    if not is_trading_day(target):
+        raise ValueError(f"TARGET_DATE={target_date} 不是交易日，无法回补")
+    return target
+
+
 def capture_snapshot(
     output: Path = DEFAULT_OUTPUT,
     *,
     analyze_fn: Callable[..., dict[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """执行合并快照并原子写盘，返回写入的记录。"""
+    """执行合并快照并原子写盘，返回写入的记录。
+
+    TARGET_DATE=历史交易日时以历史日口径重建（只用截至 T 日收盘的数据，
+    无历史源字段显式降级），记录 backfill=true 并在标题/正文标明回补口径。
+    """
     fn: Callable[..., dict[str, Any]]
     if analyze_fn is None:
         from market_anchor import analyze
@@ -49,15 +72,16 @@ def capture_snapshot(
         fn = analyze_fn
     captured = now or datetime.now()
     target_date = os.environ.get("TARGET_DATE", "")
-    if target_date and target_date != captured.date().isoformat():
-        raise ValueError(
-            f"close_snapshot 不支持历史日回补：TARGET_DATE={target_date} 与当前日 {captured.date().isoformat()} 不一致"
-        )
-    payload = fn(fetch_portfolio=False)
+    target = _resolve_backfill_target(target_date, captured)
+    if target is not None:
+        payload = fn(fetch_portfolio=False, target_date=target.isoformat())
+    else:
+        payload = fn(fetch_portfolio=False)
     record = {
         "slot": "close_snapshot",
         "slot_at": "15:05",
-        "target_date": target_date,
+        "target_date": target.isoformat() if target is not None else target_date,
+        "backfill": target is not None,
         "captured_at": captured.isoformat(timespec="seconds"),
         "source": "market_anchor.analyze(fetch_portfolio=False)",
         "payload": payload,
@@ -73,9 +97,15 @@ def render_card(record: dict[str, Any]) -> str:
     """生成收盘快照正文（供日志/内容 webhook 消费）。"""
     payload = record.get("payload") or {}
     dq = payload.get("data_quality") or {}
+    backfill = bool(record.get("backfill"))
+    title_date = record.get("target_date") or record.get("captured_at", "")[:10]
     lines = [
-        f"# 收盘快照 {record.get('target_date') or record.get('captured_at', '')[:10]}（{record.get('slot_at')}）",
+        f"# 收盘快照 {title_date}（{record.get('slot_at')}）" + ("【T 日收盘口径回补】" if backfill else ""),
         f"> 生成时间：{record.get('captured_at')} | 来源：{record.get('source')}",
+    ]
+    if backfill:
+        lines.append(f"> 口径说明：本记录为 {title_date} T 日收盘口径回补，仅使用截至 T 日收盘的数据，非当日实时快照。")
+    lines += [
         "",
         f"- 市场状态：{payload.get('regime_label_zh', '未知')} ({payload.get('regime', 'unknown')})，"
         f"置信度 {payload.get('regime_confidence', 'unknown')}",

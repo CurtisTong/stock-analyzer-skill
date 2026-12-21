@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -51,13 +51,53 @@ def _normalize_quotes(raw: object) -> list[dict[str, Any]]:
     return out
 
 
+def _previous_trading_day(day: date) -> date:
+    from data.config import is_trading_day
+
+    probe = day - timedelta(days=1)
+    for _ in range(14):
+        if is_trading_day(probe):
+            return probe
+        probe -= timedelta(days=1)
+    raise ValueError(f"{day} 往前 14 天找不到交易日")
+
+
+def _resolve_backfill_target(target_date: str, generated: datetime) -> date | None:
+    """TARGET_DATE 为空或等于当日返回 None；历史日返回交易日 date。"""
+    if not target_date:
+        return None
+    try:
+        target = date.fromisoformat(target_date)
+    except ValueError as exc:
+        raise ValueError(f"TARGET_DATE 非法: {target_date!r}") from exc
+    if target == generated.date():
+        return None
+    if target > generated.date():
+        raise ValueError(f"TARGET_DATE={target_date} 晚于当前日 {generated.date().isoformat()}")
+    from data.config import is_trading_day
+
+    if not is_trading_day(target):
+        raise ValueError(f"TARGET_DATE={target_date} 不是交易日，无法回补")
+    return target
+
+
 def render_card(record: dict[str, Any]) -> str:
     payload = record.get("payload") or {}
     dq = payload.get("data_quality") or {}
     overnight = record.get("overnight") or []
+    backfill = bool(record.get("backfill"))
+    title_suffix = f"（{record.get('target_date')}）" if record.get("target_date") else ""
     lines = [
-        f"# 08:45 盘前策略卡（{record.get('generated_at', '')}）",
+        f"# 08:45 盘前策略卡{title_suffix}（{record.get('generated_at', '')}）"
+        + ("【T 日盘前口径回补】" if backfill else ""),
         f"> 生成时间：{record.get('generated_at')} | 数据口径：盘前可得的最新快照，非实时开盘价",
+    ]
+    if backfill:
+        lines.append(
+            f"> 口径说明：本记录为 {record.get('target_date')} T 日盘前口径回补，"
+            f"市场数据截至 {record.get('market_data_date')} 收盘；隔夜外盘不重建。"
+        )
+    lines += [
         "",
         "## 市场状态（沿用最近收盘口径）",
         f"- 市场状态：{payload.get('regime_label_zh', '未知')} ({payload.get('regime', 'unknown')})，"
@@ -99,28 +139,39 @@ def capture_card(
 ) -> dict[str, Any]:
     generated = now or datetime.now()
     target_date = os.environ.get("TARGET_DATE", "")
-    if target_date and target_date != generated.date().isoformat():
-        raise ValueError(
-            f"premarket_card 不支持历史日回补：TARGET_DATE={target_date} 与当前日 {generated.date().isoformat()} 不一致"
-        )
+    target = _resolve_backfill_target(target_date, generated)
+    market_data_date: date | None = None
     if analyze_fn is None:
         from market_anchor import analyze
 
         fn = analyze
     else:
         fn = analyze_fn
-    payload = fn(fetch_portfolio=False, fetch_rotation=False, fetch_northbound=False)
     overnight: list[dict[str, Any]] = []
     overnight_error = ""
-    try:
-        overnight = _normalize_quotes((quotes_fn or _default_quotes)(OVERNIGHT_CODES))
-    except Exception as exc:  # noqa: BLE001 - 隔夜参考失败不得阻断盘前卡
-        logger.warning("premarket_card 隔夜外盘获取失败: %s", exc)
-        overnight_error = str(exc)
+    if target is not None:
+        # 盘前 T 日口径 = T-1 交易日收盘后的市场数据；隔夜外盘无可靠历史源，不重建
+        market_data_date = _previous_trading_day(target)
+        payload = fn(
+            fetch_portfolio=False,
+            fetch_rotation=False,
+            fetch_northbound=False,
+            target_date=market_data_date.isoformat(),
+        )
+        overnight_error = "历史日回补不重建隔夜外盘"
+    else:
+        payload = fn(fetch_portfolio=False, fetch_rotation=False, fetch_northbound=False)
+        try:
+            overnight = _normalize_quotes((quotes_fn or _default_quotes)(OVERNIGHT_CODES))
+        except Exception as exc:  # noqa: BLE001 - 隔夜参考失败不得阻断盘前卡
+            logger.warning("premarket_card 隔夜外盘获取失败: %s", exc)
+            overnight_error = str(exc)
     record: dict[str, Any] = {
         "slot": "premarket",
         "slot_at": "08:45",
-        "target_date": target_date,
+        "target_date": target.isoformat() if target is not None else target_date,
+        "backfill": target is not None,
+        "market_data_date": market_data_date.isoformat() if market_data_date is not None else None,
         "generated_at": generated.isoformat(timespec="seconds"),
         "source": "market_anchor.analyze(fetch_portfolio=False, fetch_rotation=False, fetch_northbound=False) + overnight quotes",
         "overnight": overnight,

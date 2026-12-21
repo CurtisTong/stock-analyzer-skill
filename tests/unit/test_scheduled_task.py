@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
 from datetime import date, datetime, time as dtime
 from pathlib import Path
 
@@ -195,6 +197,33 @@ def test_failed_command_records_failure_and_retries(tmp_path: Path):
     assert st.decide(task, _at("2026-11-20", 16, 5), state, trading=True) == "run"
 
 
+def test_run_task_timeout_kills_process_and_stops_retries(tmp_path: Path, capsys):
+    task = _task(
+        command=(sys.executable, "-c", "import time; time.sleep(10)"),
+        timeout_seconds=1,
+    )
+    now = _at("2026-11-20", 17, 0)
+    started = time.monotonic()
+    assert st.run_task(task, now, tmp_path) == st.EXIT_FAILED
+    assert time.monotonic() - started < 5, "超时必须及时杀掉子进程，不能等它自然结束"
+    key = st.task_key(now.date(), task)
+    state = st.read_state(tmp_path, key)
+    assert state["status"] == "timeout"
+    assert state["timed_out"] is True
+    assert state["timeout_seconds"] == 1
+    assert "超时" in capsys.readouterr().out
+    assert st.decide(task, _at("2026-11-20", 17, 5), state, trading=True) == "skip_timeout"
+
+
+def test_validate_slots_rejects_invalid_timeout():
+    slot = dict(st.SLOTS[0], timeout_seconds=0)
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        st.validate_slots([slot])
+    slot = dict(st.SLOTS[0], timeout_seconds=True)
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        st.validate_slots([slot])
+
+
 # ---------- tick：整轮心跳 ----------
 
 
@@ -349,11 +378,12 @@ def test_premarket_slot_is_registered():
     assert task.at == "08:45"
     assert task.command and task.command[0], "命令必须是绝对可执行的解释器"
     assert Path(task.command[0]).is_absolute() or Path("/usr/bin"), "解释器应为绝对路径或 PATH 可解析"
-    assert task.backfill_at is None, "盘前策略卡不做历史日兜底"
+    assert task.backfill_at == "08:00", "盘前策略卡支持上一交易日历史口径回补"
     assert task.probe is False
     assert Path(task.command[1]).name == "premarket_card.py"
     close_task = next(t for t in st.TASKS if t.name == "close_snapshot")
     assert close_task.at == "15:05"
+    assert close_task.backfill_at == "08:00", "收盘快照支持上一交易日收盘口径回补"
     assert close_task.probe is False, "内容权移交给 runner 后不再按 probe 抑制"
     assert Path(close_task.command[1]).name == "close_snapshot.py"
 
@@ -832,25 +862,70 @@ def test_premarket_card_quotes_failure_does_not_block(tmp_path: Path):
     assert "隔夜外盘数据不可用" in rec["markdown"]
 
 
-def test_premarket_and_close_snapshot_reject_historical_target_date(tmp_path: Path, monkeypatch):
+def test_premarket_and_close_snapshot_support_historical_target_date(tmp_path: Path, monkeypatch):
     from dev import close_snapshot as cs
     from dev import premarket_card as pc
 
-    monkeypatch.setenv("TARGET_DATE", "2026-12-19")
-    with pytest.raises(ValueError, match="不支持历史日回补"):
-        pc.capture_card(
-            tmp_path / "c.json",
-            tmp_path / "c.md",
-            analyze_fn=lambda **kwargs: {},
-            quotes_fn=lambda codes: [],
-            now=datetime(2026, 12, 20, 8, 45),
-        )
-    with pytest.raises(ValueError, match="不支持历史日回补"):
-        cs.capture_snapshot(
-            tmp_path / "s.json",
-            analyze_fn=lambda **kwargs: {},
-            now=datetime(2026, 12, 20, 15, 5),
-        )
+    monkeypatch.setenv("TARGET_DATE", "2026-12-18")
+    seen: dict = {}
+
+    def fake_analyze(**kwargs):
+        seen["analyze_kwargs"] = kwargs
+        return {
+            "as_of": "2026-12-18T15:00:00",
+            "target_date": "2026-12-18",
+            "historical": True,
+            "regime": "sideways",
+            "regime_label_zh": "震荡",
+            "regime_confidence": "low",
+            "index_code": "sh000300",
+            "index_change_pct": 0.12,
+            "data_quality": {"degraded_fields": ["breadth.advance_ratio"]},
+        }
+
+    out = tmp_path / "s.json"
+    record = cs.capture_snapshot(out, analyze_fn=fake_analyze, now=datetime(2026, 12, 21, 8, 0))
+    assert seen["analyze_kwargs"] == {"fetch_portfolio": False, "target_date": "2026-12-18"}
+    assert record["target_date"] == "2026-12-18"
+    assert record["backfill"] is True
+    card = cs.render_card(record)
+    assert "T 日收盘口径回补" in card and "2026-12-18" in card
+    stored = json.loads(out.read_text(encoding="utf-8"))
+    assert stored["backfill"] is True
+
+    seen.clear()
+    quotes_called = []
+    rec = pc.capture_card(
+        tmp_path / "c.json",
+        tmp_path / "c.md",
+        analyze_fn=fake_analyze,
+        quotes_fn=lambda codes: quotes_called.append(codes) or [],
+        now=datetime(2026, 12, 21, 8, 0),
+    )
+    assert seen["analyze_kwargs"] == {
+        "fetch_portfolio": False,
+        "fetch_rotation": False,
+        "fetch_northbound": False,
+        "target_date": "2026-12-17",
+    }
+    assert quotes_called == [], "历史日回补不拉实时隔夜外盘"
+    assert rec["backfill"] is True
+    assert rec["target_date"] == "2026-12-18"
+    assert rec["market_data_date"] == "2026-12-17"
+    assert rec["overnight"] == [] and "不重建隔夜外盘" in rec["overnight_error"]
+    md = (tmp_path / "c.md").read_text(encoding="utf-8")
+    assert "T 日盘前口径回补" in md and "市场数据截至 2026-12-17" in md
+
+
+def test_historical_target_date_rejects_non_trading_or_future(tmp_path: Path, monkeypatch):
+    from dev import close_snapshot as cs
+
+    monkeypatch.setenv("TARGET_DATE", "2026-12-19")  # 周六
+    with pytest.raises(ValueError, match="不是交易日"):
+        cs.capture_snapshot(tmp_path / "s.json", analyze_fn=lambda **kw: {}, now=datetime(2026, 12, 21, 8, 0))
+    monkeypatch.setenv("TARGET_DATE", "2026-12-22")
+    with pytest.raises(ValueError, match="晚于当前日"):
+        cs.capture_snapshot(tmp_path / "s.json", analyze_fn=lambda **kw: {}, now=datetime(2026, 12, 21, 8, 0))
 
 
 # ---------- P1：close_snapshot 消费者契约 / freshness ----------

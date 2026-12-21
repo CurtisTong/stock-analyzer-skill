@@ -42,6 +42,7 @@ import argparse
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -73,6 +74,11 @@ EXIT_OK = 0
 EXIT_DATA_NOT_READY = 2
 EXIT_FAILED = 3
 
+# 单个 runner 子进程的默认硬超时（秒）。长任务（backtest/screener）可在
+# scheduling.yaml 用 timeout_seconds 覆盖；超时后杀进程组并落 status=timeout，
+# 当日不再重试，避免拖住整天心跳。
+DEFAULT_TASK_TIMEOUT_SECONDS = 1800
+
 # 数据 stale 比例阈值（screener 层用；runner 层只做 canary）
 STALE_RATIO_THRESHOLD = 0.20
 
@@ -97,6 +103,7 @@ class Task:
         require_data_date: 是否要求 canary 的末根 K 线日期 == TARGET_DATE
         canaries: canary 代码（3–5 只大票即可，判断整体是否就绪）
         backfill_at: 次日兜底重跑窗口起点（None 表示不兜底）
+        timeout_seconds: 子进程硬超时秒数（默认 1800）
     """
 
     name: str
@@ -107,6 +114,7 @@ class Task:
     canaries: tuple[str, ...] = ("sh601857", "sh600519", "sz000001")
     backfill_at: str | None = "08:00"
     probe: bool = False
+    timeout_seconds: int = DEFAULT_TASK_TIMEOUT_SECONDS
 
 
 # 槽位唯一事实源：scripts/config/scheduling.yaml。
@@ -177,6 +185,10 @@ def validate_slots(slots: object) -> None:
         backfill = slot.get("backfill_at")
         if backfill is not None:
             parse_hhmm(str(backfill))
+        timeout = slot.get("timeout_seconds")
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+                raise ValueError(f"{name}: timeout_seconds 必须是正整数秒: {timeout!r}")
 
 
 def load_slots(config_path: Path | str | None = None) -> tuple[dict, ...]:
@@ -214,6 +226,7 @@ def build_tasks(slots: tuple[dict, ...] | list[dict] | None = None) -> tuple[Tas
                 canaries=tuple(canaries) if canaries else ("sh601857", "sh600519", "sz000001"),
                 backfill_at=slot.get("backfill_at"),
                 probe=slot.get("runner_state") == "probe",
+                timeout_seconds=slot.get("timeout_seconds") or DEFAULT_TASK_TIMEOUT_SECONDS,
             )
         )
     return tuple(tasks)
@@ -406,6 +419,9 @@ def decide(
     if status == "deadline_missed":
         # 已过 deadline 且已告警过一次：停止重试，不再每 5 分钟刷屏
         return "skip_deadline_missed"
+    if status == "timeout":
+        # 已因单任务超时被终止并告警过：当日不再重试，避免长任务反复拖住心跳
+        return "skip_timeout"
     if now.time() >= parse_hhmm(task.deadline):
         if not state.get("started_at"):
             # 「仍未开始跑」才告警；已开跑但没结束是正常的长任务
@@ -416,6 +432,28 @@ def decide(
             # 无限重试、永远返回 EXIT_OK。到 deadline 必须告警并停止重试。
             return "alert_data_not_ready"
     return "run"
+
+
+def _run_command(command: list[str], env: dict[str, str], timeout_seconds: int) -> tuple[int, bool]:
+    """执行槽位命令；超时杀整个进程组（含 scheduled_job 孙进程），返回 (exit, timed_out)。"""
+    proc = subprocess.Popen(  # noqa: S603 - 命令由代码内常量化，非用户输入
+        list(command),
+        cwd=_REPO_ROOT,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        return proc.wait(timeout=timeout_seconds), False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return EXIT_FAILED, True
 
 
 def _send_webhook(message: str, url: str, timeout: float = 5.0) -> bool:
@@ -517,18 +555,21 @@ def run_task(
             print(f"OK {task.name} {key}（占位任务）")
             return EXIT_OK
 
+        timed_out = False
         try:
-            completed = subprocess.run(  # noqa: S603 - 命令由代码内常量化，非用户输入
-                list(task.command), cwd=_REPO_ROOT, env=env, check=False
-            )
-            code = completed.returncode
+            code, timed_out = _run_command(list(task.command), env, task.timeout_seconds)
         except OSError as exc:
             code = EXIT_FAILED
             print(f"ERROR {task.name}: {exc}", file=sys.stderr)
 
         state["exit"] = code
         state["finished_at"] = datetime.now().isoformat(timespec="seconds")
-        if code == EXIT_OK:
+        if timed_out:
+            state["status"] = "timeout"
+            state["timed_out"] = True
+            state["timeout_seconds"] = task.timeout_seconds
+            _notify(f"{task.name} 超时（>{task.timeout_seconds}s），已终止进程组并停止当日重试", push)
+        elif code == EXIT_OK:
             state["status"] = "ok"
         elif code == EXIT_DATA_NOT_READY:
             state["status"] = "data_not_ready"
@@ -618,6 +659,10 @@ def tick(
             # 已过 deadline 且已告警过一次：停止重试，也不再重复刷告警
             print(f"SKIP {task.name} 已过 deadline 且已告警，停止重试")
             _merge_result(task.name, EXIT_OK)
+            continue
+        if decision == "skip_timeout":
+            print(f"SKIP {task.name} 已因超时终止，停止当日重试")
+            _merge_result(task.name, EXIT_FAILED)
             continue
         if decision == "alert_stale_running":
             # 进程被杀后状态卡在 running：显式告警 + 允许重跑（run_task 仍会先抢

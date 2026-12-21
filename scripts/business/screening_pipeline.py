@@ -6,8 +6,10 @@
 """
 
 import logging
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Callable
 
 from common import (
@@ -49,6 +51,63 @@ logger = logging.getLogger(__name__)
 
 # ScreeningService 模块级缓存：避免循环中重复创建实例
 _screening_service_instance = None
+
+
+class CloseSnapshotUnavailableError(RuntimeError):
+    """显式要求消费 close_snapshot 但快照缺失/过期/日期不符/regime 不可用。"""
+
+
+# market_anchor 的 regime 枚举 → strategies.regime.RegimeState 值映射。
+# sideways/defensive 都落到 range（均衡权重），euphoria 与 bull 同向；
+# 快照 confidence/degraded 信息原样写入 regime_source 供输出标注。
+_SNAPSHOT_REGIME_MAP = {
+    "bull": "bull",
+    "bear": "bear",
+    "panic": "panic",
+    "sideways": "range",
+    "euphoria": "bull",
+    "defensive": "bear",
+}
+
+
+def resolve_close_snapshot_regime(args, *, now=None):
+    """从同日 close_snapshot 读取并映射 regime，返回 (RegimeState, regime_source)。
+
+    仅替换 screener 的市场状态 overlay 口径；因子/K 线/宏观闸门仍按本次运行
+    独立计算。快照不可用时抛 CloseSnapshotUnavailableError（不静默回退到实时检测）。
+    """
+    from data.close_snapshot import load_close_snapshot
+    from dev.clock import market_now
+    from strategies.regime import RegimeState
+
+    if now is not None:
+        now_dt = now if hasattr(now, "hour") else datetime.combine(now, datetime.min.time())
+    else:
+        now_dt = market_now().replace(tzinfo=None)
+    expected = os.environ.get("TARGET_DATE") or now_dt.date().isoformat()
+    snap = load_close_snapshot(getattr(args, "close_snapshot", None), now=now_dt, expected_date=expected)
+    if not snap["ok"]:
+        raise CloseSnapshotUnavailableError(f"close_snapshot 不可用: {snap['reason']}")
+    payload = snap.get("payload") or {}
+    raw_regime = str(payload.get("regime") or "").lower()
+    mapped = _SNAPSHOT_REGIME_MAP.get(raw_regime)
+    if mapped is None:
+        raise CloseSnapshotUnavailableError(f"close_snapshot regime 不可用: {raw_regime or 'missing'}")
+    regime = RegimeState(mapped)
+    dq = payload.get("data_quality") or {}
+    source = {
+        "source": "close_snapshot",
+        "snapshot_path": snap.get("path", ""),
+        "target_date": snap.get("target_date", ""),
+        "captured_at": snap.get("captured_at", ""),
+        "snapshot_regime": raw_regime,
+        "snapshot_regime_label_zh": payload.get("regime_label_zh"),
+        "snapshot_regime_confidence": payload.get("regime_confidence"),
+        "snapshot_degraded_fields": list(dq.get("degraded_fields") or []) if isinstance(dq, dict) else [],
+        "mapped_regime": regime.value,
+        "mapped_regime_label": regime.label,
+    }
+    return regime, source
 
 
 def _attach_dividend_data(quotes, finance_cache) -> None:
@@ -278,6 +337,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
         return {
             "rows": [],
             "regime": None,
+            "regime_source": None,
             "macro_state": None,
             "phase_stats": {},
             "snapshot_path": None,
@@ -358,17 +418,24 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
 
     # 市场状态检测
     regime = None
+    regime_source = None
     if not args.no_regime:
-        try:
-            from strategies.regime import detect_signals, classify_regime
+        if getattr(args, "from_close_snapshot", False):
+            # 显式消费同日 close_snapshot：失败直接抛给 CLI（exit 2 data_not_ready），
+            # 不静默回退到 detect_signals 实时检测，避免口径混用。
+            regime, regime_source = resolve_close_snapshot_regime(args)
+            _cb("init", {"regime": regime, "regime_source": regime_source})
+        else:
+            try:
+                from strategies.regime import detect_signals, classify_regime
 
-            signals = detect_signals()
-            regime = classify_regime(signals)
-            _cb("init", {"regime": regime})
-        except Exception as e:
-            log_silent_fallback("screening_pipeline._cb", e)
-            print(f"⚠️ 市场状态检测失败: {e}", file=sys.stderr)
-            regime = None
+                signals = detect_signals()
+                regime = classify_regime(signals)
+                _cb("init", {"regime": regime})
+            except Exception as e:
+                log_silent_fallback("screening_pipeline._cb", e)
+                print(f"⚠️ 市场状态检测失败: {e}", file=sys.stderr)
+                regime = None
 
     # 宏观安全垫检查
     macro_state = None
@@ -386,6 +453,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
                 return {
                     "rows": [],
                     "regime": regime,
+                    "regime_source": regime_source,
                     "macro_state": macro_state,
                     "phase_stats": phase_stats,
                     "snapshot_path": None,
@@ -580,6 +648,7 @@ def run_screening(args, progress_callback: Optional[Callable] = None) -> dict:
     return {
         "rows": rows,
         "regime": regime,
+        "regime_source": regime_source,
         "macro_state": macro_state,
         "phase_stats": phase_stats,
         "snapshot_path": snapshot_path,

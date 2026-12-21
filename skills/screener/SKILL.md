@@ -87,7 +87,7 @@ python3 scripts/market_anchor.py -j --no-portfolio
 | `regime=panic`（冰点，需企稳确认） | `turning_point` 拐点修复；未企稳则 `defensive` |
 | 用户指定价值修复或市场处于低估值修复 | `quality_value` 价值修复 |
 
-`regime_confidence=low` 或 `data_quality` 降级时在结论中标注；`market_anchor` 失败时使用 `balanced` 并在报告中说明缺口，不得静默编造 regime。盘后若同日 `scripts/data/close_snapshot.json` 存在且新鲜，优先用 `python3 scripts/market_anchor.py --from-close-snapshot -j` 读取同一份 regime/宽度/板块快照；screener 自身因子与 K 线仍按本次选股时点独立计算并分别标注口径。
+`regime_confidence=low` 或 `data_quality` 降级时在结论中标注；`market_anchor` 失败时使用 `balanced` 并在报告中说明缺口，不得静默编造 regime。盘后若同日 `scripts/data/close_snapshot.json` 存在且新鲜，优先用 `python3 scripts/market_anchor.py --from-close-snapshot -j` 读取同一份 regime/宽度/板块快照；需要 screener 直接复用快照 regime overlay 时加 `--from-close-snapshot`（可配 `--close-snapshot PATH`，快照缺失/过期/日期不符返回 exit 2 `data_not_ready`），输出会标注 `regime_source`；screener 自身因子与 K 线仍按本次选股时点独立计算并分别标注口径。
 
 ### Step 1: 运行选股脚本
 

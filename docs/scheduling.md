@@ -114,10 +114,10 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 |---|---|---|---|---|
 | 07:20 | 隔夜外盘 | 宏观 | 3min | 美股/VIX 可选源失败只标注 degraded，不阻塞后续槽位 |
 | 08:00 | 上一交易日兜底 | runner | 5min | 必须早于 08:45 |
-| 08:45 | 盘前策略卡 | 宏观 | 5min | DSH active=0 已核验；runner 接管盘前策略卡，数据缺失显式降级 |
+| 08:45 | 盘前策略卡 | 宏观 | 5min | DSH 旧 stock-analyzer 调度已清空；runner 接管盘前策略卡，数据缺失显式降级 |
 | 09:30 | 跳空检查 + breadth | 操盘/宏观 | 5min | 读取 portfolio.json 持仓/自选、可选 conditional_orders.json 与市场宽度；只读提醒，不写持仓、不代下单 |
 | 14:30 | 尾盘决策 + breadth | 操盘/宏观 | 5min | 读取真实持仓与行情复核日内波动/止损距离/条件单触发；只读，不写持仓、不代下单 |
-| 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧调度已清空 |
+| 15:05 | 收盘快照（合并 job） | 宏观+研判 | 5min | 指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧内容槽已清空 |
 | 15:10 | 止损复核 | 操盘 | 10min | 成本纪律线 -5% / 止损参考线 -8% 与条件单触发复核；与条件单判定分开，只读，不写持仓、不代下单 |
 | 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底 |
 | 17:00 | OOS 回测 | 策略 | 15min | 落 scripts/data/scheduled/backtest.json，不推送 |
@@ -154,9 +154,12 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 18:45 | 专家预测校准 | runner（专家校准） | `calibration`（到期预测结算与校准落盘，不发群） | `{date}__calibration__1845` |
 <!-- END GENERATED: owners -->
 
-**当前结论**：DSH 全部 active 调度已清空（2026-12-19 核验
-`~/.dsh/storages/schedule.json` active=0）。08:45 盘前策略卡、15:05 收盘快照与
-持仓类槽位内容权均已移交 runner（`runner_state=owner`）：
+**当前结论**：本机采用 **DSH 自动化任务驱动** `scripts/dev/scheduled_task.py --tick`（2026-12-21 配置并实测投递成功）：
+- 12 个 `股票调度·*` 槽位任务（工作日，槽位时间 +1 分钟）调用 `--tick`：07:21 隔夜外盘、08:01 上一交易日兜底、08:46 盘前策略卡、09:31 跳空检查、14:31 尾盘决策、15:06 收盘快照、15:11 止损复核、16:31 全池选股、17:01 OOS 回测、17:31 因子 IC、18:31 盘后复盘、18:46 专家预测校准；另配 6 个补跑任务（08:30、15:25、17:10、17:50、18:20、18:55）重试数据未就绪/失败槽位；统一投递到 `session-stock-analyzer-scheduler` 会话；
+- 交易日判断/节假日跳过/幂等/超时仍由 `scheduled_task.py` 负责；DSH 需保持运行（DSH 只补最近一次漏投，错过槽位由 tick 按 deadline 规则补跑或告警）；
+- DSH 中另有 4 个 `plan/PLAN.md` 会话值守任务 active（09:00 盘前值守、14:30 尾盘检查、15:20 盘后复盘、周日 20:00 复盘），它们是会话驱动的交易计划值守，不占 runner 槽位。
+
+08:45 盘前策略卡、15:05 收盘快照与持仓类槽位内容权均已移交 runner（`runner_state=owner`）：
 - 08:45 `premarket` 执行 `scripts/dev/premarket_card.py`，落 `scripts/data/premarket_card.{json,md}`；
 - 15:05 `close_snapshot` 执行 `scripts/dev/close_snapshot.py`，落 `scripts/data/close_snapshot.json`；
 - 09:30/14:30/15:10 执行 `gap_check.py` / `tail_decision.py` / `stop_review.py`，只读真实 `portfolio.json` 与可选 `conditional_orders.json`，落 `scripts/data/<slot>.{json,md}`。
@@ -188,9 +191,21 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 - **定时调度 ≠ 交互 skill 调度**：launchd runner 执行确定性脚本（不加载 SKILL.md、
   不依赖会话模型、不读用户上下文）；交互 skill 仅在用户会话中按描述/命令触发。
   两套机制不共享触发入口、不互相调用，内容 owner 交接遵循 §7 的硬规则。
+- **策略槽位自定义**：策略槽位的时间（`at`）与默认参数（`runner_command` 里的
+  `--strategy` / `--top` / `--days` 等）由用户在 `scripts/config/scheduling.yaml`
+  自行决定，默认保持 `balanced` 与 16:30 `screener` / 17:00 `backtest` / 17:30
+  `factor_ic`；不自动按 `close_snapshot` regime 切换策略（如需要先在脚本层定义规则并补测试）。
+  修改时间/参数后运行 `python3 scripts/dev/gen_scheduling_docs.py` 刷新文档表，
+  并用 `python3 scripts/dev/scheduled_task.py --list` / `--dry-run` 核对。
+- **本机驱动方式**：当前用 DSH 自动化任务（`~/.dsh/storages/schedule.json`）在每个槽位时间 +1 分钟投递指令执行 `python3 scripts/dev/scheduled_task.py --tick`；launchd 单心跳仍是可选替代方案。改动 DSH 任务后需重启 DSH 使其重新加载任务存储（修改前备份 `schedule.json`）。
 - **次日兜底顺序**：`tick` 先在 `BACKFILL_DEADLINE=08:45` 前串行补跑上一交易日未完成
   槽位（`TARGET_DATE=上一交易日`），再处理当日 08:45 盘前等槽位；`_probe` 任务永不
-  外发推送。
+  外发推送。`premarket` 与 `close_snapshot` 已启用 `backfill_at: "08:00"`。
+- **单任务硬超时**：runner 子进程默认 1800s 超时（`scheduling.yaml` 每槽可用
+  `timeout_seconds` 覆盖：backtest 2400s、screener 1800s、其余 300–900s）。
+  超时后杀整个进程组（含 `scheduled_job.py` 孙进程），状态落 `status=timeout`
+  + `timed_out=true` + `timeout_seconds`，告警一次并当日停止重试（`skip_timeout`），
+  避免长任务拖住整天心跳。
 - **告警推送（`--push`）**：仅 `--push` 且设置环境变量
   `STOCK_SCHEDULER_WEBHOOK_URL` 时发送兼容企业微信/钉钉的 text JSON webhook；
   未配置则只打印并跳过，失败只告警不覆盖任务状态。默认关闭，探针强制关闭。
@@ -205,18 +220,28 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
   `close_snapshot.json` 生成 `scripts/data/post_review_card.{json,md}`。
 - **收盘快照落盘与复用**：`close_snapshot`（owner）运行 `scripts/dev/close_snapshot.py`，
   一次调用 `market_anchor.analyze(fetch_portfolio=False)` 并将
-  `{slot, slot_at, target_date, captured_at, source, payload}` 原子写入
+  `{slot, slot_at, target_date, backfill, captured_at, source, payload}` 原子写入
   `scripts/data/close_snapshot.json`（运行时文件已 gitignore）；盘后复盘使用
   `python3 scripts/market_anchor.py --from-close-snapshot -j`（或 `--close-snapshot PATH`）
   读取同日快照，不重新取数；结构/新鲜度校验在 `scripts/data/close_snapshot.py`，
   过期/日期不符返回错误（exit 2），不得静默复用旧数据。
-- **策略槽位取数时点**：`screener` 16:30 若需要市场状态，优先消费同日
-  `close_snapshot` 的 `regime`/`breadth`/`sector_strength`；若快照过期或缺失，
-  再调用 `market_anchor.py` 并标注取数时点；screener 自身评分用的 K 线/因子
-  仍按 16:30 当时池内数据独立计算，两者不混写为同一口径。
-- **次日兜底边界**：`close_snapshot` 与 `premarket_card` 不支持历史日重建，
-  其 `backfill_at` 保持 null；若误以 `TARGET_DATE=上一交易日` 运行会显式报错，
-  禁止用次日现价冒充 T 日快照。其余支持历史口径的槽位再启用 `backfill_at`。
+- **策略槽位取数时点**：`screener` 16:30 若需要市场状态，可显式传
+  `--from-close-snapshot`（可配 `--close-snapshot PATH`）消费同日 `close_snapshot`
+  的 `regime` 并映射到 overlay 口径，输出文本口径行与 JSON 信封 `regime_source`
+  标注快照 target_date/captured_at/confidence/degraded_fields；快照缺失/过期/日期不符
+  或 regime 未知返回 exit 2 `data_not_ready`，不静默回退到实时检测。未传该参数时仍走
+  自身 `detect_signals` 实时检测并标注取数时点；screener 自身评分用的 K 线/因子与
+  宏观闸门仍独立计算，两者不混写为同一口径。
+- **次日兜底边界**：`close_snapshot` 与 `premarket_card` 已支持 `TARGET_DATE=上一交易日`
+  历史口径重建（`backfill_at: "08:00"`，需目标日为交易日且不晚于当日）：
+  - `market_anchor.analyze(target_date=...)` 从截至 T 日收盘的指数/板块 ETF K 线重建，
+    末根日期必须等于目标日（否则按未就绪/降级，不用旧日冒充 T 日）；
+  - 历史日无公开源的字段显式降级/置空：涨跌家数仅从情绪历史快照保留涨停/跌停/炸板计数
+    （`advance_ratio=None`，regime 走 MA20+量比退化判定）、实时宏观/杠杆/估值桥、
+    北向资金、组合相关性、行业 beta 不重建（`*.historical_unavailable`）；
+  - `premarket` 的 T 日口径使用 T-1 交易日收盘市场数据，隔夜外盘不重建；
+  - 回补记录 `backfill=true`，标题与正文显式标注「T 日收盘口径回补」/「T 日盘前口径回补」；
+    非交易日/未来日 TARGET_DATE 显式报错。
 
 ## 10. 持仓类槽位与条件单口径
 

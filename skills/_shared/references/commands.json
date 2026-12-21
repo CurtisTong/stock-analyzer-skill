@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "generated_at": "2026-12-19T16:10:41Z",
+    "generated_at": "2026-12-21T02:24:19Z",
     "tool": "gen_script_catalog.py --emit-json",
     "count": 54,
     "version": "2",
@@ -3752,6 +3752,8 @@
         "--no-normalize",
         "--industry-neutral",
         "--no-regime",
+        "--from-close-snapshot",
+        "--close-snapshot",
         "--no-chip",
         "--show-sentiment",
         "--no-macro",
@@ -3920,6 +3922,21 @@
           "required": false,
           "action": "store_true",
           "help": "禁用市场状态 overlay（保留 V1 固定权重）"
+        },
+        {
+          "flags": [
+            "--from-close-snapshot"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "读取同日 close_snapshot.json 复用 15:05 regime 口径（缺失/过期/日期不符 exit 2）"
+        },
+        {
+          "flags": [
+            "--close-snapshot"
+          ],
+          "required": false,
+          "help": "close_snapshot.json 路径（默认 scripts/data/close_snapshot.json；仅用于 --from-close-snapshot）"
         },
         {
           "flags": [

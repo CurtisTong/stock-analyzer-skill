@@ -1,4 +1,8 @@
 # 定时槽位单一事实源（scheduled_task.py 由此生成 TASKS，docs/scheduling.md 表由此生成）
+# 用户可自行修改各槽位的 at（时间）与 runner_command 参数（策略/参数/超时），无需改代码：
+#   - 默认策略槽位：screener 16:30 / backtest 17:00 / factor_ic 17:30，默认策略 balanced；
+#   - 修改后运行 python3 scripts/dev/gen_scheduling_docs.py 刷新文档表，并跑
+#     tests/unit/test_scheduled_task.py（gen_scheduling_docs --check 会校验同步）。
 # runner_state 枚举：
 #   probe         runner 侧只跑取数/冒烟探针，名字必须以 _probe 结尾，不发群
 #   not_connected 业务槽位已规划但 content owner 未定死，runner 严禁接入
@@ -15,6 +19,7 @@ slots:
     runner_note: "`overnight_external`（隔夜外盘落盘/按需推内容）"
     runner_command: ["scripts/dev/overnight_external.py"]
     deadline: "07:50"
+    timeout_seconds: 300
     require_data_date: false
     backfill_at: null
     notes: "美股/VIX 可选源失败只标注 degraded，不阻塞后续槽位"
@@ -41,9 +46,10 @@ slots:
     runner_note: "`premarket`（盘前策略卡落盘/按需推内容；DSH 旧调度已清空并移交）"
     runner_command: ["scripts/dev/premarket_card.py"]
     deadline: "09:15"
+    timeout_seconds: 600
     require_data_date: false
-    backfill_at: null
-    notes: "DSH active=0 已核验；runner 接管盘前策略卡，数据缺失显式降级"
+    backfill_at: "08:00"
+    notes: "DSH 旧 stock-analyzer 调度已清空；runner 接管盘前策略卡，数据缺失显式降级"
   - name: gap_check
     at: "09:30"
     title: "跳空检查 + breadth"
@@ -54,6 +60,7 @@ slots:
     runner_note: "`gap_check`（跳空检查+条件单/breadth 落盘，不发群）"
     runner_command: ["scripts/dev/gap_check.py"]
     deadline: "10:00"
+    timeout_seconds: 300
     require_data_date: false
     backfill_at: null
     notes: "读取 portfolio.json 持仓/自选、可选 conditional_orders.json 与市场宽度；只读提醒，不写持仓、不代下单"
@@ -67,6 +74,7 @@ slots:
     runner_note: "`tail_decision`（尾盘复核+条件单/breadth 落盘，不发群）"
     runner_command: ["scripts/dev/tail_decision.py"]
     deadline: "15:00"
+    timeout_seconds: 300
     require_data_date: false
     backfill_at: null
     notes: "读取真实持仓与行情复核日内波动/止损距离/条件单触发；只读，不写持仓、不代下单"
@@ -80,9 +88,10 @@ slots:
     runner_note: "`close_snapshot`（合并快照落盘；DSH 旧调度已移除并移交）"
     runner_command: ["scripts/dev/close_snapshot.py"]
     deadline: "15:30"
+    timeout_seconds: 900
     require_data_date: true
-    backfill_at: null
-    notes: "指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧调度已清空"
+    backfill_at: "08:00"
+    notes: "指数+宽度+ETF 一次取数落 scripts/data/close_snapshot.json，供宏观与选股消费；DSH 旧内容槽已清空"
   - name: stop_review
     at: "15:10"
     title: "止损复核"
@@ -93,6 +102,7 @@ slots:
     runner_note: "`stop_review`（收盘后成本口径止损复核落盘，不发群）"
     runner_command: ["scripts/dev/stop_review.py"]
     deadline: "15:30"
+    timeout_seconds: 300
     require_data_date: true
     backfill_at: null
     notes: "成本纪律线 -5% / 止损参考线 -8% 与条件单触发复核；与条件单判定分开，只读，不写持仓、不代下单"
@@ -106,6 +116,7 @@ slots:
     runner_note: "`screener`（scheduled_job 落盘，不发群）"
     runner_command: ["scripts/dev/scheduled_job.py", "--name", "screener", "scripts/screener.py", "--strategy", "balanced", "--top", "10", "--snapshot", "-j"]
     deadline: "19:00"
+    timeout_seconds: 1800
     require_data_date: true
     backfill_at: null
     notes: "16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底"
@@ -119,6 +130,7 @@ slots:
     runner_note: "`backtest`（scheduled_job 落盘，不发群）"
     runner_command: ["scripts/dev/scheduled_job.py", "--name", "backtest", "scripts/backtest.py", "--strategy", "balanced", "--walk-forward", "--train-weights", "-j"]
     deadline: "17:45"
+    timeout_seconds: 2400
     require_data_date: true
     backfill_at: null
     notes: "落 scripts/data/scheduled/backtest.json，不推送"
@@ -132,6 +144,7 @@ slots:
     runner_note: "`factor_ic`（scheduled_job 落盘，不发群）"
     runner_command: ["scripts/dev/scheduled_job.py", "--name", "factor_ic", "scripts/factor_ic.py", "--strategy", "balanced", "--days", "120", "-j"]
     deadline: "18:00"
+    timeout_seconds: 900
     require_data_date: true
     backfill_at: null
     notes: "落 scripts/data/scheduled/factor_ic.json，不推送"
@@ -145,6 +158,7 @@ slots:
     runner_note: "`post_review`（读取 15:05 快照落盘/按需推内容）"
     runner_command: ["scripts/dev/post_review.py"]
     deadline: "19:15"
+    timeout_seconds: 300
     require_data_date: false
     backfill_at: null
     notes: "复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数"
@@ -158,6 +172,7 @@ slots:
     runner_note: "`calibration`（到期预测结算与校准落盘，不发群）"
     runner_command: ["scripts/dev/scheduled_job.py", "--name", "calibration", "scripts/calibration.py", "verify", "--quiet"]
     deadline: "19:30"
+    timeout_seconds: 600
     require_data_date: false
     backfill_at: null
     notes: "结算到期专家预测并更新校准库；无到期预测时幂等跳过，无真实样本时不改权重"

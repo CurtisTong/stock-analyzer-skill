@@ -24,7 +24,7 @@ import argparse
 from common.cli_base import create_parser, handle_errors
 import statistics
 from pathlib import Path
-from datetime import datetime
+from datetime import date, datetime
 
 # 确保 import 路径：scripts/（供 data / technical 等同级包）+ 项目根（供 experts/ 等顶层包）
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -63,12 +63,41 @@ _LIMIT_COUNTS = {"limit_up_count": "涨停", "limit_down_count": "跌停"}
 # ═══════════════════════════════════════════════════════════════
 
 
-def _fetch_index_snapshot(index_code: str = "sh000300") -> dict | None:
-    """获取大盘指数实时行情（用于 detect_market_state 的 index_quote 入参）。
+def _fetch_index_snapshot(index_code: str = "sh000300", target_date=None) -> dict | None:
+    """获取大盘指数行情（用于 detect_market_state 的 index_quote 入参）。
+
+    target_date 非空时从截至目标日收盘的日 K 重建（price/prev_close/change_pct），
+    末根日期必须等于目标日，否则视为数据未就绪返回 None。
 
     Returns:
         dict 含 price / change_pct / pe_percentile，失败返回 None。
     """
+    if target_date is not None:
+        try:
+            from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+            target = resolve_target_date(target_date)
+            bars = get_kline_until(index_code, target, datalen=5)
+            last = bar_on_target(bars, target)
+            if last is None or last.close <= 0:
+                return None
+            prev = bars[-2] if len(bars) >= 2 else None
+            prev_close = prev.close if prev is not None and prev.close > 0 else None
+            change_pct = ((last.close / prev_close - 1) * 100) if prev_close else 0.0
+            return {
+                "code": index_code,
+                "name": index_code,
+                "price": last.close,
+                "prev_close": prev_close,
+                "change_pct": round(change_pct, 2),
+                "pe": None,
+                "pe_percentile": 50,  # 历史日无 PE 分位，缺省中位数（与实时缺省一致）
+                "as_of_date": last.day,
+                "historical": True,
+            }
+        except Exception as e:
+            logger.warning("历史大盘行情重建失败(%s): %s", target_date, e)
+            return None
     try:
         quotes = get_quotes([index_code], use_cache=True)
         if not quotes:
@@ -90,14 +119,24 @@ def _fetch_index_snapshot(index_code: str = "sh000300") -> dict | None:
         return None
 
 
-def _fetch_index_kline(index_code: str = "sh000300", datalen: int = 30) -> dict | None:
+def _fetch_index_kline(index_code: str = "sh000300", datalen: int = 30, target_date=None) -> dict | None:
     """获取大盘指数日 K 线，用于 detect_market_state 的 kline_data 入参。
+
+    target_date 非空时只使用截至目标日收盘的 bar，末根必须等于目标日。
 
     Returns:
         dict 含 closes / ma20 / volumes，失败返回 None。
     """
     try:
-        klines = get_kline(index_code, scale=240, datalen=datalen)
+        if target_date is not None:
+            from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+            target = resolve_target_date(target_date)
+            klines = get_kline_until(index_code, target, datalen=datalen)
+            if bar_on_target(klines, target) is None:
+                return None
+        else:
+            klines = get_kline(index_code, scale=240, datalen=datalen)
         if not klines:
             return None
         closes = [k.close for k in klines]
@@ -113,14 +152,53 @@ def _fetch_index_kline(index_code: str = "sh000300", datalen: int = 30) -> dict 
         return None
 
 
-def _fetch_breadth() -> dict | None:
+def _fetch_breadth(target_date=None) -> dict | None:
     """获取市场宽度（涨跌家数 + 涨跌停家数）。复用 market_breadth.get_market_breadth()。
+
+    target_date 非空时：涨跌家数无公开历史源，从情绪历史快照读取涨停/跌停/炸板
+    计数（若该日有快照），advance_ratio 保持 None 并标记 degraded；regime 判定
+    回退到 MA20+量比退化路径，不拿缺失值当 0/0.5。
 
     Returns:
         dict 含 up_count / down_count / limit_up_count / limit_down_count
             / advance_ratio / new_high_low_ratio 等，失败返回 None。
     """
     global _LAST_BREADTH_REASON
+    if target_date is not None:
+        try:
+            from data.history import resolve_target_date
+
+            target = resolve_target_date(target_date)
+            if target is None:
+                _LAST_BREADTH_REASON = "历史日目标日期为空，宽度不可用"
+                return None
+            from data.sentiment_panel import get_snapshot
+
+            snap = get_snapshot(target.strftime("%Y%m%d"))
+            if not snap:
+                _LAST_BREADTH_REASON = f"历史日 {target} 无情绪快照，宽度不可用"
+                logger.warning("市场宽度不可用：%s", _LAST_BREADTH_REASON)
+                return None
+            _LAST_BREADTH_REASON = "历史日涨跌家数无历史源，仅保留涨停/跌停计数"
+            return {
+                "up_count": None,
+                "down_count": None,
+                "limit_up_count": snap.get("limit_up_count"),
+                "limit_down_count": snap.get("limit_down_count"),
+                "broken_count": snap.get("broken_count"),
+                "continuous_limit_height": snap.get("max_height"),
+                "advance_ratio": None,
+                "new_high_low_ratio": None,
+                "up_ratio": None,
+                "margin_ratio": 0,
+                "_degraded": True,
+                "_degraded_reason": _LAST_BREADTH_REASON,
+                "_historical": True,
+            }
+        except Exception as e:
+            _LAST_BREADTH_REASON = f"历史日宽度读取失败: {e}"
+            logger.warning("历史市场宽度读取失败: %s", e)
+            return None
     try:
         breadth = market_breadth.get_market_breadth()
         # 宽度整体拉取失败时 up_count/up_ratio 为 None（v1.31.0 起不再用 0 兜底）：
@@ -176,7 +254,7 @@ def _fetch_breadth() -> dict | None:
 # ═══════════════════════════════════════════════════════════════
 
 
-def _compute_multi_timeframe(index_code: str = "sh000300") -> dict | None:
+def _compute_multi_timeframe(index_code: str = "sh000300", target_date=None) -> dict | None:
     """多时间框架动量（大盘指数）：MA20/60/250 + 5/20 日动量 + ATR14 + vs MA 偏离度。
 
     复用 technical.moving_average.ma_system() 和 technical.volatility.compute_atr()。
@@ -188,7 +266,15 @@ def _compute_multi_timeframe(index_code: str = "sh000300") -> dict | None:
     """
     try:
         # 拉 datalen=250 的日 K（sina fetcher 支持 1024，足够）
-        klines = get_kline(index_code, scale=240, datalen=250)
+        if target_date is not None:
+            from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+            target = resolve_target_date(target_date)
+            klines = get_kline_until(index_code, target, datalen=250)
+            if bar_on_target(klines, target) is None:
+                return {"data_quality": {"degraded_fields": ["multi_timeframe.historical_unavailable"]}}
+        else:
+            klines = get_kline(index_code, scale=240, datalen=250)
         if not klines:
             return {"data_quality": {"degraded_fields": ["multi_timeframe"]}}
 
@@ -249,14 +335,17 @@ def _compute_multi_timeframe(index_code: str = "sh000300") -> dict | None:
         return {"data_quality": {"degraded_fields": ["multi_timeframe"]}}
 
 
-def _fetch_macro_anchor() -> dict | None:
+def _fetch_macro_anchor(target_date=None) -> dict | None:
     """宏观 + 杠杆 + 估值桥（透出 macro_indicators.fetch_all）。
 
     内部对每个 fetch_* 调用独立 try/except（macro_indicators 已做）。
+    target_date 非空时不拉取实时宏观数据（避免把当前值冒充历史日），返回 None。
 
     Returns:
         dict: {macro, leverage, valuation_bridge, data_quality}
     """
+    if target_date is not None:
+        return None
     try:
         return fetch_macro_all()
     except Exception as e:
@@ -269,7 +358,7 @@ def _fetch_macro_anchor() -> dict | None:
         }
 
 
-def _fetch_liquidity_volatility(stock_code: str | None, index_code: str = "sh000300") -> dict | None:
+def _fetch_liquidity_volatility(stock_code: str | None, index_code: str = "sh000300", target_date=None) -> dict | None:
     """流动性 + 波动率。
 
     - 大盘 ATR14 + 60 日年化波动率（复用 detector 公式）
@@ -290,7 +379,15 @@ def _fetch_liquidity_volatility(stock_code: str | None, index_code: str = "sh000
 
     # 大盘 ATR + 年化波动率
     try:
-        index_klines = get_kline(index_code, scale=240, datalen=60)
+        if target_date is not None:
+            from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+            target = resolve_target_date(target_date)
+            index_klines = get_kline_until(index_code, target, datalen=60)
+            if bar_on_target(index_klines, target) is None:
+                index_klines = []
+        else:
+            index_klines = get_kline(index_code, scale=240, datalen=60)
         if index_klines and len(index_klines) >= 20:
             sh_closes = [k.close for k in index_klines if k.close > 0]
             sh_highs = [k.high for k in index_klines if k.high > 0]
@@ -321,7 +418,15 @@ def _fetch_liquidity_volatility(stock_code: str | None, index_code: str = "sh000
     # 个股 20 日均成交额 + 流动性比率（仅在 stock_code 提供时）
     if stock_code:
         try:
-            stock_klines = get_kline(stock_code, scale=240, datalen=20)
+            if target_date is not None:
+                from data.history import bar_on_target, get_kline_until, resolve_target_date
+
+                target = resolve_target_date(target_date)
+                stock_klines = get_kline_until(stock_code, target, datalen=20)
+                if bar_on_target(stock_klines, target) is None:
+                    stock_klines = []
+            else:
+                stock_klines = get_kline(stock_code, scale=240, datalen=20)
             if stock_klines:
                 # 优先用 amount（精确），降级到 volume*close/100（估算）
                 amounts_yi = [k.amount / 1e8 for k in stock_klines if k.amount and k.amount > 0]
@@ -348,7 +453,12 @@ def _fetch_liquidity_volatility(stock_code: str | None, index_code: str = "sh000
                     out["stock_amount_source"] = source_tag
 
                     # 流动性比率 = 日均成交额(亿元) / 流通市值(亿元) × 100%
-                    stock_quotes = get_quotes([stock_code], use_cache=True)
+                    # 历史日无历史流通市值源：不拿当前市值冒充 T 日
+                    if target_date is not None:
+                        degraded.append("liquidity.total_cap")
+                        stock_quotes = []
+                    else:
+                        stock_quotes = get_quotes([stock_code], use_cache=True)
                     if stock_quotes:
                         q = stock_quotes[0]
                         if q and q.has_basic_data():
@@ -381,6 +491,9 @@ def _fetch_emotion_phase(breadth: dict | None) -> str | None:
         str: "主升" | "退潮" | "震荡" | "冰点" | "unknown"
     """
     if not breadth:
+        return None
+    if breadth.get("advance_ratio") is None:
+        # 历史日只有涨停/跌停计数，缺涨跌家数 → 不足以判情绪周期阶段
         return None
     try:
         result = market_breadth.get_market_state(breadth)
@@ -438,7 +551,7 @@ def _fetch_portfolio_correlation(stock_code: str | None) -> dict | None:
 # ═══════════════════════════════════════════════════════════════
 
 
-def _fetch_northbound_pricer(days: int = 20) -> dict | None:
+def _fetch_northbound_pricer(days: int = 20, target_date=None) -> dict | None:
     """北向资金边际定价者（N 日累计净流入 + 近 5 日斜率方向）。
 
     复用 data.get_northbound_flow("", days=N) 计算 N 日累计净流入与近 5 日斜率。
@@ -460,6 +573,19 @@ def _fetch_northbound_pricer(days: int = 20) -> dict | None:
           }
     """
     degraded = []
+    if target_date is not None:
+        return {
+            "days": days,
+            "total_net_yi": None,
+            "total_net_sh_yi": None,
+            "total_net_sz_yi": None,
+            "latest_day_net_yi": None,
+            "recent_5d_net_yi": None,
+            "recent_5d_slope": "unknown",
+            "direction": "unknown",
+            "interpretation": "历史日不重建北向资金（无可靠历史源）",
+            "data_quality": {"degraded_fields": ["northbound.historical_unavailable"]},
+        }
     try:
         flow_data = get_northbound_flow("", days=days)
         if not flow_data:
@@ -553,14 +679,17 @@ def _interpret_northbound(total_yi: float, slope: str, direction: str) -> str:
     return f"北向资金震荡（{total_yi:.1f} 亿元），方向不明"
 
 
-def _fetch_sector_rotation(window: int = 5) -> dict | None:
+def _fetch_sector_rotation(window: int = 5, target_date=None) -> dict | None:
     """题材轮动强度（透出 sector_etf_strength.compute_rotation_strength）。
 
     剧烈轮动期（strength>3）附加保守操作建议，避免输出与"分层操作
     建议"错配——主线切换中，分层建议会迅速失效。
     """
     try:
-        result = sector_etf_strength.compute_rotation_strength(window=window)
+        if target_date is not None:
+            result = sector_etf_strength.compute_rotation_strength(window=window, target_date=target_date)
+        else:
+            result = sector_etf_strength.compute_rotation_strength(window=window)
         if result and result.get("rotation_strength") is not None:
             # 阈值与 _interpret_rotation 的"剧烈轮动"判定（>=2.5）统一
             if result["rotation_strength"] >= 2.5:
@@ -587,6 +716,7 @@ def analyze(
     fetch_portfolio: bool = True,
     fetch_rotation: bool = True,
     fetch_northbound: bool = True,
+    target_date=None,
 ) -> dict:
     """一次性返回"市场环境锚定"完整数据。
 
@@ -597,28 +727,41 @@ def analyze(
         fetch_rotation: 是否拉题材轮动（v2.7.0）。
         fetch_northbound: 是否拉北向资金（v2.7.0）。
         index_code: 大盘指数代码，默认 sh000300 沪深300。
+        target_date: 可选历史日（YYYY-MM-DD/date）。提供时只用截至该日收盘的
+            指数/板块 ETF K 线；无历史源的数据（实时宏观、涨跌家数、北向）显式
+            降级/置空，绝不把当前值冒充 T 日。
 
     Returns:
         dict，含 as_of / regime / index_change_pct / breadth / sector_strength
             / stock_sector_compare / data_quality。
         任一字段缺失都标记为 null 并加入 degraded_fields。
     """
-    as_of = datetime.now().isoformat(timespec="seconds")
+    from data.history import resolve_target_date
+
+    target = resolve_target_date(target_date)
+    as_of = f"{target.isoformat()}T15:00:00" if target is not None else datetime.now().isoformat(timespec="seconds")
     degraded = []
 
-    # 1. 大盘指数行情 + K 线
-    index_quote = _fetch_index_snapshot(index_code)
+    # 1. 大盘指数行情 + K 线（历史日从 K 线重建，末根必须 == target）
+    if target is None:
+        index_quote = _fetch_index_snapshot(index_code)
+        index_kline = _fetch_index_kline(index_code)
+    else:
+        index_quote = _fetch_index_snapshot(index_code, target)
+        index_kline = _fetch_index_kline(index_code, target_date=target)
     if not index_quote:
         degraded.append("index")
-    index_kline = _fetch_index_kline(index_code)
     if not index_kline:
         degraded.append("index_kline")
 
-    # 2. 市场宽度
-    breadth = _fetch_breadth()
+    # 2. 市场宽度（历史日仅情绪快照涨停/跌停计数，缺涨跌家数 → 退化判定）
+    breadth = _fetch_breadth() if target is None else _fetch_breadth(target)
+    breadth_usable = breadth is not None and breadth.get("advance_ratio") is not None
     if not breadth:
         degraded.append("breadth")
     else:
+        if not breadth_usable:
+            degraded.append("breadth.advance_ratio")
         missing_limits = [f"breadth.{key}" for key in _LIMIT_COUNTS if breadth.get(key) is None]
         if missing_limits or breadth.get("_degraded"):
             degraded.extend(missing_limits or ["breadth.limits"])
@@ -630,7 +773,7 @@ def analyze(
         regime_result = detect_market_state(
             index_quote=index_quote,
             kline_data=index_kline,
-            breadth_data=breadth,
+            breadth_data=breadth if breadth_usable else None,
         )
         # 缺数据时强制 confidence=low（不冒泡）
         confidence = "high" if not degraded else "low"
@@ -661,65 +804,95 @@ def analyze(
     sector_payload = None
     if fetch_sector:
         try:
-            sector_payload = sector_etf_strength.analyze(
-                stock_code=stock_code,
-                fetch_index=False,  # 已在大盘里拉过，避免重复
-            )
+            if target is None:
+                sector_payload = sector_etf_strength.analyze(
+                    stock_code=stock_code,
+                    fetch_index=False,  # 已在大盘里拉过，避免重复
+                )
+            else:
+                sector_payload = sector_etf_strength.analyze(
+                    stock_code=stock_code,
+                    fetch_index=False,
+                    target_date=target,
+                )
         except Exception as e:
             logger.warning("板块拉取失败: %s", e)
             degraded.append("sector")
 
     # 5. v2.5.x 新增：多时间框架动量
-    multi_tf = _compute_multi_timeframe(index_code)
+    multi_tf = _compute_multi_timeframe(index_code) if target is None else _compute_multi_timeframe(index_code, target)
     if multi_tf and multi_tf.get("data_quality", {}).get("degraded_fields"):
         degraded.extend(multi_tf["data_quality"]["degraded_fields"])
 
-    # 6. v2.5.x 新增：宏观 + 杠杆 + 估值桥
-    macro_payload = _fetch_macro_anchor()
-    if macro_payload and macro_payload.get("data_quality", {}).get("degraded_fields"):
-        degraded.extend(macro_payload["data_quality"]["degraded_fields"])
+    # 6. v2.5.x 新增：宏观 + 杠杆 + 估值桥（历史日不拉实时宏观，显式降级）
+    if target is None:
+        macro_payload = _fetch_macro_anchor()
+        if macro_payload and macro_payload.get("data_quality", {}).get("degraded_fields"):
+            degraded.extend(macro_payload["data_quality"]["degraded_fields"])
+    else:
+        macro_payload = _fetch_macro_anchor(target)
+        degraded.append("macro.historical_unavailable")
 
     # 7. v2.5.x 新增：流动性 + 波动率
-    liq_vol = _fetch_liquidity_volatility(stock_code, index_code)
+    if target is None:
+        liq_vol = _fetch_liquidity_volatility(stock_code, index_code)
+    else:
+        liq_vol = _fetch_liquidity_volatility(stock_code, index_code, target)
     if liq_vol and liq_vol.get("data_quality", {}).get("degraded_fields"):
         degraded.extend(liq_vol["data_quality"]["degraded_fields"])
 
     # 8. v2.5.x 新增：情绪周期阶段
-    emotion_phase = _fetch_emotion_phase(breadth)
+    emotion_phase = _fetch_emotion_phase(breadth if breadth_usable else None)
     if not emotion_phase:
         degraded.append("emotion_phase")
 
     # 9. v2.6.0 新增：行业 beta（动态选基准）
     industry_beta_payload = None
     if stock_code:
-        industry_beta_payload = _fetch_industry_beta(stock_code)
+        if target is not None:
+            industry_beta_payload = {"data_quality": {"degraded_fields": ["industry_beta.historical_unavailable"]}}
+        else:
+            industry_beta_payload = _fetch_industry_beta(stock_code)
         if industry_beta_payload and industry_beta_payload.get("data_quality", {}).get("degraded_fields"):
             degraded.extend(industry_beta_payload["data_quality"]["degraded_fields"])
 
     # 10. v2.6.0 新增：组合相关性（与 /portfolio skill 联动）
     portfolio_corr_payload = None
     if fetch_portfolio:
-        portfolio_corr_payload = _fetch_portfolio_correlation(stock_code)
+        if target is not None:
+            portfolio_corr_payload = {
+                "data_quality": {"degraded_fields": ["portfolio_correlation.historical_unavailable"]}
+            }
+        else:
+            portfolio_corr_payload = _fetch_portfolio_correlation(stock_code)
         if portfolio_corr_payload and portfolio_corr_payload.get("data_quality", {}).get("degraded_fields"):
             degraded.extend(portfolio_corr_payload["data_quality"]["degraded_fields"])
 
     # 11. v2.7.0 新增：题材轮动强度
     rotation_payload = None
     if fetch_rotation:
-        rotation_payload = _fetch_sector_rotation(window=5)
+        if target is None:
+            rotation_payload = _fetch_sector_rotation(window=5)
+        else:
+            rotation_payload = _fetch_sector_rotation(window=5, target_date=target)
         if rotation_payload and rotation_payload.get("data_quality", {}).get("degraded_fields"):
             degraded.extend(rotation_payload["data_quality"]["degraded_fields"])
 
     # 12. v2.7.0 新增：北向资金边际定价者
     northbound_payload = None
     if fetch_northbound:
-        northbound_payload = _fetch_northbound_pricer(days=20)
+        if target is None:
+            northbound_payload = _fetch_northbound_pricer(days=20)
+        else:
+            northbound_payload = _fetch_northbound_pricer(days=20, target_date=target)
         if northbound_payload and northbound_payload.get("data_quality", {}).get("degraded_fields"):
             degraded.extend(northbound_payload["data_quality"]["degraded_fields"])
 
     # 13. 组装输出
     return {
         "as_of": as_of,
+        "target_date": target.isoformat() if target is not None else None,
+        "historical": target is not None,
         "regime": regime_enum,
         "regime_label_zh": regime_state,
         "regime_confidence": confidence,
