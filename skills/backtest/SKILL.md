@@ -1,7 +1,7 @@
 ---
 name: backtest
 description: 策略回测。用于实际执行回测：验证选股策略历史表现、对比基准、分析收益回撤、优化权重或滚动样本外验证。仅问命令或参数用法用 stock-help；问回测概念或指标含义用 learn；日常选股筛选用 screener。
-version: 1.40.0
+version: 1.40.1
 allowed-tools: Bash(python3 scripts/backtest.py *) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./experts/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/backtest.py *)
 ---
 

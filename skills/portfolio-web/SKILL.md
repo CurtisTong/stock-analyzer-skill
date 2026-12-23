@@ -1,7 +1,7 @@
 ---
 name: portfolio-web
 description: 启动或排查本地持仓 Web 录入服务，说明 HTTP API、鉴权与虚拟持仓。普通持仓查询和健康检查用 portfolio，自然语言记账用 portfolio-natural。
-version: 1.40.0
+version: 1.40.1
 allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http://127.0.0.1:8765/api/positions *) Bash(curl -X GET http://127.0.0.1:8765/api/*) Bash(lsof -i:8765 *) Read(./scripts/data/portfolio.json) Read(./workflow.md) Read(./skills/_shared/references/*.md) Bash(stock-analyzer scripts/portfolio_web.py *)
 ---
 

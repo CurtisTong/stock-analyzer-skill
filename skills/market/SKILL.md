@@ -1,7 +1,7 @@
 ---
 name: market
 description: 大盘快评、完整复盘和盘中分时分析。用于解释今日行情、指数和板块 ETF 表现、市场宽度、风格轮动、资金流向和隔夜美股影响。指定行业的深入比较用 sector，找候选股用 screener。
-version: 1.40.0
+version: 1.40.1
 allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/kline.py *) Bash(python3 scripts/sector_summary.py *) Bash(python3 scripts/market_anchor.py *) Bash(python3 scripts/market_breadth.py *) Read(./scripts/data/sector_*) Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./methodology.md) Read(./workflow.md) Read(./skills/_shared/references/*.md) Read(./skills/_shared/contracts/*.json) Bash(stock-analyzer scripts/quote.py *) Bash(stock-analyzer scripts/kline.py *) Bash(stock-analyzer scripts/sector_summary.py *) Bash(stock-analyzer scripts/market_anchor.py *) Bash(stock-analyzer scripts/market_breadth.py *)
 ---
 

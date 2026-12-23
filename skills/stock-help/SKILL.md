@@ -1,7 +1,7 @@
 ---
 name: stock-help
 description: Stock Analyzer 使用帮助、首次上手、命令清单和技能选择。用于查询某个命令怎么用、参数含义与区别、功能入口，或不确定该用哪个技能时；投资概念教学用 learn，不执行分析或记账。
-version: 1.40.0
+version: 1.40.1
 allowed-tools: Read(./skills/_shared/references/*.md) Read(./skills/stock-help/references/skill-catalog.md) Read(./workflow.md) Read(./methodology.md)
 ---
 

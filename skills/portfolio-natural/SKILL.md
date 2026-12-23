@@ -1,7 +1,7 @@
 ---
 name: portfolio-natural
 description: 将“我买了”“卖了一半”“再加一手”“清仓”等口语记账请求解析为持仓命令，补齐歧义并二次确认后交给 portfolio 执行。查看持仓风险或讨论调仓方案直接用 portfolio，只读体检不触发记账。
-version: 1.40.0
+version: 1.40.1
 allowed-tools: Read(./scripts/data/portfolio.json) Read(./scripts/data/portfolio_example.json) Read(./workflow.md) Read(./skills/_shared/references/*.md)
 ---
 
