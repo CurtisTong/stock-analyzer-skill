@@ -1,9 +1,9 @@
 {
   "schema_version": 4,
-  "generated_at": "2026-12-22T17:51:19+00:00",
+  "generated_at": "2026-12-23T17:43:41+00:00",
   "generator": "scripts/rsi_iteration.py",
   "git": {
-    "commit": "a076345b",
+    "commit": "fcee93bb",
     "dirty": false,
     "patch_sha256": ""
   },
@@ -14,27 +14,27 @@
   "decision_rule_version": 2,
   "evidence": {
     "schema_version": 1,
-    "generated_at": "2026-12-22T17:51:19+00:00",
+    "generated_at": "2026-12-23T17:43:41+00:00",
     "source": "bundled-multi-pool",
     "n_pools": 2,
     "pools": [
       {
         "schema_version": 1,
-        "generated_at": "2026-12-22T17:51:05+00:00",
+        "generated_at": "2026-12-23T17:43:20+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
-        "n_bars": 25234,
-        "n_bars_total": 26048,
-        "min_bars": 814,
-        "max_bars": 814,
+        "n_bars": 25265,
+        "n_bars_total": 26080,
+        "min_bars": 815,
+        "max_bars": 815,
         "date_range": [
           "2023-08-14",
-          "2026-12-22"
+          "2026-12-23"
         ],
         "has_index": true,
         "snapshot": "baostock_core.json.gz",
-        "sha256": "b972eef4d157a315fa63868134c1c13cfb9009626ab0413e94e82a99ecb0074e",
+        "sha256": "12b7ec868a82e3b07da05a4bcc19f1db283c750e7a063d8c514a5bf27f94c808",
         "bundled": true,
         "artifact_status": "bundled",
         "universe_fingerprint": "2bf6608f",
@@ -92,34 +92,34 @@
         "env": {
           "impl": "project",
           "days": {
-            "弱势": 216,
+            "弱势": 217,
             "震荡": 363,
             "强势": 229
           },
           "index_range": [
             "2023-08-14",
-            "2026-12-22"
+            "2026-12-23"
           ]
         },
         "pool": "pool-1"
       },
       {
         "schema_version": 1,
-        "generated_at": "2026-12-22T17:51:19+00:00",
+        "generated_at": "2026-12-23T17:43:41+00:00",
         "source": "multi-pool-member",
         "n_symbols": 32,
         "n_stocks": 31,
-        "n_bars": 25234,
-        "n_bars_total": 26048,
-        "min_bars": 814,
-        "max_bars": 814,
+        "n_bars": 25265,
+        "n_bars_total": 26080,
+        "min_bars": 815,
+        "max_bars": 815,
         "date_range": [
           "2023-08-14",
-          "2026-12-22"
+          "2026-12-23"
         ],
         "has_index": true,
         "snapshot": "baostock_extended.json.gz",
-        "sha256": "cb0d245865b680327b3c581ef428341590605efb22a66120fdd0f83174e8dda2",
+        "sha256": "7ebdd68bb88a431efa6245459c92ad9fb904764093cd6158f328e4d0f0e3d6c4",
         "bundled": true,
         "artifact_status": "bundled",
         "universe_fingerprint": "8fe851d3",
@@ -177,19 +177,19 @@
         "env": {
           "impl": "project",
           "days": {
-            "弱势": 216,
+            "弱势": 217,
             "震荡": 363,
             "强势": 229
           },
           "index_range": [
             "2023-08-14",
-            "2026-12-22"
+            "2026-12-23"
           ]
         },
         "pool": "pool-2"
       }
     ],
-    "sha256": "496bd9bc68ec0533d846651ca818082939c3932f48cbc495f1fd5517c727f291",
+    "sha256": "cd68ed649f89e336c46ddb386cc4cc9985311a939b84b44dafe61a18ed8a45ee",
     "universe_fingerprint": "195c4612",
     "codes": [
       "sh600019",
@@ -256,11 +256,11 @@
       "sz300760"
     ],
     "n_stocks": 62,
-    "n_bars": 50468,
-    "n_bars_total": 52096,
+    "n_bars": 50530,
+    "n_bars_total": 52160,
     "date_range": [
       "2023-08-14",
-      "2026-12-22"
+      "2026-12-23"
     ],
     "artifact_status": "bundled",
     "bundled": true,
@@ -284,13 +284,13 @@
     "env": {
       "impl": "project",
       "days": {
-        "弱势": 216,
+        "弱势": 217,
         "震荡": 363,
         "强势": 229
       },
       "index_range": [
         "2023-08-14",
-        "2026-12-22"
+        "2026-12-23"
       ]
     }
   },
@@ -301,12 +301,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 189,
-      "excess_pp": 3.4476,
+      "excess_pp": 3.4456,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 3.0808,
-      "h2_pp": 4.036,
+      "h2_pp": 4.0262,
       "mode": "display_only",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -316,24 +316,24 @@
           "status": "fail",
           "mode": "display_only",
           "n": 89,
-          "excess_pp": 8.4226,
-          "q": 0.224,
-          "p_cluster": 0.1771,
-          "q_cluster": 0.3372,
+          "excess_pp": 8.416,
+          "q": 0.2246,
+          "p_cluster": 0.1774,
+          "q_cluster": 0.3373,
           "h1_pp": 7.0188,
-          "h2_pp": 10.2038
+          "h2_pp": 10.1834
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "display_only",
           "n": 100,
-          "excess_pp": -0.9802,
-          "q": 0.9145,
-          "p_cluster": 0.8436,
-          "q_cluster": 0.9167,
+          "excess_pp": -0.978,
+          "q": 0.9972,
+          "p_cluster": 0.844,
+          "q_cluster": 0.9972,
           "h1_pp": -0.4241,
-          "h2_pp": -1.4534
+          "h2_pp": -1.4538
         }
       ]
     },
@@ -343,12 +343,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 136,
-      "excess_pp": 3.6499,
+      "excess_pp": 3.6445,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 6.1588,
-      "h2_pp": 2.9952,
+      "h2_pp": 2.9702,
       "mode": "display_only",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -358,24 +358,24 @@
           "status": "fail",
           "mode": "display_only",
           "n": 72,
-          "excess_pp": 7.4908,
-          "q": 0.2443,
-          "p_cluster": 0.281,
-          "q_cluster": 0.3372,
+          "excess_pp": 7.4897,
+          "q": 0.2444,
+          "p_cluster": 0.2811,
+          "q_cluster": 0.3373,
           "h1_pp": 4.0501,
-          "h2_pp": 11.8874
+          "h2_pp": 11.8711
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "display_only",
           "n": 64,
-          "excess_pp": -0.6712,
-          "q": 0.9145,
-          "p_cluster": 0.9167,
-          "q_cluster": 0.9167,
+          "excess_pp": -0.6814,
+          "q": 0.9972,
+          "p_cluster": 0.9154,
+          "q_cluster": 0.9972,
           "h1_pp": 8.531,
-          "h2_pp": -7.0086
+          "h2_pp": -7.0433
         }
       ]
     },
@@ -385,12 +385,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 653,
-      "excess_pp": 1.1562,
+      "excess_pp": 1.154,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 1.6099,
-      "h2_pp": 1.053,
+      "h2_pp": 1.0426,
       "mode": "confirm_only",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -400,24 +400,24 @@
           "status": "fail",
           "mode": "confirm_only",
           "n": 328,
-          "excess_pp": -0.0044,
-          "q": 0.9987,
-          "p_cluster": 0.9989,
-          "q_cluster": 0.9989,
+          "excess_pp": -0.011,
+          "q": 0.9968,
+          "p_cluster": 0.9973,
+          "q_cluster": 0.9973,
           "h1_pp": -2.086,
-          "h2_pp": 2.5283
+          "h2_pp": 2.5079
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "confirm_only",
           "n": 325,
-          "excess_pp": 2.3275,
-          "q": 0.9145,
-          "p_cluster": 0.4753,
-          "q_cluster": 0.9167,
+          "excess_pp": 2.3297,
+          "q": 0.9972,
+          "p_cluster": 0.4749,
+          "q_cluster": 0.9972,
           "h1_pp": 5.3399,
-          "h2_pp": -0.4359
+          "h2_pp": -0.4362
         }
       ]
     },
@@ -427,12 +427,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 798,
-      "excess_pp": 4.3774,
+      "excess_pp": 4.3793,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 7.4706,
-      "h2_pp": 0.2316,
+      "h2_pp": 0.2412,
       "mode": "no_mid_term_sell",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -442,24 +442,24 @@
           "status": "fail",
           "mode": "no_mid_term_sell",
           "n": 371,
-          "excess_pp": 7.9559,
-          "q": 0.0131,
-          "p_cluster": 0.0144,
-          "q_cluster": 0.0864,
+          "excess_pp": 7.9625,
+          "q": 0.013,
+          "p_cluster": 0.0143,
+          "q_cluster": 0.0858,
           "h1_pp": 11.2463,
-          "h2_pp": 3.4629
+          "h2_pp": 3.4833
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "no_mid_term_sell",
           "n": 427,
-          "excess_pp": 1.2683,
-          "q": 0.9145,
-          "p_cluster": 0.771,
-          "q_cluster": 0.9167,
+          "excess_pp": 1.2661,
+          "q": 0.9972,
+          "p_cluster": 0.7716,
+          "q_cluster": 0.9972,
           "h1_pp": 4.19,
-          "h2_pp": -2.576
+          "h2_pp": -2.5757
         }
       ]
     },
@@ -469,12 +469,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 173,
-      "excess_pp": 2.0297,
+      "excess_pp": 2.027,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 4.8623,
-      "h2_pp": -2.4378,
+      "h2_pp": -2.4492,
       "mode": "context_only",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -484,24 +484,24 @@
           "status": "fail",
           "mode": "context_only",
           "n": 95,
-          "excess_pp": 1.5746,
+          "excess_pp": 1.568,
           "q": null,
           "p_cluster": null,
           "q_cluster": null,
           "h1_pp": 4.8458,
-          "h2_pp": -3.1296
+          "h2_pp": -3.15
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "context_only",
           "n": 78,
-          "excess_pp": 2.5839,
+          "excess_pp": 2.5861,
           "q": null,
           "p_cluster": null,
           "q_cluster": null,
           "h1_pp": 4.8825,
-          "h2_pp": -1.5953
+          "h2_pp": -1.5957
         }
       ]
     },
@@ -511,12 +511,12 @@
       "status": "fail",
       "reason": "some_pool_failed",
       "n": 188,
-      "excess_pp": 1.0559,
+      "excess_pp": 1.058,
       "q": null,
       "p_cluster": null,
       "q_cluster": null,
       "h1_pp": 8.9633,
-      "h2_pp": -7.1971,
+      "h2_pp": -7.1869,
       "mode": "risk_hint_only",
       "criterion": "多池聚合；全部池通过才升级（h1/h2 为 n 加权，q/q_cluster 见各池明细）",
       "n_pools": 2,
@@ -526,24 +526,24 @@
           "status": "fail",
           "mode": "risk_hint_only",
           "n": 92,
-          "excess_pp": 0.0044,
+          "excess_pp": 0.011,
           "q": null,
           "p_cluster": null,
           "q_cluster": null,
           "h1_pp": 11.0923,
-          "h2_pp": -11.8704
+          "h2_pp": -11.85
         },
         {
           "snapshot": "baostock_extended.json.gz",
           "status": "fail",
           "mode": "risk_hint_only",
           "n": 96,
-          "excess_pp": 2.0635,
+          "excess_pp": 2.0614,
           "q": null,
           "p_cluster": null,
           "q_cluster": null,
           "h1_pp": 6.923,
-          "h2_pp": -2.7185
+          "h2_pp": -2.7181
         }
       ]
     }
@@ -983,6 +983,43 @@
         "adaptive_enabled": false
       },
       "pending_actions": {}
+    },
+    {
+      "generated_at": "2026-12-23T17:43:41+00:00",
+      "git": {
+        "commit": "fcee93bb",
+        "dirty": false,
+        "patch_sha256": ""
+      },
+      "evidence": {
+        "sha256": "cd68ed649f89e336c46ddb386cc4cc9985311a939b84b44dafe61a18ed8a45ee",
+        "n_pools": 2
+      },
+      "params": {
+        "warmup": 70,
+        "hold": [
+          1,
+          3,
+          5,
+          10,
+          20
+        ],
+        "split_day": "2025-08-01",
+        "score_hold": 10,
+        "score_top": 5,
+        "n_pools": 2,
+        "require_oos": true,
+        "skip_score": false
+      },
+      "scoring_gate": {
+        "status": "fail",
+        "recommendation": "keep_disabled"
+      },
+      "applied": {
+        "scoring_enabled": false,
+        "adaptive_enabled": false
+      },
+      "pending_actions": {}
     }
   ],
   "notes": [
@@ -994,7 +1031,7 @@
   "pool_results": {
     "pool-1": {
       "snapshot": "baostock_core.json.gz",
-      "sha256": "b972eef4d157a315fa63868134c1c13cfb9009626ab0413e94e82a99ecb0074e",
+      "sha256": "12b7ec868a82e3b07da05a4bcc19f1db283c750e7a063d8c514a5bf27f94c808",
       "universe_fingerprint": "2bf6608f",
       "hypotheses": {
         "div_bot": {
@@ -1030,7 +1067,7 @@
     },
     "pool-2": {
       "snapshot": "baostock_extended.json.gz",
-      "sha256": "cb0d245865b680327b3c581ef428341590605efb22a66120fdd0f83174e8dda2",
+      "sha256": "7ebdd68bb88a431efa6245459c92ad9fb904764093cd6158f328e4d0f0e3d6c4",
       "universe_fingerprint": "8fe851d3",
       "hypotheses": {
         "div_bot": {
