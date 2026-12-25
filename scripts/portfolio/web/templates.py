@@ -192,7 +192,7 @@ INDEX_HTML_TEMPLATE = r"""<!doctype html>
 <div id="auth-overlay" class="auth-error" style="display:none">
   <h2>🔐 认证失败</h2>
   <p>Token 无效或已过期，请重新打开服务</p>
-  <code style="color:var(--text-muted)">python3 scripts/portfolio_web.py --open</code>
+  <code style="color:var(--text-muted)">python3 scripts/portfolio_web.py</code>
 </div>
 
 <div class="container">
@@ -595,12 +595,12 @@ async function loadTrades() {
       const pnl = (t.sell_price && t.cost) ? (t.sell_price - t.cost) * t.quantity : null;
       const reason = escapeHTML({manual:"手动清仓",reduce_to_zero:"减仓归零",partial_reduce:"部分减仓"}[t.reason] || t.reason);
       h += '<tr>'
-        + '<td data-label="日期">'+(t.date||"—")+'</td>'
+        + '<td data-label="日期">'+escapeHTML(t.sell_date||t.date||"—")+'</td>'
         + '<td data-label="代码"><span class="code-tag">'+escapeHTML(t.code||"")+'</span></td>'
         + '<td data-label="名称">'+escapeHTML(t.name||"—")+'</td>'
         + '<td data-label="成本">'+fmtPrice(t.cost)+'</td>'
         + '<td data-label="卖出">'+fmtPrice(t.sell_price)+'</td>'
-        + '<td data-label="数量">'+(t.quantity||0)+'</td>'
+        + '<td data-label="数量">'+escapeHTML(String(t.quantity||0))+'</td>'
         + '<td data-label="盈亏" class="'+profitClass(pnl)+'">'+(pnl!=null?fmtMoney(pnl):"—")+'</td>'
         + '<td data-label="原因">'+reason+'</td>'
         + '</tr>';
@@ -632,8 +632,9 @@ function updateCurl() {
   //   但 defense-in-depth 避免未来被攻击者通过其他渠道注入。
   const curlEl = $("#curl");
   while (curlEl.firstChild) curlEl.removeChild(curlEl.firstChild);
+  const apiOrigin = (location && location.origin && location.origin !== "null") ? location.origin : "http://127.0.0.1:8765";
   const parts = [
-    ["kw", "curl"], ["text", " -X POST http://127.0.0.1:8765/api/positions \\\n  -H "],
+    ["kw", "curl"], ["text", " -X POST " + apiOrigin + "/api/positions \\\n  -H "],
     ["str", "'Content-Type: application/json'"], ["text", " \\\n  -H "],
     ["str", "'Authorization: Bearer " + tok + "'"], ["text", " \\\n  -d "],
     ["str", "'" + bodyStr + "'"],
@@ -709,7 +710,7 @@ $("#entry").addEventListener("submit", async (e) => {
     resetForm();
     await loadList();
     // 高亮变更行
-    setTimeout(() => { const row = document.querySelector('tr[data-code="'+code+'"]'); if (row) { row.classList.add("highlight"); row.scrollIntoView({behavior:"smooth",block:"center"}); } }, 100);
+    setTimeout(() => { const esc = (window.CSS && CSS.escape) ? CSS.escape(code) : code.replace(/"/g, '\\"'); const row = document.querySelector('tr[data-code="'+esc+'"]'); if (row) { row.classList.add("highlight"); row.scrollIntoView({behavior:"smooth",block:"center"}); } }, 100);
   } catch (e) {
     showToast("请求失败: " + e.message, false);
   } finally {

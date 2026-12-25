@@ -212,5 +212,30 @@ class TestSurvivorshipDisclosure:
         assert {s["code"] for s in result["selections"]} <= {"sh600519"}
 
 
+def test_dividend_missing_returns_none_not_zero():
+    """真实分红数据缺失必须返回 None（缺席），不得以 0.0 冒充因子最差分。"""
+    from backtest.engine import _calc_dividend_score
+
+    assert _calc_dividend_score({"price": 10.0}, {}, "默认") is None
+    assert _calc_dividend_score({"price": 10.0}, {"eps": 2.0, "roe": 20.0}, "默认") is None
+
+
+def test_dividend_missing_omitted_from_backtest_parts(monkeypatch):
+    """缺分红数据时回测 parts 不含 dividend（而非常数 0），避免 IC 恒为 0 被误读。"""
+    import backtest
+    from data.types import FinanceRecord
+
+    fin = FinanceRecord(eps=2.0, period_type="annual", roe=15.0)
+    bars = _bars([10.0 + i * 0.01 for i in range(140)])
+    _offline_engine(monkeypatch, [fin], {"default": bars})
+
+    result = backtest.simulate_strategy(
+        backtest.SimContext(strategy_name="balanced", codes=["sh600519"], top_n=1, holding_days=5)
+    )
+    assert "error" not in result, result
+    assert result["all_selections"], "回测应产生选股记录"
+    assert all("dividend" not in s["parts"] for s in result["all_selections"])
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

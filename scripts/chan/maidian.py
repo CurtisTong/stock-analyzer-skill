@@ -47,9 +47,14 @@ def chan_maidian(
 
     trend_beichi = (beichi or {}).get("trend_beichi")
     range_beichi = (beichi or {}).get("range_beichi", [])
-    # 盘整底背驰也算一买的背驰确认
-    has_bottom_beichi = trend_beichi == "底背驰(看涨)" or any("看涨" in rb.get("type", "") for rb in range_beichi)
-    has_top_beichi = trend_beichi == "顶背驰(看跌)" or any("看跌" in rb.get("type", "") for rb in range_beichi)
+    last_zs_idx = len(zs_list) - 1
+    # 仅使用最新中枢的盘整背驰确认一买/一卖（避免半年前老中枢背驰误触发当前买卖点）；
+    # 兼容未携带 zs_idx 的手工/历史输入。
+    latest_range_beichi = [
+        rb for rb in range_beichi if rb.get("zs_idx") is None or rb.get("zs_idx") == last_zs_idx
+    ]
+    has_bottom_beichi = trend_beichi == "底背驰(看涨)" or any("看涨" in rb.get("type", "") for rb in latest_range_beichi)
+    has_top_beichi = trend_beichi == "顶背驰(看跌)" or any("看跌" in rb.get("type", "") for rb in latest_range_beichi)
     # 背驰来源标注：趋势背驰（力度对比中枢前后走势）强于盘整背驰（力度对比中枢前后段），
     # 描述里必须写清是哪一种，避免把盘整背驰说成"底背驰"。
     bottom_source = "趋势底背驰" if trend_beichi == "底背驰(看涨)" else ("盘整底背驰" if has_bottom_beichi else "")

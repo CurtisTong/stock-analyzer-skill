@@ -162,7 +162,7 @@ EXIT_NO_DATA = 1
 EXIT_USAGE = 2
 
 
-def emit_error(message: str, json_output: bool, *, code: str = "no_data", exit_code: int = EXIT_NO_DATA):
+def emit_error(message: str, json_output: bool, *, code: str = "no_data", exit_code: int = EXIT_NO_DATA) -> NoReturn:
     """统一的失败出口：JSON 模式输出合法 JSON，文本模式写 stderr，并以非 0 退出。
 
     为什么必须统一：`--json` 的消费方（SKILL / LLM / 脚本）会直接

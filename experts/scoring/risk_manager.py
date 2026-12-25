@@ -67,16 +67,19 @@ def score(stock_data: dict) -> Dict[str, float]:
     else:
         risk_sentiment = 100  # 极端恐慌 = 最佳机会
 
-    # ── 风险（核心维度）：负债 + 估值 + 杠杆 ──
+    # ── 风险（核心维度）：负债 + 估值 + 杠杆（金融股豁免高负债惩罚）──
+    industry = str(stock_data.get("industry") or (stock_data.get("quote") or {}).get("industry") or "")
+    is_fin_ind = any(kw in industry for kw in ("银行", "保险", "证券", "金融", "信托"))
     debt = _safe_float(fin.get("ZCFZL") or fin.get("debt_ratio"), 50)
+    eff_debt = 40.0 if is_fin_ind else debt
     # 高负债 + 高估值 = 双重风险
-    if debt >= 70 and pe_pct >= 70:
+    if eff_debt >= 70 and pe_pct >= 70:
         core_risk = 10  # 双重高风险
-    elif debt >= 70 or pe_pct >= 80:
+    elif eff_debt >= 70 or pe_pct >= 80:
         core_risk = 25
-    elif debt >= 50 or pe_pct >= 60:
+    elif eff_debt >= 50 or pe_pct >= 60:
         core_risk = 45
-    elif debt < 30 and pe_pct < 40:
+    elif eff_debt < 30 and pe_pct < 40:
         core_risk = 90  # 低负债 + 低估值 = 低风险
     else:
         core_risk = 65

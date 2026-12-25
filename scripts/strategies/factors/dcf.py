@@ -181,8 +181,10 @@ def dcf_valuation(
             discount_rate, wacc_source = _fallback_industry_discount(industry)
 
     # 1. 估算每股自由现金流（FCF）
-    ocf = to_float(fin.get("ocf_per_share", fin.get("MGJYXJJE", 0)))
-    eps = to_float(fin.get("eps", fin.get("EPSJB", 0)))
+    ocf_raw = fin.get("ocf_per_share") if fin.get("ocf_per_share") is not None else fin.get("MGJYXJJE", 0)
+    eps_raw = fin.get("eps") if fin.get("eps") is not None else fin.get("EPSJB", 0)
+    ocf = to_float(ocf_raw)
+    eps = to_float(eps_raw)
 
     if ocf > 0:
         # 有经营现金流数据时，用 OCF × 行业系数
@@ -217,26 +219,25 @@ def dcf_valuation(
     total_value = 0
     current_fcf = fcf_per_share
 
-    # 阶段 1：高增长期
+    # 阶段 1：高增长期（第 t 年现金流为 FCF_t = FCF_{t-1} * (1 + g)）
     for year in range(1, years_high + 1):
+        current_fcf *= 1 + growth_rate
         pv = current_fcf / ((1 + discount_rate) ** year)
         total_value += pv
-        current_fcf *= 1 + growth_rate
 
     # 阶段 2：过渡期（增速逐年递减）
     for year in range(1, years_transition + 1):
         # 增速从 growth_rate 线性递减到 terminal_growth
         transition_growth = growth_rate - (growth_rate - terminal_growth) * year / years_transition
+        current_fcf *= 1 + transition_growth
         pv = current_fcf / ((1 + discount_rate) ** (years_high + year))
         total_value += pv
-        current_fcf *= 1 + transition_growth
 
-    # 永续价值（Gordon Growth Model）：r <= g 时除零/负值无经济意义，
-    # 钳制永续增长率到折现率 - 1pt（v1.31 修复：discount_rate=0.03 且
-    # terminal_growth=0.03 曾直接 ZeroDivisionError）
+    # 永续价值（Gordon Growth Model）：TV_N = FCF_N * (1 + g) / (r - g)
+    # r <= g 时除零/负值无经济意义，钳制永续增长率到折现率 - 1pt
     if discount_rate <= terminal_growth:
         terminal_growth = discount_rate - 0.01
-    terminal_value = current_fcf / (discount_rate - terminal_growth)
+    terminal_value = current_fcf * (1 + terminal_growth) / (discount_rate - terminal_growth)
     terminal_pv = terminal_value / ((1 + discount_rate) ** (years_high + years_transition))
     total_value += terminal_pv
 
@@ -266,7 +267,7 @@ def dcf_score(price: float, fin: dict, industry: str = "默认") -> float:
     - 安全边际 -20%-0%: 40 分（轻微高估）
     - 安全边际 < -20%: 20 分（明显高估）
     """
-    result = dcf_valuation(price, fin)
+    result = dcf_valuation(price, fin, industry=industry)
     margin = result.get("margin_of_safety", -100)
 
     if result.get("error"):
@@ -451,13 +452,17 @@ def ev_ebitda_valuation(
     ev = total_cap
 
     # EBITDA 近似
-    # 方式 1：用营业利润
-    operating_profit = to_float(fin.get("operating_profit", fin.get("YYLR", 0)))
+    # 方式 1：用营业利润（标准化 operating_profit 为亿元；原始东财 YYLR 为元，需归一化）
+    if fin.get("operating_profit") is not None:
+        operating_profit = to_float(fin.get("operating_profit", 0))
+    else:
+        raw_yylr = to_float(fin.get("YYLR", 0))
+        operating_profit = raw_yylr / 1e8 if abs(raw_yylr) > 1e5 else raw_yylr
     if operating_profit > 0:
         ebitda = operating_profit * 1.3  # 粗略估计折旧摊销占比 30%
     else:
         # 方式 2：用 EPS × 1.3
-        eps = to_float(fin.get("eps", fin.get("EPSJB", 0)))
+        eps = to_float(fin.get("eps") if fin.get("eps") is not None else fin.get("EPSJB", 0))
         if eps > 0 and total_cap > 0:
             # total_cap 是亿元，price 是元
             shares = total_cap * 1e8 / price if price > 0 else 0

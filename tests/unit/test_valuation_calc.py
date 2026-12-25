@@ -41,7 +41,8 @@ class TestValuationReport:
         assert checks["dupont_formula"]["ok"] is True
         assert checks["dupont_roe_reconciliation"]["ok"] is True
         assert report["base"]["intrinsic_value"] > 0
-        assert report["base"]["margin_of_safety"] == pytest.approx(54.6, abs=0.1)
+        # 修正两阶段 DCF 第 1 年按 FCF_1 = FCF_0*(1+g) 折现后，基准安全边际为 62.5%（原滞后一年公式为 54.6%）
+        assert report["base"]["margin_of_safety"] == pytest.approx(62.5, abs=0.1)
 
     def test_center_sensitivity_cell_equals_base_value(self):
         report = build_valuation_report(

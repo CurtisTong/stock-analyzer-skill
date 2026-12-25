@@ -22,7 +22,7 @@ def run_backtest(
     holding_days: int | None = None,
     initial_capital: float = 100000,
     commission: float = 0.00025,
-    stamp_tax: float = 0.001,
+    stamp_tax: float = 0.0005,
     slippage: float = 0.001,
     min_commission: float = 5.0,
     universe_history: UniverseHistory | None = None,
@@ -48,7 +48,7 @@ def run_backtest(
         initial_capital: 账户初始资金（默认 10 万）。单笔名义金额 = 本金 / top_n，
             决定最低佣金是否触发（本金越小、单笔越少，5 元最低佣金占比越高）
         commission: 佣金费率（默认 0.025%）
-        stamp_tax: 印花税率（卖出侧，默认 0.1%）
+        stamp_tax: 印花税率（卖出侧，默认 0.05%）
         slippage: 滑点率（双向，默认 0.1%）
         min_commission: 单笔最低佣金（元，默认 5 元；传 0 可关闭下限）
 
@@ -175,12 +175,17 @@ def run_backtest(
     annualized_return = ((1 + total_return / 100) ** (252 / evaluated_days) - 1) * 100 if evaluated_days > 0 else 0
     calmar_ratio = round(annualized_return / (max_drawdown * 100), 2) if max_drawdown > 0 else 0
 
-    # 盈亏比 = 平均盈利 / 平均亏损
+    # 盈亏比 = 平均盈利 / 平均亏损（全胜无亏损期时为 None，避免误报 0）
     winning_trades = [r for r in all_returns if r > 0]
     losing_trades = [r for r in all_returns if r < 0]
     avg_win = sum(winning_trades) / len(winning_trades) if winning_trades else 0
     avg_loss = abs(sum(losing_trades) / len(losing_trades)) if losing_trades else 0
-    profit_loss_ratio = round(avg_win / avg_loss, 2) if avg_loss > 0 else 0
+    if avg_loss > 0:
+        profit_loss_ratio = round(avg_win / avg_loss, 2)
+    elif avg_win > 0:
+        profit_loss_ratio = None
+    else:
+        profit_loss_ratio = 0
 
     sortino_ratio = _calc_sortino(all_daily_returns, annual_risk_free)
 
@@ -248,8 +253,8 @@ def run_backtest(
     beta_value = next(iter(betas.values()), None)
     excess_sharpe_value = next(iter(excess_sharpes.values()), None)
 
-    # 换手率估算
-    annual_turnover = 252 * total_trades / evaluated_days if evaluated_days > 0 else 0
+    # 换手率估算（按组合层面年化换手倍数：单轮换仓笔数 / top_n 归一，避免随 top_n 线性虚高）
+    annual_turnover = 252 * (total_trades / max(1, top_n)) / evaluated_days if evaluated_days > 0 else 0
 
     # 分位置胜率
     round_results = [result]

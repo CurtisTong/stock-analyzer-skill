@@ -154,11 +154,14 @@ class HolderFetcher(BaseFetcher):
         gdrs_list = sorted(gdrs_list, key=lambda x: str(x.get("END_DATE", "")), reverse=True)
 
         result = []
-        prev_holder_num = 0
 
-        for item in gdrs_list[:periods]:
+        # gdrs_list 已按 END_DATE 降序排列（index 0 为最新期，index i+1 为上一期）
+        for idx, item in enumerate(gdrs_list[:periods]):
             try:
                 holder_num = to_int(item.get("HOLDER_TOTAL_NUM"))
+                prev_holder_num = (
+                    to_int(gdrs_list[idx + 1].get("HOLDER_TOTAL_NUM")) if idx + 1 < len(gdrs_list) else 0
+                )
                 avg_amount = to_float(item.get("AVG_FREE_SHARES"))
                 holder_num_change = to_float(item.get("TOTAL_NUM_RATIO"))
                 hold_focus = str(item.get("HOLD_FOCUS", ""))
@@ -188,8 +191,6 @@ class HolderFetcher(BaseFetcher):
                         "concentration": concentration,
                     }
                 )
-
-                prev_holder_num = holder_num
             except Exception as e:
                 log_silent_fallback("HolderFetcher.数据转换", e)
                 continue

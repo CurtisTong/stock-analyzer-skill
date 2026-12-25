@@ -184,6 +184,11 @@ def _get_connection(key: str, scheme: str, host: str, port: int, timeout: int = 
                     logger.debug("关闭连接失败: %s", e)
                 continue
             if hasattr(conn, "sock") and conn.sock is not None:
+                conn.timeout = timeout
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
+                    pass
                 return conn
     return _create_connection(scheme, host, port, timeout)
 
@@ -216,6 +221,30 @@ class _ResponseTooLarge(Exception):
         self.truncated = truncated
 
 
+def _parse_retry_after(value: str | None) -> int | None:
+    """解析 RFC 9110 Retry-After 头（支持秒数或 HTTP-date），非法值返回 None。"""
+    if not value:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        return max(0, int(float(raw)))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = int((dt - datetime.now(timezone.utc)).total_seconds())
+        return max(0, delta)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _do_request(
     conn: http.client.HTTPConnection,
     url: str,
@@ -236,7 +265,7 @@ def _do_request(
             logger.debug("读取 429 响应体失败: %s", e)
         raise RateLimitError(
             url,
-            retry_after=int(retry_after_header) if retry_after_header else None,
+            retry_after=_parse_retry_after(retry_after_header),
         )
 
     if status >= 400:
@@ -348,20 +377,42 @@ def _http_get_requests(
     if headers:
         req_headers.update(headers)
 
-    resp = session.get(url, headers=req_headers, timeout=timeout, allow_redirects=True)
+    resp = session.get(url, headers=req_headers, timeout=timeout, allow_redirects=True, stream=True)
+    try:
+        if resp.status_code == 429:
+            retry_after = resp.headers.get("Retry-After")
+            raise RateLimitError(url, retry_after=_parse_retry_after(retry_after))
 
-    if resp.status_code == 429:
-        retry_after = resp.headers.get("Retry-After")
-        raise RateLimitError(url, retry_after=int(retry_after) if retry_after else None)
+        resp.raise_for_status()
 
-    resp.raise_for_status()
+        # 流式分块读取响应体并限制最大大小，防止超大响应 OOM
+        if hasattr(resp, "iter_content"):
+            chunks = []
+            total_size = 0
+            for chunk in resp.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
+                total_size += len(chunk)
+                if total_size > MAX_RESPONSE_SIZE:
+                    logger.warning("响应体超过 %dMB 限制，截断: %s", MAX_RESPONSE_SIZE // 1048576, url)
+                    remain = MAX_RESPONSE_SIZE - (total_size - len(chunk))
+                    if remain > 0:
+                        chunks.append(chunk[:remain])
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks)
 
-    # 响应体大小检查（与 stdlib 路径保持一致，防止 OOM）
-    content = resp.content
-    if len(content) > MAX_RESPONSE_SIZE:
-        logger.warning("响应体超过 %dMB 限制，截断: %s", MAX_RESPONSE_SIZE // 1048576, url)
-        return content[:MAX_RESPONSE_SIZE]
-    return content
+        content = resp.content
+        if len(content) > MAX_RESPONSE_SIZE:
+            logger.warning("响应体超过 %dMB 限制，截断: %s", MAX_RESPONSE_SIZE // 1048576, url)
+            return content[:MAX_RESPONSE_SIZE]
+        return content
+    finally:
+        if hasattr(resp, "close"):
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def http_get(url: str, timeout: int | None = None, max_retries: int = 3) -> bytes:

@@ -78,11 +78,17 @@ def _fin() -> list[FinanceRecord]:
     return [FinanceRecord(eps=2.0, period_type="annual", roe=15.0, net_profit_yoy=10.0)]
 
 
-def _run_engine(codes: list[str], *, top_n: int = 5) -> dict:
+def _run_engine(codes: list[str], *, top_n: int = 5, eval_end_date: str | None = None) -> dict:
     import backtest
 
     return backtest.simulate_strategy(
-        backtest.SimContext(strategy_name="balanced", codes=codes, top_n=top_n, holding_days=5)
+        backtest.SimContext(
+            strategy_name="balanced",
+            codes=codes,
+            top_n=top_n,
+            holding_days=5,
+            eval_end_date=eval_end_date,
+        )
     )
 
 
@@ -229,7 +235,8 @@ class TestEngineWindowNotShortened:
         suspended = {"sz000002": _series(140, end=datetime(2026, 11, 24))}
 
         _patch_engine(monkeypatch, {**fresh, **suspended}, _fin())
-        result = _run_engine([*fresh, *suspended], top_n=5)
+        # 固定评估截止日，避免真实时钟推进后 30 天陈旧过滤先于尾根对齐剔除停牌票
+        result = _run_engine([*fresh, *suspended], top_n=5, eval_end_date=D_MAIN)
         assert "error" not in result, result.get("error")
         assert result["effective_universe_size"] == 4
 
@@ -241,7 +248,7 @@ class TestEngineWindowNotShortened:
 
         # 与"池里本来就只有 4 只正常票"的结果逐期一致——窗口没有被停牌票缩短
         _patch_engine(monkeypatch, fresh, _fin())
-        baseline = _run_engine(list(fresh), top_n=5)
+        baseline = _run_engine(list(fresh), top_n=5, eval_end_date=D_MAIN)
         assert "error" not in baseline, baseline.get("error")
         assert result["period_dates"] == baseline["period_dates"]
         assert result["total_periods"] == baseline["total_periods"]
@@ -257,7 +264,7 @@ class TestEngineWindowNotShortened:
             "sz000002": _series(140, end=datetime(2026, 11, 28)),
         }
         _patch_engine(monkeypatch, kline, _fin())
-        result = _run_engine(list(kline), top_n=5)
+        result = _run_engine(list(kline), top_n=5, eval_end_date="2026-11-28")
         assert "error" not in result, result.get("error")
         assert result["effective_universe_size"] == 5
 

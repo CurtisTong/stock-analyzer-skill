@@ -63,6 +63,70 @@ def fetch_historical_returns(code: str, days: int = 60) -> list:
     return returns
 
 
+def _compute_ttm_eps(fin: dict, fin_records: list, trade_day: str, *, strict: bool = False) -> float | None:
+    """在累计财报期（Q1/H1/Q3）利用已披露历史多期财报合成 TTM EPS。
+
+    TTM EPS = 当期累计 EPS + 上年年报 EPS - 上年同期累计 EPS。
+    Q1 在数据层标记为 quarterly（单季=年初至今累计），同样适用该公式；
+    period_type 为空时按 report_date 兜底推断。非累计期或缺少上年年报/
+    上年同期，返回 None（保持原有 compute_pe 行为）。
+    """
+    if not isinstance(fin, dict) or not isinstance(fin_records, list):
+        return None
+    rd_str = str(fin.get("report_date", ""))[:10]
+    if len(rd_str) != 10:
+        return None
+    mmdd = rd_str[5:]
+    if mmdd not in ("03-31", "06-30", "09-30"):
+        return None
+    period_type = str(fin.get("period_type") or "").lower()
+    if not period_type:
+        from data.helpers import expected_period_type
+
+        period_type = expected_period_type(rd_str)
+    if period_type == "cumulative":
+        pass
+    elif period_type == "quarterly" and mmdd == "03-31":
+        pass
+    else:
+        return None
+    try:
+        year = int(rd_str[:4])
+    except ValueError:
+        return None
+    if fin.get("eps") is None:
+        return None
+    cur_eps = to_float(fin.get("eps"))
+
+    prev_annual_date = f"{year - 1}-12-31"
+    prev_same_date = f"{year - 1}-{mmdd}"
+    prev_annual_eps: float | None = None
+    prev_same_eps: float | None = None
+
+    for rec in fin_records:
+        row = rec.to_dict() if hasattr(rec, "to_dict") else rec
+        if not isinstance(row, dict):
+            continue
+        rdate = str(row.get("report_date", ""))[:10]
+        if rdate not in (prev_annual_date, prev_same_date):
+            continue
+        if strict:
+            if not _visible_fin_records([row], trade_day, strict=True):
+                continue
+        elif not _fin_visible(row, trade_day):
+            continue
+        if row.get("eps") is None:
+            continue
+        if rdate == prev_annual_date:
+            prev_annual_eps = to_float(row.get("eps"))
+        elif rdate == prev_same_date:
+            prev_same_eps = to_float(row.get("eps"))
+
+    if prev_annual_eps is not None and prev_same_eps is not None:
+        return cur_eps + prev_annual_eps - prev_same_eps
+    return None
+
+
 def _build_hist_quote(bars, i, fin, code):
     """基于历史 K 线和财务数据构建估值/流动性用的行情 dict（严格无前瞻）。
 
@@ -83,8 +147,13 @@ def _build_hist_quote(bars, i, fin, code):
     close = to_float(bars[i].close)
     eps = to_float(fin.get("eps", 0))
     bps = to_float(fin.get("bps", 0))
-    # None = PE 未知（累计期需 TTM / 口径未知 / 财务未披露），保持缺失语义。
-    pe = compute_pe(close, eps, str(fin.get("period_type", "") or "")).get("pe")
+    # 累计期若已由多期已披露财报合成 TTM EPS，优先使用 TTM 口径计算 PE；
+    # 否则沿用 compute_pe（缺年报/无法算 TTM 时返回 None 保持缺失语义）。
+    ttm_eps = fin.get("_ttm_eps") if isinstance(fin, dict) else None
+    if ttm_eps is not None:
+        pe = compute_pe(close, to_float(ttm_eps), "ttm").get("pe")
+    else:
+        pe = compute_pe(close, eps, str(fin.get("period_type", "") or "")).get("pe")
     pb = close / bps if bps > 0 else 0
 
     # P1-14：net_assets（亿元）= bps（元/股）× 股本（股）/ 1e8，据此反推股本。
@@ -266,7 +335,8 @@ class SimContext:
     initial_capital: float = 100000
     total_days: int = 60
     commission: float = 0.00025
-    stamp_tax: float = 0.001
+    # 2023-08-28 起 A 股证券交易印花税减半至 0.05%（仅卖出侧）
+    stamp_tax: float = 0.0005
     slippage: float = 0.001
     # v1.24.0 最低佣金（元/笔，双向各一次）：单笔佣金 = max(比例佣金, 最低佣金)。
     # 单笔金额按 initial_capital / top_n 估算；默认 5 元为行业最低佣金标准。
@@ -891,7 +961,9 @@ def simulate_strategy(ctx: SimContext):
                     missing_finance_codes.add(code)
             else:
                 fin = _visible_fin_records(fin_raw, date)
-            hist_quote = _build_hist_quote(bars, i, fin, code)
+            ttm_eps = _compute_ttm_eps(fin, fin_raw, date, strict=ctx.frozen_weights)
+            fin_for_quote = {**fin, "_ttm_eps": ttm_eps} if (ttm_eps is not None and isinstance(fin, dict)) else fin
+            hist_quote = _build_hist_quote(bars, i, fin_for_quote, code)
             # 私有披露键不能流进因子函数（P1-14）
             degraded_factors.update(hist_quote.pop("_factor_degradation", []))
 
@@ -995,6 +1067,20 @@ def simulate_strategy(ctx: SimContext):
             row["regime"] = getattr(regime, "value", str(regime))
             # 全截面保留假设成交的因子收益供 IC 使用，只有选中的标的计入净值。
             values = _position_values(row, kline_data[code], dates, start, due, budget, ctx, code in st_codes)
+            # 补充无止损/无成本的固定持有期纯前瞻收益，供 IC 评估避免尾部截断污染
+            stock_bars = kline_data[code]
+            entry_idx = bisect_left(stock_bars, date, key=lambda b: b.day)
+            exit_day = dates[min(due, len(dates) - 1)]
+            exit_idx = bisect_right(stock_bars, exit_day, key=lambda b: b.day) - 1
+            if (
+                entry_idx < len(stock_bars)
+                and stock_bars[entry_idx].close > 0
+                and exit_idx >= entry_idx
+                and stock_bars[exit_idx].close > 0
+            ):
+                row["forward_return_pct"] = round(
+                    (stock_bars[exit_idx].close / stock_bars[entry_idx].close - 1.0) * 100.0, 4
+                )
             if rank < required:
                 positions.append(values)
                 selection_details.append(row)
@@ -1269,15 +1355,20 @@ def _calc_rsi(closes: list, period: int = 14) -> float:
     return 50.0 if value is None else value
 
 
-def _calc_dividend_score(hist_quote: dict, fin: dict, industry: str) -> float:
-    """计算红利因子得分（回测用，轻量版）。"""
+def _calc_dividend_score(hist_quote: dict, fin: dict, industry: str) -> Optional[float]:
+    """计算红利因子得分（回测用，轻量版）。
+
+    真实分红数据缺失时返回 None（因子缺席，由上层按中性缺失处理），不得以 0.0
+    冒充"红利因子最差"——否则缺失股的 dividend 分恒为常数 0，IC 恒为 0 且被
+    误判为"因子无预测力"。
+    """
     try:
         from strategies.factors.dividend import dividend_score
 
         score = dividend_score(hist_quote, fin, industry)
-        return 0.0 if score is None else float(score)
+        return None if score is None else float(score)
     except ImportError:
-        return 0.0
+        return None
 
 
 def _sentiment_overlay_multipliers(day: str) -> Optional[dict]:

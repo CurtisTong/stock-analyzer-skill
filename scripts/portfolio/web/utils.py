@@ -6,6 +6,7 @@
 
 import json
 import math
+import os
 import secrets
 import stat
 import threading
@@ -31,23 +32,54 @@ MAX_BODY_BYTES = 8 * 1024
 
 
 def _ensure_token() -> str:
-    """读取或生成 Bearer token。"""
+    """读取或生成 Bearer token（线程安全 + 原子 0600 创建，消除权限 TOCTOU）。"""
     global _token
     if _token is not None:
         return _token
 
-    _TOKEN_DIR.mkdir(parents=True, exist_ok=True)
-
-    if _TOKEN_FILE.exists():
-        stored = _TOKEN_FILE.read_text(encoding="utf-8").strip()
-        if stored:
-            _token = stored
+    with _lock:
+        if _token is not None:
             return _token
 
-    _token = secrets.token_urlsafe(32)
-    _TOKEN_FILE.write_text(_token + "\n", encoding="utf-8")
-    _TOKEN_FILE.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0o600
-    return _token
+        _TOKEN_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            _TOKEN_DIR.chmod(0o700)
+        except OSError:
+            pass
+
+        if _TOKEN_FILE.exists():
+            stored = _TOKEN_FILE.read_text(encoding="utf-8").strip()
+            if stored:
+                _token = stored
+                return _token
+
+        new_token = secrets.token_urlsafe(32)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            fd = os.open(str(_TOKEN_FILE), flags, stat.S_IRUSR | stat.S_IWUSR)
+        except FileExistsError:
+            # 另一进程抢先创建：读取其 token，避免两进程各自持有不同 token
+            stored = _TOKEN_FILE.read_text(encoding="utf-8").strip()
+            if stored:
+                _token = stored
+                return _token
+            fd = os.open(str(_TOKEN_FILE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fd = -1
+                fh.write(new_token + "\n")
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        try:
+            _TOKEN_FILE.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0o600
+        except OSError:
+            pass
+        _token = new_token
+        return _token
 
 
 def _err(msg: str, code: int = 400, detail: str = "") -> dict:

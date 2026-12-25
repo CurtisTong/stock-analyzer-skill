@@ -358,6 +358,11 @@ verdict），待进一步人工评审后再决定是否升级为门禁；聚类 
 
 - 快照/记录未变化（`--check --strict` 通过、无 pending、未传 `--force-update`）时直接跳过，
   避免每个交易日无意义地扩写 `history`；
+- 本地定时槽位 `rsi_refresh`（`scripts/config/scheduling.yaml`，工作日 18:35）以
+  `--pull --commit --push --auto-apply-config` 运行同一脚本：先 `git pull --rebase origin main`
+  同步 GitHub Actions 可能已推送的结果，再按相同逻辑刷新；干净检查只看 tracked 改动，
+  未跟踪文件（本地 plan/、临时报告等）不阻塞。两者同时启用时后运行的一方通常因
+  `up_to_date` 直接跳过；
 - 默认要求初始工作区干净；`--allow-dirty` 可放宽但记录会标 `git.dirty=true`；
 - 抓取失败/严格复核失败返回非零并不提交/推送（`--commit` 的快照提交在严格复核之前，
   CI 的临时 checkout 失败即丢，本地失败可按日志回退）；

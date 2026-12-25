@@ -62,6 +62,7 @@ class TushareKlineFetcher(BaseFetcher):
                         "low": str(row.get("low", 0)),
                         "volume": str(row.get("vol", 0)),
                         "amount": str(row.get("amount", 0)),  # 补全成交额（千元）
+                        "adjust": "qfq",
                         "source": "tushare",
                     }
                 )

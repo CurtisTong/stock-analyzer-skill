@@ -228,3 +228,38 @@ class TestRsiRefreshHelpers:
         rc = it.main(["--fixture", "--auto-apply-config"])
         assert rc == 2
         assert "--update-record" in capsys.readouterr().err
+
+    def test_git_is_clean_ignores_untracked(self, monkeypatch):
+        from types import SimpleNamespace
+
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(rr, "_run", fake_run)
+        assert rr.git_is_clean() is True
+        assert "--untracked-files=no" in calls[0]
+
+    def test_cli_pull_failure_returns_precondition(self, monkeypatch, capsys):
+        from types import SimpleNamespace
+
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(returncode=1, stdout="", stderr="CONFLICT")
+
+        monkeypatch.setattr(rr, "_run", fake_run)
+        rc = rr.main(["--pull"])
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "git pull --rebase origin main 失败" in err and "CONFLICT" in err
+
+    def test_local_slot_uses_pull_commit_push(self):
+        from dev import scheduled_task as st
+
+        slot = next(s for s in st.SLOTS if s["name"] == "rsi_refresh")
+        assert slot["at"] == "18:35"
+        cmd = slot["runner_command"]
+        assert cmd[:4] == ["scripts/dev/scheduled_job.py", "--name", "rsi_refresh", "scripts/dev/rsi_refresh.py"]
+        for flag in ("--pull", "--commit", "--push", "--auto-apply-config"):
+            assert flag in cmd

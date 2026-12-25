@@ -273,7 +273,8 @@ def compute_overlay_weights(
     # （7 天 TTL，陈旧/缺失视为无 IC）。回测路径必须显式 use_persisted_ic=False：
     # 实盘用"发布物"IC 合理，回测把当前校准的 IC 套到历史窗口会引入超前信息。
     if ic_multipliers is None and use_persisted_ic:
-        ic_multipliers = _load_fresh_ic(str(regime))
+        regime_key = regime.value if isinstance(regime, RegimeState) else str(regime)
+        ic_multipliers = _load_fresh_ic(regime_key)
     if ic_multipliers:
         from strategies.factor.ic import ic_to_multiplier
 
@@ -335,8 +336,13 @@ def _load_fresh_ic(regime: str) -> Optional[Dict[str, float]]:
             return None
         if regime in ic_by_regime:
             return ic_by_regime[regime]
-        for ic in ic_by_regime.values():
-            return ic
+        # 兼容 range_low_vol / range_choppy 与历史 "range" 键
+        if regime in ("range_low_vol", "range_choppy") and "range" in ic_by_regime:
+            return ic_by_regime["range"]
+        if regime == "range":
+            for alias in ("range_low_vol", "range_choppy"):
+                if alias in ic_by_regime:
+                    return ic_by_regime[alias]
         return None
     except Exception as e:
         log_silent_fallback("overlay._load_fresh_ic", e)

@@ -372,6 +372,7 @@ def test_premarket_slot_is_registered():
         "backtest",
         "factor_ic",
         "post_review",
+        "rsi_refresh",
         "calibration",
     ], f"实际 {names}"
     task = next(t for t in st.TASKS if t.name == "premarket")
@@ -535,6 +536,7 @@ def test_slots_config_valid_and_tasks_derived():
         "backtest",
         "factor_ic",
         "post_review",
+        "rsi_refresh",
         "calibration",
     ]
     assert len({s["at"] for s in slots}) == len(slots), "槽位时点必须唯一"
@@ -554,6 +556,7 @@ def test_slots_config_valid_and_tasks_derived():
             "backtest",
             "factor_ic",
             "post_review",
+            "rsi_refresh",
             "calibration",
         ]
     )
@@ -1080,6 +1083,12 @@ def test_post_review_reuses_fresh_snapshot_and_rejects_missing(tmp_path: Path, c
     assert "DATA-NOT-READY" in capsys.readouterr().out
 
 
+def test_factor_ic_slot_saves_live_ic():
+    """因子 IC 槽位必须带 --save，否则结果只落定时目录、overlay 永远 reason=missing。"""
+    slot = next(s for s in st.SLOTS if s["name"] == "factor_ic")
+    assert "--save" in slot["runner_command"]
+
+
 def test_scheduled_job_writes_stdout_and_stderr(tmp_path: Path):
     from dev import scheduled_job as sj
 
@@ -1089,6 +1098,25 @@ def test_scheduled_job_writes_stdout_and_stderr(tmp_path: Path):
     assert (tmp_path / "demo_help.log").exists()
     with pytest.raises(ValueError, match="必须位于 scripts"):
         sj.run_job("bad", "../README.md", [], output_dir=tmp_path)
+
+
+def test_scheduled_job_archives_successful_json_by_date(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dev import scheduled_job as sj
+
+    monkeypatch.setenv("TARGET_DATE", "2026-12-24")
+    monkeypatch.setattr(
+        sj.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(stdout='{"ic": {"momentum": 0.1}}', stderr="", returncode=0),
+    )
+    rc = sj.run_job("factor_ic", "scripts/dev/close_snapshot.py", ["-j"], output_dir=tmp_path)
+    assert rc == 0
+    assert (tmp_path / "factor_ic.json").exists()
+    archived = tmp_path / "history" / "factor_ic" / "2026-12-24.json"
+    assert archived.exists()
+    assert archived.read_text(encoding="utf-8") == '{"ic": {"momentum": 0.1}}'
 
 
 def test_all_runner_commands_target_existing_scripts():

@@ -53,10 +53,16 @@ def classify_regime(signals: Dict[str, float]) -> RegimeState:
     vol = signals.get("volatility", 0)
     breadth = signals.get("breadth", 0.5)
     turnover = signals.get("turnover", 0)
+    turnover_ratio = signals.get("turnover_ratio")
 
     # panic 优先：高波动 OR 极端缩量+大跌
-    # A股日均成交额约 1-1.5 万亿（10000-15000亿元）
-    if vol >= 35 or (turnover > 0 and turnover < 8000 and trend < -0.3):
+    # 优先用相对均量比（20日/120日均额 < 0.70），避免把两市 8000 亿阈值错用在单指数 sh000300 上；
+    # 仅在未提供 turnover_ratio（如手工传入全市场成交额）时回退 8000 亿阈值。
+    if turnover_ratio is not None:
+        shrunk_volume = turnover_ratio < 0.70
+    else:
+        shrunk_volume = turnover > 0 and turnover < 8000
+    if vol >= 35 or (shrunk_volume and trend < -0.3):
         return RegimeState.PANIC
 
     # bull：强趋势+宽度扩张
@@ -113,10 +119,18 @@ def _classify_for_backtest(bars) -> RegimeState:
     # 3. breadth
     breadth = sum(1 for r in recent_returns if r > 0) / len(recent_returns)
 
-    # 4. turnover
+    # 4. turnover + 相对均量比（与 detector.py 口径一致）
     recent_bars = bars[-20:]
     amounts_yi = [to_float(b.amount) / 1e8 for b in recent_bars if b.amount > 0]
     turnover = statistics.mean(amounts_yi) if amounts_yi else 0
+    turnover_ratio = None
+    if turnover > 0 and len(bars) >= 60:
+        long_bars = bars[-120:] if len(bars) >= 120 else bars
+        long_amounts = [to_float(b.amount) / 1e8 for b in long_bars if b.amount > 0]
+        if len(long_amounts) >= 40:
+            long_avg = statistics.mean(long_amounts)
+            if long_avg > 0:
+                turnover_ratio = turnover / long_avg
 
     signals = {
         "index_trend": index_trend,
@@ -124,4 +138,6 @@ def _classify_for_backtest(bars) -> RegimeState:
         "breadth": breadth,
         "turnover": turnover,
     }
+    if turnover_ratio is not None:
+        signals["turnover_ratio"] = turnover_ratio
     return classify_regime(signals)

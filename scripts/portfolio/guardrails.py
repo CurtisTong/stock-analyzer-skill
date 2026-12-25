@@ -373,6 +373,18 @@ def save_state(state: dict, state_path: Path | None = None) -> None:
     atomic_write(state_path or _state_path(), state)
 
 
+def update_state(updater, state_path: Path | None = None):
+    """在跨进程文件锁内执行读-改-写，消除并发覆盖熔断状态的竞态。"""
+    from portfolio._file_utils import file_lock, raw_write
+
+    path = state_path or _state_path()
+    with file_lock(path):
+        state = load_state(path)
+        result = updater(state)
+        raw_write(path, state)
+        return result
+
+
 def record_breaker(
     kind: str,
     message: str,
@@ -395,7 +407,6 @@ def record_breaker(
     """
     from datetime import datetime
 
-    state = load_state(state_path)
     now = datetime.now()
     entry = {
         "kind": kind,
@@ -406,23 +417,28 @@ def record_breaker(
     }
     if trade_id:
         entry["trade_id"] = trade_id
-    breakers = [b for b in _active_breakers(state) if b.get("kind") != kind]
-    breakers.append(entry)
-    state["breakers"] = breakers
-    save_state(state, state_path)
-    return entry
+
+    def _apply(state: dict) -> dict:
+        breakers = [b for b in _active_breakers(state) if b.get("kind") != kind]
+        breakers.append(entry)
+        state["breakers"] = breakers
+        return entry
+
+    return update_state(_apply, state_path)
 
 
 def clear_breakers(kind: str | None = None, *, state_path: Path | None = None) -> int:
     """清除熔断状态（kind=None 清除全部），返回清除条数。"""
-    state = load_state(state_path)
-    before = len(state.get("breakers", []))
-    if kind:
-        state["breakers"] = [b for b in state.get("breakers", []) if b.get("kind") != kind]
-    else:
-        state["breakers"] = []
-    save_state(state, state_path)
-    return before - len(state["breakers"])
+
+    def _apply(state: dict) -> int:
+        before = len(state.get("breakers", []))
+        if kind:
+            state["breakers"] = [b for b in state.get("breakers", []) if b.get("kind") != kind]
+        else:
+            state["breakers"] = []
+        return before - len(state["breakers"])
+
+    return update_state(_apply, state_path)
 
 
 def _active_breakers(state: dict, today: str | None = None) -> list[dict]:

@@ -143,7 +143,14 @@ def _do_reduce_position(pm, body: dict, code: str) -> dict:
     if qty <= 0:
         return _err("invalid_quantity", 400, "'quantity' must be > 0")
 
-    sell_price = _parse_float(body.get("sell_price"))
+    sell_price_raw = body.get("sell_price")
+    sell_price = None
+    if sell_price_raw is not None:
+        sell_price = _parse_float(sell_price_raw)
+        if sell_price is None:
+            return _err("invalid_sell_price", 400, "'sell_price' must be a finite number")
+        if sell_price <= 0:
+            return _err("invalid_sell_price", 400, "'sell_price' must be > 0")
     result = pm.reduce_position(code, qty, sell_price=sell_price)
     return _ok(result, warn=["position_removed"] if result is None else None)
 

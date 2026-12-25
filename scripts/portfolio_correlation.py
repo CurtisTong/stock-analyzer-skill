@@ -292,13 +292,13 @@ def _half_window_stability(valid_codes: list[str], returns_map: dict) -> dict | 
             if n < 20:
                 continue
             half = n // 2
-            c_full = _pearson_corr(ra[:n], rb[:n])
-            c_half = _pearson_corr(ra[half:], rb[half:])
-            if c_full is None or c_half is None:
+            c_first = _pearson_corr(ra[:half], rb[:half])
+            c_second = _pearson_corr(ra[half:n], rb[half:n])
+            if c_first is None or c_second is None:
                 continue
             n_pairs += 1
-            deltas.append(abs(c_full - c_half))
-            if c_full * c_half < 0 and (abs(c_full) >= 0.3 or abs(c_half) >= 0.3):
+            deltas.append(abs(c_first - c_second))
+            if c_first * c_second < 0 and (abs(c_first) >= 0.3 or abs(c_second) >= 0.3):
                 flips += 1
 
     if n_pairs == 0:

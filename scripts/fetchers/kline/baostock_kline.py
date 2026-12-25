@@ -107,7 +107,7 @@ class BaostockKlineFetcher(BaseFetcher):
 
     def fetch(self, code: str, **kwargs) -> list | None | _NotHandled:
         scale = kwargs.get("scale", 240)
-        datalen = kwargs.get("datalen", 30)
+        datalen = int(kwargs.get("datalen", 30) or 30)
 
         if scale != 240:
             return None  # baostock 只支持日线
@@ -129,31 +129,42 @@ class BaostockKlineFetcher(BaseFetcher):
             bs_code = f"sz.{plain}"
 
         try:
+            from datetime import datetime, timedelta
+
             _ensure_logged_in()
-            rs = bs.query_history_k_data_plus(
-                bs_code,
-                "date,open,high,low,close,volume",
-                count=datalen,
-                frequency="d",
-                adjustflag="2",
-            )
-            if rs.error_code != "0":
-                return None
-            result = []
-            while rs.next():
-                row = rs.get_row_data()
-                if len(row) >= 6:
-                    result.append(
-                        {
-                            "day": row[0],
-                            "open": row[1],
-                            "high": row[2],
-                            "low": row[3],
-                            "close": row[4],
-                            "volume": row[5],
-                            "source": "baostock",
-                        }
-                    )
+            end_dt = datetime.now()
+            # 估算足够覆盖 datalen 个交易日的自然日窗口（节假日冗余 2x+20 天）
+            start_dt = end_dt - timedelta(days=max(int(datalen) * 2 + 20, 60))
+            # baostock 底层共享进程级单 TCP Socket，非线程安全，必须串行化查询
+            with _bs_login_lock:
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,high,low,close,volume",
+                    start_date=start_dt.strftime("%Y-%m-%d"),
+                    end_date=end_dt.strftime("%Y-%m-%d"),
+                    frequency="d",
+                    adjustflag="2",
+                )
+                if rs.error_code != "0":
+                    return None
+                result = []
+                while rs.next():
+                    row = rs.get_row_data()
+                    if len(row) >= 6:
+                        result.append(
+                            {
+                                "day": row[0],
+                                "open": row[1],
+                                "high": row[2],
+                                "low": row[3],
+                                "close": row[4],
+                                "volume": row[5],
+                                "adjust": "qfq",
+                                "source": "baostock",
+                            }
+                        )
+            if datalen and len(result) > datalen:
+                result = result[-datalen:]
             if result:
                 _record_success()
             return result if result else None

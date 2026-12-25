@@ -33,11 +33,15 @@ class EfinanceKlineFetcher(BaseFetcher):
         if not HAS_EFINANCE:
             return None
         try:
+            from datetime import datetime, timedelta
+
             scale = kwargs.get("scale", 240)
-            datalen = kwargs.get("datalen", 30)
+            datalen = int(kwargs.get("datalen", 30) or 30)
             plain = plain_code(code)
             klt = KLT_MAP.get(scale, 101)
-            df = ef.stock.get_quote_history(plain, klt=klt, count=datalen)
+            # efinance.stock.get_quote_history 不支持 count 参数，按 beg 估算起始日并取尾部 datalen 条
+            beg = (datetime.now() - timedelta(days=max(int(datalen) * 2 + 20, 60))).strftime("%Y%m%d")
+            df = ef.stock.get_quote_history(plain, beg=beg, klt=klt)
             if df is None or df.empty:
                 return None
             result = []
@@ -53,9 +57,12 @@ class EfinanceKlineFetcher(BaseFetcher):
                         # P2-1（2026-11-30 review §14.5-1）：本 fetcher 不映射成交额列，
                         # 显式写 None 让 data 层落 amount_missing=True（不再落 0 当真实值）。
                         "amount": None,
+                        "adjust": "qfq",
                         "source": "efinance",
                     }
                 )
+            if datalen and len(result) > datalen:
+                result = result[-datalen:]
             return result if result else None
         except (NetworkError, RateLimitError, HTTPStatusError, ParseError):
             raise  # 网络/限速/解析异常向上抛，触发熔断和退避

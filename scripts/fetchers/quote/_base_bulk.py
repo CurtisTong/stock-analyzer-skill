@@ -179,15 +179,17 @@ class BaseBulkQuoteFetcher(BaseFetcher):
             return None
 
         # 可选 hook：以代码列为索引，避免每次 fetch O(n) 线性扫描
-        index_col = self._index_column()
-        if index_col is not None and index_col in df.columns:
-            df = df.set_index(index_col)
-
-        with self._cache_lock:
-            self._cache["df"] = df
-            self._cache["ts"] = time.time()
-            self._cache["_loading"] = False
-        return df
+        try:
+            index_col = self._index_column()
+            if index_col is not None and index_col in df.columns:
+                df = df.set_index(index_col)
+            with self._cache_lock:
+                self._cache["df"] = df
+                self._cache["ts"] = time.time()
+            return df
+        finally:
+            with self._cache_lock:
+                self._cache["_loading"] = False
 
     def _find_row(self, df, plain: str):
         """在缓存 DataFrame 中查找指定代码行。
@@ -204,6 +206,8 @@ class BaseBulkQuoteFetcher(BaseFetcher):
                 r = df.loc[plain]
                 if r is None or (hasattr(r, "empty") and r.empty):
                     return None
+                if hasattr(r, "iloc") and getattr(r, "ndim", 1) > 1:
+                    return r.iloc[0]
                 return r
             except KeyError:
                 return None

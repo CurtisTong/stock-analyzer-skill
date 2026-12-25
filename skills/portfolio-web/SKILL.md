@@ -26,12 +26,12 @@ allowed-tools: Bash(python3 scripts/portfolio_web.py *) Bash(curl -X POST http:/
 
 所有端点需 Bearer 认证（除 `/api/health`）：
 
-- `POST /api/positions` - 创建/更新持仓
+- `POST /api/positions` - 执行持仓与自选变更动作（`add_position`/`update_position`/`reduce_position`/`remove_position`/`add_watch`/`update_watch`/`remove_watch`）
 - `GET /api/positions` - 查询当前持仓
 - `GET /api/positions/<code>` - 查询单只持仓
 - `GET /api/trades` - 查询交易日志
 - `GET /api/health` - 健康检查（免认证）
-- `DELETE` 一律 405——**删除持仓无 HTTP 端点**，须经 `/portfolio remove` CLI
+- HTTP `DELETE` 动词一律 405（变更均通过 `POST /api/positions` 携带 `action` 字段或 `/portfolio` CLI 执行）
 
 完整 CRUD 操作见 [`/portfolio`](../portfolio/SKILL.md)。
 
@@ -44,7 +44,7 @@ curl / 脚本调用必须带 `Authorization: Bearer <token>`，token 位于
 TOKEN=$(cat ~/.config/stock-analyzer/portfolio_web.token)
 curl -X POST http://127.0.0.1:8765/api/positions \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"code":"sh600989","name":"宝丰能源","cost":18.5,"quantity":1000}'
+  -d '{"action":"add_position","code":"sh600989","name":"宝丰能源","cost":18.5,"quantity":1000}'
 ```
 
 页面导航可用 `?token=<token>` query 参数；同源浏览器请求放行 Origin
@@ -63,7 +63,7 @@ curl -X POST http://127.0.0.1:8765/api/positions \
 - 持仓数据修改须走 `PortfolioManager` API，不要直接编辑 JSON
 - 并发写入冲突时使用锁机制（详见 `scripts/portfolio/manager.py`）
 - `--virtual` 模式数据存 `portfolio_virtual.json`，不污染主仓
-- 删除持仓走 `/portfolio remove` CLI（HTTP 无 DELETE 端点，DELETE 请求恒 405）
+- 仅允许 `GET`/`POST`（HTTP `DELETE`/`PUT` 请求恒 405）；批量或脚本维护持仓推荐用 `/portfolio` CLI
 
 ## 免责声明与数据边界
 

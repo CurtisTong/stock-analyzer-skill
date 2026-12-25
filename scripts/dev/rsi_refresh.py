@@ -11,8 +11,12 @@
   # CI/定时任务：提交并推送刷新结果（自动两段 commit，保证 record.git.dirty=false）
   python3 scripts/dev/rsi_refresh.py --commit --push --auto-apply-config
 
+  # 本地定时槽位：先同步远端（避免与 GitHub Actions 刷新冲突）再执行同一流程
+  python3 scripts/dev/rsi_refresh.py --pull --commit --push --auto-apply-config
+
 行为：
-- 默认先要求 git 工作区干净（`--allow-dirty` 可放宽，但 record 会标记 dirty）；
+- 默认先要求 git 工作区干净（仅看 tracked 改动，未跟踪文件不阻塞；`--allow-dirty`
+  可放宽，但 record 会标记 dirty）；
 - 抓取指定池快照并写入 `tests/fixtures/rsi/baostock_<pool>.json.gz`，仅内容变化时落盘；
 - 用 `--record-pools`（默认 core+extended）调用 `rsi_iteration.py --update-record`；
 - 传 `--auto-apply-config`（默认开启）时，`rsi_iteration` 会按确定性 recommendation 修改
@@ -149,7 +153,12 @@ def _run(
 
 
 def git_is_clean(cwd: Path = PROJECT_ROOT) -> bool:
-    res = _run(["git", "status", "--porcelain"], cwd=cwd)
+    """只把 tracked 文件的未提交改动视为 dirty。
+
+    未跟踪文件（本地 plan/、临时报告等）不会进入 rsi_refresh 的两段提交，也不影响
+    record 的 patch_sha256；若把它们算作 dirty，本地定时槽位会被长期阻塞。
+    """
+    res = _run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=cwd)
     return res.returncode == 0 and not res.stdout.strip()
 
 
@@ -225,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--commit", action="store_true", help="提交快照/配置/记录变更")
     parser.add_argument("--push", action="store_true", help="提交后推送到当前分支远端（需 --commit）")
+    parser.add_argument("--pull", action="store_true", help="执行前先 git pull --rebase origin main（本地定时槽位同步远端）")
     parser.add_argument("--allow-dirty", action="store_true", help="允许从脏工作区开始（记录会标记 dirty）")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不联网不写文件")
     parser.add_argument("--out-json", default="", help="刷新摘要 JSON 输出路径")
@@ -269,6 +279,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return EXIT_OK
+
+    if args.pull:
+        pulled = _run(["git", "pull", "--rebase", "origin", "main"])
+        if pulled.returncode != 0:
+            detail = (pulled.stderr or pulled.stdout or "").strip()
+            print(f"[error] git pull --rebase origin main 失败：{detail}", file=sys.stderr)
+            return EXIT_PRECONDITION
 
     if not args.allow_dirty and not git_is_clean():
         print("[error] 工作区有未提交改动；请先提交或在干净 checkout 运行（--allow-dirty 可放宽）", file=sys.stderr)

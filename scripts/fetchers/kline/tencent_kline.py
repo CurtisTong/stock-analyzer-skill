@@ -72,12 +72,15 @@ class TencentKlineFetcher(BaseFetcher):
         stock_data = resp["data"].get(code, {})
         key_candidates = [f"qfq{period}", period]
         records = []
+        matched_key = ""
         for key in key_candidates:
             if key in stock_data:
                 records = stock_data[key]
+                matched_key = key
                 break
         if not records:
             return None
+        adjust_mode = "qfq" if matched_key.startswith("qfq") else "none"
         result = []
         for row in records:
             if len(row) >= 6:
@@ -89,6 +92,7 @@ class TencentKlineFetcher(BaseFetcher):
                         "low": row[4],
                         "close": row[2],
                         "volume": row[5],
+                        "adjust": adjust_mode,
                         "source": "tencent",
                     }
                 )

@@ -113,6 +113,21 @@ def compute_signals_from_bars(bars, *, include_live: bool = False) -> Dict[str, 
     ]
     turnover = statistics.mean(amounts_yi) if amounts_yi else None
 
+    # 相对均量比：20 日均额 / 120 日（或可用长窗 >=60 日）均额，避免把全 A 两市 8000 亿
+    # 绝对阈值错用在 sh000300 单指数（常态 2000~5000 亿）上导致下跌期大面积误判 PANIC。
+    turnover_ratio = None
+    if turnover is not None and len(bars) >= 60:
+        long_bars = bars[-120:] if len(bars) >= 120 else bars
+        long_amounts_yi = [
+            to_float(b.amount) / 1e8
+            for b in long_bars
+            if not getattr(b, "amount_missing", False) and to_float(b.amount) > 0
+        ]
+        if len(long_amounts_yi) >= 40:
+            long_avg = statistics.mean(long_amounts_yi)
+            if long_avg > 0:
+                turnover_ratio = turnover / long_avg
+
     # v2.9: 国家队 ETF 放量信号（叠加 signals 用于追溯）
     national_team = _detect_national_team_signal(bars) if include_live else False
 
@@ -126,6 +141,8 @@ def compute_signals_from_bars(bars, *, include_live: bool = False) -> Dict[str, 
         signals["turnover"] = round(turnover, 2)
     else:
         logger.debug("regime: 近 20 日 K 线全部缺 amount，turnover 信号不可用（不按 0 处理）")
+    if turnover_ratio is not None:
+        signals["turnover_ratio"] = round(turnover_ratio, 4)
     return signals
 
 

@@ -1402,28 +1402,38 @@ def _normalize_global(parts_list: List[Dict[str, Any]], keys: List[str]) -> List
 
     # 小样本降级：MAD 标准化（仅基于非缺失值）
     factor_medians: Dict[str, float] = {k: statistics.median(vals) for k, vals in factor_values.items() if vals}
-    factor_mads: Dict[str, Optional[float]] = {}
+    factor_scales: Dict[str, Optional[float]] = {}
     for k in keys:
         vals = factor_values[k]
         if not vals:
-            factor_mads[k] = None
+            factor_scales[k] = None
             continue
         med = factor_medians[k]
-        mad = statistics.median([abs(v - med) for v in vals])
-        factor_mads[k] = mad if mad > 0 else 1.0
+        abs_devs = [abs(v - med) for v in vals]
+        mad = statistics.median(abs_devs)
+        if mad > 0:
+            factor_scales[k] = 1.4826 * mad
+        else:
+            # 半数以上样本同值导致 MAD=0 时，退化为 MeanAD 或标准差，避免硬设 1.0 极端放大微小分差
+            mean_ad = sum(abs_devs) / len(abs_devs)
+            if mean_ad > 0:
+                factor_scales[k] = 1.2533 * mean_ad
+            else:
+                # 全截面完全相等，无区分度 → 统一中性 50
+                factor_scales[k] = 0.0
 
     out = []
     for p in parts_list:
         normed = dict(p)
         for k in keys:
             x = p.get(k)
-            factor_mad = factor_mads[k]
-            if x is None or factor_mad is None:
-                # 缺失或该因子全截面缺失：中性 50
+            scale = factor_scales[k]
+            if x is None or scale is None or scale <= 0:
+                # 缺失或该因子全截面无方差：中性 50
                 normed[k] = 50.0
                 continue
-            # MAD 标准化：50 + (x - median) / (1.4826 * MAD) * 15
-            z = (x - factor_medians[k]) / (1.4826 * factor_mad)
+            # MAD/MeanAD 标准化：50 + (x - median) / scale * 15
+            z = (x - factor_medians[k]) / scale
             normed[k] = max(0.0, min(100.0, 50 + z * 15))
         out.append(normed)
     return out
@@ -1649,7 +1659,7 @@ def compute_weighted_score_with_norm(
     if decorrelate:
         from strategies.factors.registry import decorrelate_factors
 
-        parts_list = decorrelate_factors(parts_list)
+        parts_list = decorrelate_factors(parts_list, weights=get_strategy(strategy))
     normed = normalize_factors_batch(parts_list)
     return [compute_weighted_score(p, strategy) for p in normed]
 

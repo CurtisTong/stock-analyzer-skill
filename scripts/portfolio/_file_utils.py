@@ -45,9 +45,12 @@ def lock_path(path: Path) -> Path:
     """
     override = os.environ.get("STOCK_LOCK_DIR")
     if override:
+        import hashlib
+
         d = Path(override).expanduser()
         d.mkdir(parents=True, exist_ok=True)
-        return d / f".{path.stem}.lock"
+        path_hash = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+        return d / f".{path.stem}.{path_hash}.lock"
     return path.parent / f".{path.stem}.lock"
 
 

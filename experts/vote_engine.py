@@ -497,6 +497,7 @@ def _apply_vote_risks(expert_results, risk_coefficients, veto_results):
     # risk_coefficients 存在时 veto_results 被完全丢弃——人工传入的否决
     # 条件静默失效。现在两者都生效（取更严厉的结果）。
     veto_notes = []
+    original_scores = {id(r): r["score"] for r in expert_results}
     if risk_coefficients:
         for r in expert_results:
             name = r.get("name", "")
@@ -527,22 +528,48 @@ def _apply_vote_risks(expert_results, risk_coefficients, veto_results):
         for r in expert_results:
             name = r.get("name", "")
             expert_veto = veto_results.get(name, {})
-            # 兼容旧格式（bool）和新格式（dict 含 triggered）
-            triggered = []
+            # 兼容旧格式（bool）和新格式（dict 含 triggered / risk_coeff）
+            # 若 dict 含弹性 risk_coeff ∈ (0, 1)，不应一刀切压成 20 分破坏风险分级
+            hard_triggered = []
+            elastic_coeff = 1.0
+            elastic_conds = []
             for cond, val in expert_veto.items():
                 if isinstance(val, dict):
-                    if val.get("triggered"):
-                        triggered.append(cond)
+                    if not val.get("triggered"):
+                        continue
+                    if "risk_coeff" in val and val["risk_coeff"] is not None:
+                        rc = float(val["risk_coeff"])
+                        if rc <= 0.0:
+                            hard_triggered.append(cond)
+                        elif rc < 1.0:
+                            elastic_coeff = min(elastic_coeff, rc)
+                            elastic_conds.append(cond)
+                    else:
+                        hard_triggered.append(cond)
                 elif val:
-                    triggered.append(cond)
-            if triggered:
+                    hard_triggered.append(cond)
+            if hard_triggered:
                 original_score = r["score"]
                 # 取更严厉者：risk_coefficients 已算出 0 分（刚性底线）时不再抬回 20
                 r["score"] = min(original_score, 20.0)
                 r["direction"] = "强烈看空"
                 veto_notes.append(
                     f"{r.get('display_name', name)} 被一票否决"
-                    f"（{'; '.join(triggered)}），评分 {original_score:.0f}->{r['score']:.0f}"
+                    f"（{'; '.join(hard_triggered)}），评分 {original_score:.0f}->{r['score']:.0f}"
+                )
+            elif elastic_conds:
+                # 两条通道并行时取更严厉（更低）的系数；risk_coefficients 已先乘过
+                # 一次，这里用原始分重算，避免重复折扣或漏掉更严厉的 veto 系数。
+                applied_rc = risk_coefficients.get(name, 1.0) if risk_coefficients else 1.0
+                if applied_rc <= 0.0 or elastic_coeff >= applied_rc:
+                    continue
+                base_score = original_scores.get(id(r), r["score"])
+                original_score = r["score"]
+                r["score"] = round(base_score * elastic_coeff, 1)
+                r["direction"] = direction_from_score(r["score"])
+                veto_notes.append(
+                    f"{r.get('display_name', name)} 触发弹性风险"
+                    f"（{'; '.join(elastic_conds)}，coeff={elastic_coeff:.1f}），评分 {original_score:.0f}->{r['score']:.0f}"
                 )
 
     return veto_notes
@@ -799,7 +826,7 @@ def aggregate_votes(
     if yangjia_score >= 30 or is_yangjia_ice:
         short_votes = _count_votes(short_scores)
 
-    # 冲突解决
+    # 冲突解决（与 composite_score 同步使用校准后的 adj_lw / adj_sw）
     conflict = _resolve_conflict(
         long_votes,
         short_votes,
@@ -811,8 +838,8 @@ def aggregate_votes(
         horizon,
         len(long_experts),
         len(short_experts),
-        lw,
-        sw,
+        adj_lw,
+        adj_sw,
     )
     direction = conflict["direction"]
     position_factor = conflict["position_factor"]

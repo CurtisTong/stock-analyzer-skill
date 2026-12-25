@@ -275,16 +275,27 @@ def _a_stock_red_flag_score(fin: dict) -> float:
             flag_score -= 2.0
 
     # 2. 存贷双高（-4~0）
-    # 货币资金充裕但短期借款高 → 财务造假信号（如康美药业、康得新）
-    cash = to_float(fin.get("cash_and_equivalents", fin.get("CASH_AND_EQUIVALENTS", 0)))
-    short_borrow = to_float(fin.get("short_term_borrowing", fin.get("SHORT_BORROW", 0)))
+    # 货币资金与短期/有息借款同时处于高位 → 财务造假或资金受限信号（如康美药业、康得新）
+    # 注意：原实现用 cash / short_borrow > 2.0 方向写反，反而重罚现金充裕、借款极少的优质蓝筹。
+    cash = to_float(_first_present(fin, "cash_and_equivalents", "CASH_AND_EQUIVALENTS"))
+    short_borrow = to_float(_first_present(fin, "short_term_borrowing", "SHORT_BORROW"))
+    total_assets = to_float(_first_present(fin, "total_assets", "TOTAL_ASSETS"))
     if cash > 0 and short_borrow > 0:
-        cash_borrow_ratio = cash / short_borrow
-        # 货币资金 > 短期借款 2 倍且都有余额 → 存贷双高
-        if cash_borrow_ratio > 2.0 and cash > 5e8:  # 5 亿阈值
-            flag_score -= 4.0
-        elif cash_borrow_ratio > 1.5:
-            flag_score -= 1.5
+        if total_assets > 0:
+            cash_ratio = cash / total_assets
+            borrow_ratio = short_borrow / total_assets
+            if cash_ratio > 0.25 and borrow_ratio > 0.20:
+                flag_score -= 4.0
+            elif cash_ratio > 0.20 and borrow_ratio > 0.15:
+                flag_score -= 1.5
+        else:
+            # 缺少总资产时，以“借款规模接近或超过货币资金”判定双高，并兼容亿元与元两种量纲
+            borrow_to_cash = short_borrow / cash
+            cash_yi = cash / 1e8 if cash > 1e5 else cash
+            if borrow_to_cash >= 0.7 and cash_yi >= 5.0:
+                flag_score -= 4.0
+            elif borrow_to_cash >= 0.5 and cash_yi >= 5.0:
+                flag_score -= 1.5
 
     # 3. 关联交易占比（-2~0）
     related_rev = to_float(fin.get("related_party_revenue", fin.get("RELATED_REVENUE", 0)))
@@ -297,17 +308,23 @@ def _a_stock_red_flag_score(fin: dict) -> float:
             flag_score -= 1.0
 
     # 4. 经营现金流/净利润背离（-2~+2）
-    ocf = to_float(fin.get("ocf_per_share", fin.get("MGJYXJJE", 0)))
-    eps = to_float(fin.get("eps", fin.get("EPSJB", 0)))
-    if eps > 0 and ocf > 0:
-        ocf_eps = ocf / eps
-        if ocf_eps >= 1.0:
-            flag_score += 2.0
-        elif ocf_eps >= 0.7:
-            flag_score += 0.5
-        elif ocf_eps < 0.3:  # 现金流远低于净利润
+    ocf_raw = _first_present(fin, "ocf_per_share", "MGJYXJJE")
+    has_ocf = ocf_raw is not None
+    ocf = to_float(ocf_raw)
+    eps = to_float(_first_present(fin, "eps", "EPSJB"))
+    if eps > 0 and has_ocf:
+        if ocf <= 0:
+            # 账面盈利但经营现金流为负：典型纸面利润/回款恶化信号
             flag_score -= 2.0
-        elif ocf_eps < 0.5:
-            flag_score -= 1.0
+        else:
+            ocf_eps = ocf / eps
+            if ocf_eps >= 1.0:
+                flag_score += 2.0
+            elif ocf_eps >= 0.7:
+                flag_score += 0.5
+            elif ocf_eps < 0.3:  # 现金流远低于净利润
+                flag_score -= 2.0
+            elif ocf_eps < 0.5:
+                flag_score -= 1.0
 
     return clamp(flag_score, -10, 10)

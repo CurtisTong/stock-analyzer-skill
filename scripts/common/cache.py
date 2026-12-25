@@ -163,13 +163,13 @@ def put(key: str, data: bytes) -> None:
     _ensure_dir()
     f = CACHE_DIR / f"{key}.cache"
     with _key_lock(key):
-        # P1-1: 锁内完成临时文件写入 + replace；锁文件是稳定 inode，跨进程生效
+        # P1-1: 锁内完成临时文件写入 + 关闭后再 replace（避免 partial write 与 Windows 占用冲突）
         fd, tmp_path = tempfile.mkstemp(dir=CACHE_DIR, suffix=".tmp")
         try:
-            os.write(fd, data)
+            with os.fdopen(fd, "wb") as fh:
+                fd = -1
+                fh.write(data)
             os.replace(tmp_path, f)
-            os.close(fd)
-            fd = -1
         except Exception as e:
             log_silent_fallback("cache.put", e)
             logger.debug("缓存写入失败 %s: %s", key, e)
@@ -233,7 +233,11 @@ def cleanup(prefix: Optional[str] = None, max_age_seconds: int = 86400) -> int:
     for f in CACHE_DIR.glob("*.cache"):
         if prefix and not f.name.startswith(prefix):
             continue
-        if time.time() - f.stat().st_mtime > max_age_seconds:
+        try:
+            mtime = f.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if time.time() - mtime > max_age_seconds:
             f.unlink(missing_ok=True)
             cleaned += 1
     return cleaned
@@ -312,14 +316,22 @@ def cleanup_by_size(max_size_mb: int = 500, keep_newest: bool = True) -> int:
     if not files:
         return 0
 
-    file_stats = [(f, f.stat()) for f in files]
+    file_stats = []
+    for f in files:
+        try:
+            file_stats.append((f, f.stat()))
+        except FileNotFoundError:
+            continue
+    if not file_stats:
+        return 0
     total_size = sum(s.st_size for _, s in file_stats)
     max_size_bytes = max_size_mb * 1024 * 1024
 
     if total_size <= max_size_bytes:
         return 0
 
-    file_stats.sort(key=lambda x: x[1].st_mtime, reverse=keep_newest)
+    # keep_newest=True 时按 mtime 升序（最旧在前），循环从头部删起以保留最新缓存
+    file_stats.sort(key=lambda x: x[1].st_mtime, reverse=not keep_newest)
 
     cleaned = 0
     current_size = total_size
@@ -342,9 +354,17 @@ def cleanup_by_count(max_files: int = 1000, keep_newest: bool = True) -> int:
     files = list(CACHE_DIR.glob("*.cache"))
     if len(files) <= max_files:
         return 0
-    files.sort(key=lambda f: f.stat().st_mtime, reverse=keep_newest)
+    files_with_mtime = []
+    for f in files:
+        try:
+            files_with_mtime.append((f, f.stat().st_mtime))
+        except FileNotFoundError:
+            continue
+    if len(files_with_mtime) <= max_files:
+        return 0
+    files_with_mtime.sort(key=lambda x: x[1], reverse=keep_newest)
     cleaned = 0
-    for f in files[max_files:]:
+    for f, _ in files_with_mtime[max_files:]:
         f.unlink(missing_ok=True)
         cleaned += 1
     return cleaned
@@ -364,7 +384,13 @@ def get_cache_stats() -> dict[str, Any]:
     _ensure_dir()
 
     files = list(CACHE_DIR.glob("*.cache"))
-    if not files:
+    files_with_stat = []
+    for f in files:
+        try:
+            files_with_stat.append((f, f.stat()))
+        except FileNotFoundError:
+            continue
+    if not files_with_stat:
         return {
             "total_files": 0,
             "total_size_mb": 0.0,
@@ -374,12 +400,11 @@ def get_cache_stats() -> dict[str, Any]:
 
     from datetime import datetime
 
-    files_with_stat = [(f, f.stat()) for f in files]
     files_with_time = [(f, s.st_mtime) for f, s in files_with_stat]
     total_size = sum(s.st_size for _, s in files_with_stat)
 
     return {
-        "total_files": len(files),
+        "total_files": len(files_with_stat),
         "total_size_mb": round(total_size / 1024 / 1024, 2),
         "oldest_file": datetime.fromtimestamp(min(t for _, t in files_with_time)).isoformat(),
         "newest_file": datetime.fromtimestamp(max(t for _, t in files_with_time)).isoformat(),

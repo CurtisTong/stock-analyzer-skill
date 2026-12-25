@@ -68,20 +68,23 @@ class StockFlowFetcher(BaseFetcher):
         result: dict[str, Any] = {"type": "stock_flow", "code": code, "days": []}
         for line in klines:
             parts = line.split(",")
+            # 东财 fflow/daykline/get 字段顺序（fields2=f51..f61）：
+            # f51=日期, f52=主力净额, f53=小单净额, f54=中单净额, f55=大单净额, f56=超大单净额,
+            # f57=主力净占比%, f58=小单净占比%, f59=中单净占比%, f60=大单净占比%, f61=超大单净占比%
             if len(parts) >= 10:
                 result["days"].append(
                     {
                         "date": parts[0],
-                        "main_net": to_float(parts[1]),  # 主力净流入
-                        "main_pct": to_float(parts[2]),  # 主力净占比%
-                        "super_net": to_float(parts[3]),  # 超大单净流入
-                        "super_pct": to_float(parts[4]),  # 超大单净占比%
-                        "big_net": to_float(parts[5]),  # 大单净流入
-                        "big_pct": to_float(parts[6]),  # 大单净占比%
-                        "mid_net": to_float(parts[7]),  # 中单净流入
-                        "mid_pct": to_float(parts[8]),  # 中单净占比%
-                        "small_net": to_float(parts[9]),  # 小单净流入
-                        "small_pct": to_float(parts[10]) if len(parts) > 10 else 0,
+                        "main_net": to_float(parts[1]),  # f52 主力净流入
+                        "small_net": to_float(parts[2]),  # f53 小单净流入
+                        "mid_net": to_float(parts[3]),  # f54 中单净流入
+                        "big_net": to_float(parts[4]),  # f55 大单净流入
+                        "super_net": to_float(parts[5]),  # f56 超大单净流入
+                        "main_pct": to_float(parts[6]),  # f57 主力净占比%
+                        "small_pct": to_float(parts[7]),  # f58 小单净占比%
+                        "mid_pct": to_float(parts[8]),  # f59 中单净占比%
+                        "big_pct": to_float(parts[9]),  # f60 大单净占比%
+                        "super_pct": to_float(parts[10]) if len(parts) > 10 else 0,  # f61 超大单净占比%
                     }
                 )
 

@@ -19,9 +19,9 @@ v2.5.0 重构：特征序列破坏判定从"新笔突破特征序列全局极值
 def _find_segment_end(bi_list, start, direction):
     """特征序列法：返回线段最后一笔的索引（含 start，至少 start+2）。
 
-    上升段：特征序列 = 线段内向下笔的 (high, low)，按跌势做包含处理（低低）；
+    上升段：特征序列 = 线段内向下笔的 (high, low)，沿上升方向做包含处理（高高）；
     出现顶分型（中间元素 high 最高）后，后续向下笔跌破分型区间低点 → 确认结束。
-    下降段镜像：特征序列 = 向上笔按涨势包含处理（高高），底分型 + 突破确认。
+    下降段镜像：特征序列 = 向上笔沿下降方向包含处理（低低），底分型 + 突破确认。
     """
     n = len(bi_list)
     feature_seq = []  # 处理后的特征序列元素：{"high", "low", "bi"}（bi=该元素对应的最近反向笔索引）
@@ -36,19 +36,18 @@ def _find_segment_end(bi_list, start, direction):
                 last["high"] <= elem["high"] and last["low"] >= elem["low"]
             )
             if contained:
-                # 包含处理方向与线段方向相反：上升段按跌势（低低），下降段按涨势（高高）
+                # 按缠论第 67 课：上升线段特征序列沿上升方向做高高合并（max/max），
+                # 下降线段特征序列沿下降方向做低低合并（min/min），并保留产生极值的笔索引。
                 if direction == "up":
-                    elem = {
-                        "high": min(last["high"], elem["high"]),
-                        "low": min(last["low"], elem["low"]),
-                        "bi": j,
-                    }
+                    new_high = max(last["high"], elem["high"])
+                    new_low = max(last["low"], elem["low"])
+                    bi_idx = j if elem["high"] >= last["high"] else last["bi"]
+                    elem = {"high": new_high, "low": new_low, "bi": bi_idx}
                 else:
-                    elem = {
-                        "high": max(last["high"], elem["high"]),
-                        "low": max(last["low"], elem["low"]),
-                        "bi": j,
-                    }
+                    new_high = min(last["high"], elem["high"])
+                    new_low = min(last["low"], elem["low"])
+                    bi_idx = j if elem["low"] <= last["low"] else last["bi"]
+                    elem = {"high": new_high, "low": new_low, "bi": bi_idx}
                 feature_seq[-1] = elem
             else:
                 feature_seq.append(elem)
@@ -63,12 +62,12 @@ def _find_segment_end(bi_list, start, direction):
                 pivot_low = min(s1["low"], s2["low"], s3["low"])
                 for k in range(j + 1, n):
                     if bi_list[k]["direction"] == "down" and bi_list[k]["low"] < pivot_low:
-                        return s2["bi"] - 1  # 线段终点 = 分型中间元素前一笔（同向笔）
+                        return max(start + 2, s2["bi"] - 1)  # 线段终点至少包含 3 笔
             elif direction == "down" and s2["low"] < s1["low"] and s2["low"] < s3["low"]:
                 pivot_high = max(s1["high"], s2["high"], s3["high"])
                 for k in range(j + 1, n):
                     if bi_list[k]["direction"] == "up" and bi_list[k]["high"] > pivot_high:
-                        return s2["bi"] - 1
+                        return max(start + 2, s2["bi"] - 1)
     return n - 1  # 未确认破坏，线段延伸至末尾
 
 

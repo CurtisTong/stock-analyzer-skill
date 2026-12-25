@@ -192,6 +192,21 @@ class TestFactorIcCrossSectional:
         assert stats["days"] == 3
         assert stats["samples"] == 24
         assert stats["ic"] == pytest.approx(1.0, abs=1e-4)
+        assert stats["constant_days"] == 0
+
+    def test_ic_stats_marks_constant_factor_scores(self):
+        """因子分逐日全为常数时标记 constant_days，供 CLI 告警而非误报"无明显预测力"。"""
+        from strategies.factor.ic import compute_factor_ic_stats
+
+        selections = [
+            {"date": f"2026-12-{d:02d}", "parts": {"dividend": 0.0}, "return_pct": float(i)}
+            for d in range(2)
+            for i in range(6)
+        ]
+        stats = compute_factor_ic_stats(selections, "dividend")
+        assert stats["ic"] == 0.0
+        assert stats["days"] == 2
+        assert stats["constant_days"] == 2
 
 
 class TestIcToMultiplierFloor:
@@ -487,9 +502,11 @@ class TestIcConsumerWired:
 
     def test_missing_ic_file_noop(self, monkeypatch, tmp_path):
         """无 IC 文件 → 行为与关闭一致。"""
+        from strategies.factor import ic as ic_mod
         from strategies.regime.classifier import RegimeState
         from strategies.regime.overlay import compute_overlay_weights
 
+        monkeypatch.setattr(ic_mod, "IC_FILE", tmp_path / "nonexistent_factor_ic.json")
         weights = {"quality": 0.3, "valuation": 0.2, "momentum": 0.2, "liquidity": 0.1, "volatility": 0.1}
         base = compute_overlay_weights(weights, RegimeState.RANGE, use_persisted_ic=False)
         assert compute_overlay_weights(weights, RegimeState.RANGE) == base

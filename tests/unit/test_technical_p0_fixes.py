@@ -227,11 +227,11 @@ class TestBeichiDirection:
         }
 
     def test_bearish_range_beichi_not_scored_as_bullish(self):
-        """看跌的盘整背驰不得加看涨分。"""
+        """看跌的盘整背驰不得加看涨分，应给负向扣分。"""
         from technical.scoring import _score_chan
 
         chan = self._chan(ranges=[{"type": "盘整背驰(看跌)"}])
-        assert _score_chan(chan, {"chan": 1.0}, {}) == 0.0
+        assert _score_chan(chan, {"chan": 1.0}, {}) < 0
 
     def test_bullish_range_beichi_scored(self):
         from technical.scoring import _score_chan

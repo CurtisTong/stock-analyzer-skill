@@ -442,18 +442,35 @@ def _solve_linear(A: list, b: list, n: int) -> list | None:
     return [M[i][n] / M[i][i] for i in range(n)]
 
 
-def decorrelate_factors(parts_list: list, threshold: float = 0.7) -> list:
+_DEFAULT_FACTOR_PRIORITY = (
+    "quality",
+    "valuation",
+    "momentum",
+    "liquidity",
+    "volatility",
+    "dividend",
+    "chip",
+    "sentiment",
+    "event",
+    "dcf",
+    "cyclical",
+)
+
+
+def decorrelate_factors(parts_list: list, threshold: float = 0.7, weights: dict | None = None) -> list:
     """对批量因子得分做残差化去相关。
 
     对每对相关系数 > threshold 的因子 (A, B)，从 B 中减去 A 对 B 的线性回归残差，
     消除共线性。保留 9-key 接口，策略权重无需修改。
 
     残差化方向：低权重因子被高权重因子残差化（保留高权重因子的原始信息）。
+    未传 ``weights`` 时按默认核心因子优先级排序，避免按字母序将核心因子反被边缘因子残差化。
     默认 threshold=0.7，仅处理高共线性对。
 
     Args:
         parts_list: [{factor: score, ...}, ...] 每只股票一个 dict
         threshold: 相关系数阈值，仅处理 > threshold 的因子对
+        weights: 可选策略权重 {factor: weight}，用于按权重降序保留核心因子
 
     Returns:
         去相关后的 parts_list（同结构，同顺序）
@@ -465,8 +482,13 @@ def decorrelate_factors(parts_list: list, threshold: float = 0.7) -> list:
     all_factors = set()
     for p in parts_list:
         all_factors.update(p.keys())
-    # 只处理有数值的因子
-    factor_names = sorted(f for f in all_factors if all(isinstance(p.get(f), (int, float)) for p in parts_list))
+    # 只处理有数值的因子，按策略权重降序（或默认核心优先级）排列
+    valid_factors = [f for f in all_factors if all(isinstance(p.get(f), (int, float)) for p in parts_list)]
+    if weights:
+        factor_names = sorted(valid_factors, key=lambda f: (-float(weights.get(f, 0.0)), f))
+    else:
+        prio = {name: idx for idx, name in enumerate(_DEFAULT_FACTOR_PRIORITY)}
+        factor_names = sorted(valid_factors, key=lambda f: (prio.get(f, 999), f))
 
     if len(factor_names) < 2:
         return parts_list

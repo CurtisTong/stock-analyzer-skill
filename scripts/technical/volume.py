@@ -196,17 +196,23 @@ def _detect_obv_divergence(closes, obv_series):
     price_highs, price_lows = _find_swing_points(c, window=5)
     obv_highs, obv_lows = _find_swing_points(o, window=5)
 
+    def _nearest(candidates, target, max_dist=5):
+        near = [idx for idx in candidates if abs(idx - target) <= max_dist]
+        return min(near, key=lambda idx: abs(idx - target)) if near else None
+
     if len(price_highs) >= 2 and len(obv_highs) >= 2:
         last2_p = sorted(price_highs[-2:])
         if last2_p[1] - last2_p[0] >= 8 and c[last2_p[1]] > c[last2_p[0]]:
-            relevant = sorted([i for i in obv_highs if abs(i - last2_p[0]) <= 5 or abs(i - last2_p[1]) <= 5])
-            if len(relevant) >= 2 and o[relevant[-1]] < o[relevant[0]]:
+            o0 = _nearest(obv_highs, last2_p[0])
+            o1 = _nearest(obv_highs, last2_p[1])
+            if o0 is not None and o1 is not None and o1 > o0 and o[o1] < o[o0]:
                 return "OBV顶背离"
 
     if len(price_lows) >= 2 and len(obv_lows) >= 2:
         last2_p = sorted(price_lows[-2:])
         if last2_p[1] - last2_p[0] >= 8 and c[last2_p[1]] < c[last2_p[0]]:
-            relevant = sorted([i for i in obv_lows if abs(i - last2_p[0]) <= 5 or abs(i - last2_p[1]) <= 5])
-            if len(relevant) >= 2 and o[relevant[-1]] > o[relevant[0]]:
+            o0 = _nearest(obv_lows, last2_p[0])
+            o1 = _nearest(obv_lows, last2_p[1])
+            if o0 is not None and o1 is not None and o1 > o0 and o[o1] > o[o0]:
                 return "OBV底背离"
     return None

@@ -495,7 +495,11 @@ class TestChanBeichi:
     def test_trend_bottom_beichi(self):
         closes = self._beichi_closes()
         bis = self._beichi_inputs(closes)
-        zs = [{"zg": 92, "zd": 85.5, "bi_start": 2, "bi_end": 4}]
+        # 缠论趋势背驰至少需 2 个中枢（单中枢归入盘整背驰）
+        zs = [
+            {"zg": 100, "zd": 95.0, "bi_start": 0, "bi_end": 1},
+            {"zg": 92, "zd": 85.5, "bi_start": 2, "bi_end": 4},
+        ]
         r = chan_beichi(bis, zs, closes, date_to_close_idx=_date_map(closes))
         # 进入段大跌（绿柱面积大），离开段缓跌同创新低（面积小）→ 底背驰
         assert r["trend_beichi"] == "底背驰(看涨)"

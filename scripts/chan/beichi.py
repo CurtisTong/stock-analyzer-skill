@@ -56,9 +56,9 @@ def chan_beichi(bi_list, zs_list, closes, date_to_close_idx=None, range_toleranc
         "summary": "",
     }
 
-    # ── 趋势背驰：以最后一个中枢为锚点 ──
-    # 仅比较"中枢前最后一段"和"中枢后第一段"的 MACD 面积
-    if zs_list:
+    # ── 趋势背驰：缠论标准要求至少 2 个中枢形成趋势；单中枢归入盘整背驰 ──
+    # 仅比较"最后一个中枢前最后一段"和"中枢后第一段"的 MACD 面积
+    if len(zs_list) >= 2:
         last_zs = zs_list[-1]
         # 使用 bi_list 索引（bi_start/bi_end）定位进入/离开笔，
         # 而非 xd_list 索引（xd_start/xd_end）--后者与 bi 的 merged-bar 索引不同坐标系
@@ -76,7 +76,7 @@ def chan_beichi(bi_list, zs_list, closes, date_to_close_idx=None, range_toleranc
             entry_area = _segment_area(entry_bi, side)
             exit_area = _segment_area(exit_bi, side)
 
-            if entry_area is not None and exit_area is not None and entry_area > 0 and exit_area < entry_area:
+            if entry_area is not None and exit_area is not None and entry_area > 0 and exit_area > 0 and exit_area < entry_area:
                 if side == "down" and exit_bi["low"] < entry_bi["low"]:
                     result["trend_beichi"] = "底背驰(看涨)"
                 elif side == "up" and exit_bi["high"] > entry_bi["high"]:

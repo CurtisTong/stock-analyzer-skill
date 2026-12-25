@@ -83,24 +83,24 @@ def max_drawdown(prices: List[float]) -> Dict[str, Any]:
     peak = prices[0]
     peak_idx = 0
     max_dd = 0.0
+    max_dd_peak_idx = 0
     trough_idx = 0
     recovery_idx = 0
     # 记录产生最大回撤时的 peak 值，用于 recovery 判断
     peak_at_max_dd = peak
 
     for i, p in enumerate(prices):
-        # 在更新 peak 之前先快照，供后续 max_dd 判定时使用
-        peak_before = peak
         if p > peak:
             peak = p
             peak_idx = i
         dd = (p - peak) / peak if peak > 0 else 0
         if dd < max_dd:
             max_dd = dd
+            max_dd_peak_idx = peak_idx
             trough_idx = i
             recovery_idx = i  # 默认未恢复
             # 记录产生最大回撤时的 peak（即本次下跌起点的真实高点）
-            peak_at_max_dd = peak_before
+            peak_at_max_dd = peak
 
     # 寻找 trough 后的价格回到产生最大回撤时 peak 的位置
     for j in range(trough_idx + 1, len(prices)):
@@ -108,9 +108,13 @@ def max_drawdown(prices: List[float]) -> Dict[str, Any]:
             recovery_idx = j
             break
 
+    # 全程无回撤时保持旧语义：peak_idx 指向最后一个高点
+    if max_dd == 0.0:
+        max_dd_peak_idx = peak_idx
+
     return {
         "max_dd_pct": round(max_dd, 4),
-        "peak_idx": peak_idx,
+        "peak_idx": max_dd_peak_idx,
         "trough_idx": trough_idx,
         "recovery_idx": recovery_idx if recovery_idx > trough_idx else None,
     }

@@ -80,6 +80,23 @@ def cmd_evaluate(args):
 
     ic_stats = {f: compute_factor_ic_stats(selections, f) for f in ic_all}
 
+    def _warnings():
+        out = []
+        for f in ic_all:
+            stats = ic_stats.get(f, {})
+            n_samples = stats.get("samples", 0)
+            if n_samples == 0:
+                # v1.28.0：零样本单独告警——IC 未计算 ≠ 因子无效
+                out.append(f"{f}: 无有效样本（IC 未计算，不能据此判定因子有效性）")
+                continue
+            if stats.get("constant_days", 0) == stats.get("days", 0):
+                # 因子分逐日全为同一常数（数据缺失回退中性分等），IC=0 不是预测力结论
+                out.append(f"{f}: 因子分无区分度（各截面全为常数），IC=0 不代表因子无效")
+                continue
+            if n_samples < args.min_samples:
+                out.append(f"{f}: 样本 {n_samples} < 门槛 {args.min_samples}，IC 无统计意义")
+        return out
+
     if args.json_output:
         print(
             json.dumps(
@@ -89,16 +106,7 @@ def cmd_evaluate(args):
                     "ic": ic_all,
                     "ic_stats": ic_stats,
                     "min_samples": args.min_samples,
-                    "warnings": [
-                        # v1.28.0：零样本单独告警——IC 未计算 ≠ 因子无效
-                        (
-                            f"{f}: 无有效样本（IC 未计算，不能据此判定因子有效性）"
-                            if ic_stats.get(f, {}).get("samples", 0) == 0
-                            else f"{f}: 样本 {ic_stats[f]['samples']} < 门槛 {args.min_samples}，IC 无统计意义"
-                        )
-                        for f in ic_all
-                        if ic_stats.get(f, {}).get("samples", 0) == 0 or ic_stats[f]["samples"] < args.min_samples
-                    ],
+                    "warnings": _warnings(),
                     "ic_by_regime": ic_by_regime,
                 },
                 ensure_ascii=False,
@@ -124,6 +132,8 @@ def cmd_evaluate(args):
             # 零样本因子**不产生任何告警**，输出"无明显预测力"——与"真实测得
             # IC=0"完全无法区分，把"链路空转"伪装成"因子无效"。
             verdict = "⚠️无有效样本（IC 未计算，非因子无效）"
+        elif stats.get("constant_days", 0) == n_days and n_days > 0:
+            verdict = "⚠️因子分无区分度（全为常数），IC=0 非预测力结论"
         elif ic > 0.05:
             verdict = "有效（正向）"
         elif ic < -0.05:

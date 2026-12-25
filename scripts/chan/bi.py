@@ -48,16 +48,18 @@ def _extend_last_bi_end(bi, end_fx):
     bi["low"] = round(min(bi["start"]["bar"]["low"], end_fx["bar"]["low"]), 3)
 
 
-def chan_bi(merged_bars):
+def chan_bi(merged_bars, *, min_gap: int = 2):
     """
     从合并K线构建笔（标准链式构建）。
 
     Args:
         merged_bars: chan_merge_inclusions 的输出（含 high/low/idx 等字段）。
+        min_gap: 顶底分型中心索引最小间隔（默认 2 保持历史契约兼容；
+            传 3 = 缠论新笔不共用 K 线；传 4 = 老笔至少 1 根独立 K 线）。
 
     Returns:
         笔列表（按时间升序），每笔含 start/end/direction/high/low/start_idx/end_idx。
-        满足：方向严格交替、相邻笔首尾相接、每笔 idx 差 >= 2、
+        满足：方向严格交替、相邻笔首尾相接、每笔 idx 差 >= min_gap、
         笔方向与端点分型类型一致。
     """
     fenxing_list = chan_fenxing(merged_bars)
@@ -76,10 +78,15 @@ def chan_bi(merged_bars):
                     # anchor 是上一笔终点：延伸它并同步更新上一笔端点，
                     # 否则下一笔会从新 anchor 起笔，破坏 end_idx == next.start_idx。
                     _extend_last_bi_end(bi_list[-1], fx)
-        elif fx["idx"] - anchor["idx"] >= 2:
-            # 异型且至少 1 根独立 K 线间隔：收盘成笔，anchor 移到该分型
-            bi_list.append(_make_bi(anchor, fx))
-            anchor = fx
-        # 异型但间隔不足：继续向后扫描，不移动 anchor（避免错位/同向）
+        elif fx["idx"] - anchor["idx"] >= min_gap:
+            # 校验端点高低方向合法性（上升笔顶高 > 底低，下降笔底低 < 顶高）
+            valid_dir = (
+                (anchor["type"] == "底" and fx["bar"]["high"] > anchor["bar"]["low"])
+                or (anchor["type"] == "顶" and fx["bar"]["low"] < anchor["bar"]["high"])
+            )
+            if valid_dir:
+                bi_list.append(_make_bi(anchor, fx))
+                anchor = fx
+        # 异型但间隔不足或高低不合法：继续向后扫描，不移动 anchor（避免错位/同向）
 
     return bi_list

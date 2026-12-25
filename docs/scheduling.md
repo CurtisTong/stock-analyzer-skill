@@ -121,8 +121,9 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 15:10 | 止损复核 | 操盘 | 10min | 成本纪律线 -5% / 止损参考线 -8% 与条件单触发复核；与条件单判定分开，只读，不写持仓、不代下单 |
 | 16:30 | 全池选股 | 策略 | 35min | 16:00–19:00 探测窗口；JSON 落 scripts/data/scheduled/screener.json；不支持历史 TARGET_DATE 故不启用次日兜底 |
 | 17:00 | OOS 回测 | 策略 | 15min | 落 scripts/data/scheduled/backtest.json，不推送 |
-| 17:30 | 因子 IC | 策略 | 5min | 落 scripts/data/scheduled/factor_ic.json，不推送 |
+| 17:30 | 因子 IC | 策略 | 5min | 落 scripts/data/scheduled/factor_ic.json，并 --save 写入 scripts/data/factor_ic.json 供 overlay 消费，不推送 |
 | 18:30 | 盘后复盘 | 宏观 | 10min | 复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数 |
+| 18:35 | RSI 证据刷新 | 策略 | 25min | 抓 Baostock core/extended/expanded 快照→更新 rsi-decision.json/rsi.yaml→严格复核；先 pull 同步 GitHub Actions 刷新结果，需无 tracked 未提交改动 |
 | 18:45 | 专家预测校准 | 策略 | 5min | 结算到期专家预测并更新校准库；无到期预测时幂等跳过，无真实样本时不改权重 |
 <!-- END GENERATED: slots -->
 
@@ -151,11 +152,12 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 | 17:00 | OOS 回测 | runner（策略回测） | `backtest`（scheduled_job 落盘，不发群） | `{date}__backtest__1700` |
 | 17:30 | 因子 IC | runner（因子 IC） | `factor_ic`（scheduled_job 落盘，不发群） | `{date}__factor_ic__1730` |
 | 18:30 | 盘后复盘 | runner（盘后复盘） | `post_review`（读取 15:05 快照落盘/按需推内容） | `{date}__post_review__1830` |
+| 18:35 | RSI 证据刷新 | runner（RSI 证据刷新） | `rsi_refresh`（scheduled_job 落盘，不发群） | `{date}__rsi_refresh__1835` |
 | 18:45 | 专家预测校准 | runner（专家校准） | `calibration`（到期预测结算与校准落盘，不发群） | `{date}__calibration__1845` |
 <!-- END GENERATED: owners -->
 
 **当前结论**：本机采用 **DSH 自动化任务驱动** `scripts/dev/scheduled_task.py --tick`（2026-12-21 配置并实测投递成功）：
-- 12 个 `股票调度·*` 槽位任务（工作日，槽位时间 +1 分钟）调用 `--tick`：07:21 隔夜外盘、08:01 上一交易日兜底、08:46 盘前策略卡、09:31 跳空检查、14:31 尾盘决策、15:06 收盘快照、15:11 止损复核、16:31 全池选股、17:01 OOS 回测、17:31 因子 IC、18:31 盘后复盘、18:46 专家预测校准；另配 6 个补跑任务（08:30、15:25、17:10、17:50、18:20、18:55）重试数据未就绪/失败槽位；统一投递到 `session-stock-analyzer-scheduler` 会话；
+- 13 个 `股票调度·*` 槽位任务（工作日，槽位时间 +1 分钟）调用 `--tick`：07:21 隔夜外盘、08:01 上一交易日兜底、08:46 盘前策略卡、09:31 跳空检查、14:31 尾盘决策、15:06 收盘快照、15:11 止损复核、16:31 全池选股、17:01 OOS 回测、17:31 因子 IC、18:31 盘后复盘、18:36 RSI 证据刷新、18:46 专家预测校准；另配 7 个补跑任务（08:30、15:25、17:10、17:50、18:20、18:55、19:06）重试数据未就绪/失败槽位；统一投递到 `session-stock-analyzer-scheduler` 会话；
 - 交易日判断/节假日跳过/幂等/超时仍由 `scheduled_task.py` 负责；DSH 需保持运行（DSH 只补最近一次漏投，错过槽位由 tick 按 deadline 规则补跑或告警）；
 - DSH 中另有 4 个 `plan/PLAN.md` 会话值守任务 active（09:00 盘前值守、14:30 尾盘检查、15:20 盘后复盘、周日 20:00 复盘），它们是会话驱动的交易计划值守，不占 runner 槽位。
 
@@ -172,7 +174,7 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 - **P1**：槽位已接入 runner：07:20 `overnight_external`、08:45 `premarket`、
   09:30 `gap_check`、14:30 `tail_decision`、15:05 `close_snapshot`、15:10 `stop_review`、
   16:30 `screener`、17:00 `backtest`、17:30 `factor_ic`、18:30 `post_review`、
-  18:45 `calibration`；策略类槽位经 `scripts/dev/scheduled_job.py` 落
+  18:35 `rsi_refresh`、18:45 `calibration`；策略类槽位经 `scripts/dev/scheduled_job.py` 落
   `scripts/data/scheduled/<name>.json`（`calibration` 用 `--quiet` 单行摘要写 `.out`，
   并结算到期预测）。持仓类槽位读取真实 `scripts/data/portfolio.json`（不入库），
   找不到或回退示例持仓时 exit 2 `DATA-NOT-READY`，不使用示例数据冒充真实持仓。
@@ -216,6 +218,8 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 - **策略类槽位落盘**：`screener`/`backtest`/`factor_ic` 通过
   `scripts/dev/scheduled_job.py --name <slot> -- <script> ...` 执行，stdout 为合法
   JSON 时写 `scripts/data/scheduled/<name>.json`，否则写 `.out`，stderr 写 `.log`；
+  成功且为合法 JSON 时按 `TARGET_DATE` 另存一份逐日历史
+  `scripts/data/scheduled/history/<name>/<date>.json`（同日重跑覆盖，主输出仍为最新一份）；
   不推送内容，退出码原样透传给 runner。18:30 `post_review` 只读复用同日
   `close_snapshot.json` 生成 `scripts/data/post_review_card.{json,md}`。
 - **收盘快照落盘与复用**：`close_snapshot`（owner）运行 `scripts/dev/close_snapshot.py`，

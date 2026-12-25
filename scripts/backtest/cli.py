@@ -573,8 +573,8 @@ def main():
     parser.add_argument(
         "--stamp-tax",
         type=float,
-        default=0.001,
-        help="印花税率（默认 0.001 = 0.1%%，仅卖出侧）",
+        default=0.0005,
+        help="印花税率（默认 0.0005 = 0.05%%，仅卖出侧，2023-08-28 减半后现行税率）",
     )
     parser.add_argument(
         "--slippage",
@@ -1012,7 +1012,8 @@ def main():
                 print("信息比率: N/A（样本不足，无法计算）")
             print(f"最大回撤: {report['max_drawdown_pct']:.2f}%")
             print(f"卡玛比率: {report.get('calmar_ratio', 0):.2f}")
-            print(f"盈亏比: {report.get('profit_loss_ratio', 0):.2f}")
+            pl_ratio = report.get("profit_loss_ratio")
+            print(f"盈亏比: {pl_ratio:.2f}" if isinstance(pl_ratio, (int, float)) else "盈亏比: N/A（无亏损交易）")
             print(f"年化换手: {report.get('annual_turnover', 0)} 次")
             if report.get("win_by_position"):
                 wp = report["win_by_position"]

@@ -176,12 +176,15 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
     elif isinstance(quote_resp, dict) and "error" not in quote_resp:
         quote = quote_resp
 
-    # 2. 财务（取最近 1 期作为代表）
+    # 2. 财务（取最近 1 期作为代表，同时保留多期记录供连续亏损/连续负 FCF 判定）
     fin_resp = fetch_json([sys.executable, "scripts/finance.py", "-c", code_lower, "-j"])
     raw_meta["finance_raw"] = fin_resp
     fin = {}
+    records = []
     if isinstance(fin_resp, dict) and code_upper in fin_resp:
-        records = fin_resp[code_upper]
+        raw_records = fin_resp[code_upper]
+        if isinstance(raw_records, list):
+            records = raw_records
         if records:
             fin = records[0]  # 最新一期
 
@@ -291,7 +294,13 @@ def build_stock_data(code: str) -> tuple[dict, dict]:
             "debt_ratio": fin.get("debt_ratio"),
             "eps": fin.get("eps"),
             "ocf_per_share": fin.get("ocf_per_share"),
+            "goodwill": fin.get("goodwill"),
+            "goodwill_ratio": fin.get("goodwill_ratio"),
+            "net_assets": fin.get("net_assets"),
+            "total_assets": fin.get("total_assets"),
+            "pledge_ratio": fin.get("pledge_ratio"),
         },
+        "finance_records": records,
         "kline_features": {
             "trend": trend,
             "rsi": rsi,

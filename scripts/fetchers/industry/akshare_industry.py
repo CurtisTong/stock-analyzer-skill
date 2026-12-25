@@ -39,13 +39,14 @@ def fetch_industry(code: str) -> str:
 
     try:
         industry = _fetch_from_akshare(code)
-    except Exception as e:  # noqa: BLE001 — 网络异常统一兜底
+    except Exception as e:  # noqa: BLE001 — 网络异常或未安装 akshare 时统一兜底
         log_silent_fallback("akshare_industry.fetch_industry", e)
         logger.debug("industry fetch failed for %s: %s", code, e)
-        industry = ""
+        # 瞬时网络失败或缺依赖不得写入 60 天长缓存，避免缓存投毒
+        return ""
 
-    # 写缓存（即使为空也写，避免短期内重复请求失败端点）
-    set_json(key, {"industry": industry})
+    if industry:
+        set_json(key, {"industry": industry})
     return industry
 
 

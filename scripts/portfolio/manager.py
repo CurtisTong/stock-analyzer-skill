@@ -432,7 +432,7 @@ class PortfolioManager:
                 ol.undo_entry()
                 return {
                     "restored": True,
-                    "timestamp": snapshot.get("timestamp", ""),
+                    "timestamp": entry.get("timestamp", ""),
                     "op": entry.get("op", ""),
                     "trade_log_rolled_back": self._rollback_trade_ledger(entry),
                 }
@@ -445,7 +445,7 @@ class PortfolioManager:
         trade_id = entry.get("trade_id")
         if not trade_id or entry.get("op") not in ("remove_position", "reduce_position"):
             return False
-        from portfolio.guardrails import load_state, save_state
+        from portfolio.guardrails import update_state
 
         try:
             removed = self.trade_log().drop_last(code=entry["code"], trade_id=trade_id)
@@ -455,13 +455,15 @@ class PortfolioManager:
         if removed is None:
             return False
         try:
-            state = load_state(self.guardrails_path)
-            breakers = state["breakers"]
-            changed = {b["kind"] for b in breakers if b.get("trade_id") == trade_id}
-            if changed:
-                state["breakers"] = [b for b in breakers if b.get("trade_id") != trade_id]
-                state["breakers"].extend(b for b in entry.get("breakers_before", []) if b["kind"] in changed)
-                save_state(state, self.guardrails_path)
+
+            def _restore(state: dict) -> None:
+                breakers = state["breakers"]
+                changed = {b["kind"] for b in breakers if b.get("trade_id") == trade_id}
+                if changed:
+                    state["breakers"] = [b for b in breakers if b.get("trade_id") != trade_id]
+                    state["breakers"].extend(b for b in entry.get("breakers_before", []) if b["kind"] in changed)
+
+            update_state(_restore, self.guardrails_path)
         except Exception as exc:
             logger.warning("撤销后恢复熔断失败: %s", exc)
         return True
@@ -742,11 +744,11 @@ class PortfolioManager:
 
         return _attribution_report(self, quotes=quotes, period=period)
 
-    def advisory_rebalance(self, target_ratio: float = 1.0, quotes: dict = None) -> list:
+    def advisory_rebalance(self, target_ratio: float = 1.0, quotes: dict = None, cash: float | None = None) -> list:
         """调仓建议（→ portfolio.rebalance.advisory_rebalance）。"""
         from portfolio.rebalance import advisory_rebalance as _advisory_rebalance
 
-        return _advisory_rebalance(self, target_ratio=target_ratio, quotes=quotes)
+        return _advisory_rebalance(self, target_ratio=target_ratio, quotes=quotes, cash=cash)
 
     # ---------- 导入导出 ----------
 

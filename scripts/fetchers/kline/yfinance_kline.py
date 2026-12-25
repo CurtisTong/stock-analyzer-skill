@@ -74,36 +74,67 @@ class YfinanceKlineFetcher(BaseFetcher):
         if yf is None:
             return None
         try:
+            import math
+
             scale = kwargs.get("scale", 240)
-            datalen = kwargs.get("datalen", 30)
+            datalen = int(kwargs.get("datalen", 30) or 30)
             symbol = _to_yf_symbol(code)
+
+            def _map_yf_period(days: int) -> str:
+                # yfinance period 仅接受合法枚举（不接受任意如 "30d"）
+                if days <= 5:
+                    return "5d"
+                if days <= 20:
+                    return "1mo"
+                if days <= 60:
+                    return "3mo"
+                if days <= 120:
+                    return "6mo"
+                if days <= 250:
+                    return "1y"
+                if days <= 500:
+                    return "2y"
+                if days <= 1250:
+                    return "5y"
+                return "max"
 
             ticker = yf.Ticker(symbol)
             if scale == 240:
-                df = ticker.history(period=f"{datalen}d")
+                df = ticker.history(period=_map_yf_period(datalen), auto_adjust=True)
             elif scale == 60:
-                df = ticker.history(period="60d", interval="1h")
+                # yfinance period 不接受 "60d"，用合法枚举 "3mo" 后按 datalen 截尾
+                df = ticker.history(period="3mo", interval="1h", auto_adjust=True)
             elif scale == 5:
-                df = ticker.history(period="5d", interval="5m")
+                df = ticker.history(period="5d", interval="5m", auto_adjust=True)
             else:
-                df = ticker.history(period=f"{datalen}d")
+                df = ticker.history(period=_map_yf_period(datalen), auto_adjust=True)
 
             if df is None or df.empty:
                 return None
+
+            def _safe_num(v, default: float = 0.0) -> float:
+                try:
+                    f = float(v)
+                    return f if math.isfinite(f) else default
+                except (TypeError, ValueError):
+                    return default
 
             result = []
             for idx, row in df.iterrows():
                 result.append(
                     {
                         "day": str(idx)[:10],
-                        "open": str(round(row.get("Open", 0), 2)),
-                        "close": str(round(row.get("Close", 0), 2)),
-                        "high": str(round(row.get("High", 0), 2)),
-                        "low": str(round(row.get("Low", 0), 2)),
-                        "volume": str(int(row.get("Volume", 0))),
+                        "open": str(round(_safe_num(row.get("Open", 0)), 2)),
+                        "close": str(round(_safe_num(row.get("Close", 0)), 2)),
+                        "high": str(round(_safe_num(row.get("High", 0)), 2)),
+                        "low": str(round(_safe_num(row.get("Low", 0)), 2)),
+                        "volume": str(int(_safe_num(row.get("Volume", 0)))),
+                        "adjust": "qfq",
                         "source": "yfinance",
                     }
                 )
+            if datalen and len(result) > datalen:
+                result = result[-datalen:]
             return result if result else None
         except YFRateLimitError as e:
             # 转译为项目 RateLimitError，触发 DataFetcherManager 的 429 退避 + 重试主源链路

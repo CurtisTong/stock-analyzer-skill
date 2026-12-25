@@ -1236,7 +1236,7 @@ def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> Fina
         debt_ratio=debt_ratio,
         bps=_maybe_float("bps"),
         ocf_per_share=_maybe_float("ocf_per_share"),
-        goodwill=_maybe_float("goodwill"),
+        goodwill=_yi("goodwill"),
         pledge_ratio=_maybe_float("pledge_ratio"),
         goodwill_ratio=_maybe_float("goodwill_ratio"),
         consecutive_dividend_years=(int(v) if (v := _maybe_float("consecutive_dividend_years")) is not None else None),

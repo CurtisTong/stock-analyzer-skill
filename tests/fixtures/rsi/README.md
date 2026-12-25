@@ -104,7 +104,8 @@ python3 scripts/rsi_iteration.py \
 `scripts/dev/rsi_refresh.py --commit --push --auto-apply-config`，自动抓取
 core/extended/expanded 快照、重跑 `rsi_iteration --update-record --require-clean`、
 严格复核，并在满足门禁时自动应用 `rsi.yaml` 开关（规则见
-`docs/design/rsi-evidence-loop.md` §10）。本地可先预览：
+`docs/design/rsi-evidence-loop.md` §10）。本地调度槽位 `rsi_refresh`（工作日 18:35）
+以 `--pull --commit --push --auto-apply-config` 运行同一脚本作为本地兜底。本地可先预览：
 
 ```bash
 python3 scripts/dev/rsi_refresh.py --dry-run

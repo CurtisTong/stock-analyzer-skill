@@ -125,11 +125,18 @@ def collect_snapshot(
         raise DataNotReady("portfolio.json 不存在或回退示例持仓，拒绝使用示例数据")
     positions = list(manager.get_positions() or [])
     watchlist = list(manager.get_watchlist() or [])
+    orders, orders_error = load_conditional_orders(orders_path)
+    order_status = "error" if orders_error else ("ok" if orders else "not_configured")
+
     codes = list(
-        dict.fromkeys(normalize_quote_code(str(item["code"])) for item in positions + watchlist if item.get("code"))
+        dict.fromkeys(
+            normalize_quote_code(str(item["code"]))
+            for item in positions + watchlist + list(orders)
+            if item.get("code")
+        )
     )
     if not codes:
-        raise DataNotReady("portfolio.json 无持仓或自选")
+        raise DataNotReady("portfolio.json 无持仓、自选或条件单")
 
     raw_quotes = (quotes_fn or _default_quotes)(codes)
     if not isinstance(raw_quotes, QuoteSnapshot):
@@ -139,9 +146,6 @@ def collect_snapshot(
     usable_codes = [code for code in codes if dq.usable_price((raw_quotes.get(code) or {}).get("price"))]
     if not usable_codes:
         raise DataNotReady("持仓/自选行情全部缺失，等待数据就绪")
-
-    orders, orders_error = load_conditional_orders(orders_path)
-    order_status = "error" if orders_error else ("ok" if orders else "not_configured")
 
     position_rows: list[dict[str, Any]] = []
     for item in positions:

@@ -79,7 +79,10 @@ def compute_factor_ic(selections: List[dict], factor: str) -> float:
     daily: Dict[str, list] = {}
     for s in selections:
         score = s.get("parts", {}).get(factor)
-        ret = s.get("return_pct")
+        # 优先使用无止损/无成本纯前瞻收益，缺失时回退 return_pct（向后兼容）
+        ret = s.get("forward_return_pct")
+        if ret is None:
+            ret = s.get("return_pct")
         date = s.get("date")
         if score is None or ret is None or not date:
             continue
@@ -107,7 +110,10 @@ def compute_factor_ic_stats(selections: List[dict], factor: str) -> Dict[str, fl
     daily: Dict[str, list] = {}
     for s in selections:
         score = s.get("parts", {}).get(factor)
-        ret = s.get("return_pct")
+        # 优先使用无止损/无成本纯前瞻收益，缺失时回退 return_pct（向后兼容）
+        ret = s.get("forward_return_pct")
+        if ret is None:
+            ret = s.get("return_pct")
         date = s.get("date")
         if score is None or ret is None or not date:
             continue
@@ -115,15 +121,18 @@ def compute_factor_ic_stats(selections: List[dict], factor: str) -> Dict[str, fl
 
     ic_values = []
     samples = 0
+    constant_days = 0
     for pairs in daily.values():
         if len(pairs) < 5:
             continue
         scores = [p[0] for p in pairs]
         returns = [p[1] for p in pairs]
+        if len(set(scores)) <= 1:
+            constant_days += 1
         ic_values.append(_pearson(_rank(scores), _rank(returns)))
         samples += len(pairs)
     if not ic_values:
-        return {"ic": 0.0, "icir": 0.0, "days": 0, "samples": samples}
+        return {"ic": 0.0, "icir": 0.0, "days": 0, "samples": samples, "constant_days": 0}
 
     mean = sum(ic_values) / len(ic_values)
     if len(ic_values) >= 2:
@@ -131,7 +140,13 @@ def compute_factor_ic_stats(selections: List[dict], factor: str) -> Dict[str, fl
         icir = mean / stdev
     else:
         icir = 0.0
-    return {"ic": round(mean, 6), "icir": round(icir, 4), "days": len(ic_values), "samples": samples}
+    return {
+        "ic": round(mean, 6),
+        "icir": round(icir, 4),
+        "days": len(ic_values),
+        "samples": samples,
+        "constant_days": constant_days,
+    }
 
 
 def compute_all_factor_ic(selections: List[dict]) -> Dict[str, float]:

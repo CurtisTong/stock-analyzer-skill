@@ -55,9 +55,36 @@ logger = logging.getLogger(__name__)
 
 VERSION = "2.0.0"
 
-# 模块级状态
-_data_file = None
-_virtual_mode = False
+
+def _is_loopback_host(host: str) -> bool:
+    """判断绑定地址是否为本机回环地址（仅 127.0.0.0/8、::1 与 localhost）。"""
+    import ipaddress
+
+    h = (host or "").strip().lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _sync_portfolio_if_changed(pm) -> None:
+    """若磁盘持仓文件被 CLI/Skill 修改，则在锁内刷新内存视图。"""
+    import os
+
+    data_path = getattr(pm, "data_path", None)
+    if not data_path:
+        return
+    try:
+        st = os.stat(data_path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return
+    if getattr(pm, "_web_last_stat", None) != sig:
+        if hasattr(pm, "reload"):
+            pm.reload()
+        pm._web_last_stat = sig
 
 # 跨域白名单：只接受 127.0.0.1 / localhost 来源的请求（防 CSRF / 跨站攻击）
 # 空 Origin 头（如 curl）放行；带 Origin 但不在白名单则 403。
@@ -78,12 +105,20 @@ _ALLOWED_ORIGINS: Optional[frozenset] = frozenset(
 def _rebuild_allowed_origins(host: str, port: int) -> None:
     """按实际绑定地址/端口重建 Origin 白名单。"""
     global _ALLOWED_ORIGINS
-    if host == "0.0.0.0":
+    if not _is_loopback_host(host):
         _ALLOWED_ORIGINS = None
         return
-    _ALLOWED_ORIGINS = frozenset(
-        f"{scheme}://{host_name}:{port}" for scheme in ("http", "https") for host_name in ("127.0.0.1", "localhost")
-    )
+    host_names = {"127.0.0.1", "localhost"}
+    normalized_host = (host or "").strip().lower()
+    if normalized_host and normalized_host not in ("0.0.0.0", "::"):
+        host_names.add(normalized_host)
+    origins = set()
+    for scheme in ("http", "https"):
+        for host_name in host_names:
+            # IPv6 字面量在 URL 中必须加方括号（如 http://[::1]:8765）
+            authority = f"[{host_name}]" if ":" in host_name and not host_name.startswith("[") else host_name
+            origins.add(f"{scheme}://{authority}:{port}")
+    _ALLOWED_ORIGINS = frozenset(origins)
 
 
 # 滑动窗口限流：每个鉴权主体每秒最多 N 个请求；超出返回 429
@@ -297,10 +332,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._write(HTTPStatus.NO_CONTENT, b"", "image/x-icon")
             else:
                 self._write_json(HTTPStatus.NOT_FOUND, _err("not_found", 404, path))
-        except Exception as e:
+        except Exception:
+            logger.exception("GET %s 处理异常", self.path)
             self._write_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                _err("internal_error", 500, f"{type(e).__name__}: {e}"),
+                _err("internal_error", 500, "internal server error"),
             )
 
     def do_HEAD(self):
@@ -356,20 +392,22 @@ class Handler(BaseHTTPRequestHandler):
             self._write_json(HTTPStatus.BAD_REQUEST, _err("invalid_json", 400, str(e)))
             return
 
+        if not isinstance(body, dict):
+            self._write_json(HTTPStatus.BAD_REQUEST, _err("invalid_json", 400, "body must be a JSON object"))
+            return
+
         try:
             from .utils import _lock
 
             with _lock:
                 pm = self.server.portfolio
-                if body.get("action") == "reduce_position" and body.get("code"):
-                    p = pm.get_position(body["code"])
-                    if p:
-                        body["_name"] = p.get("name") or body["code"]
+                _sync_portfolio_if_changed(pm)
                 result = dispatch(pm, body)
-        except Exception as e:
+        except Exception:
+            logger.exception("POST %s 处理异常", self.path)
             self._write_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                _err("internal_error", 500, f"{type(e).__name__}: {e}"),
+                _err("internal_error", 500, "internal server error"),
             )
             return
 
@@ -422,6 +460,7 @@ class Handler(BaseHTTPRequestHandler):
 
         with _lock:
             pm = self.server.portfolio
+            _sync_portfolio_if_changed(pm)
             data = pm.to_dict()
             summary = pm.summary()
 
@@ -486,6 +525,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with _lock:
                 pm = self.server.portfolio
+                _sync_portfolio_if_changed(pm)
                 pos = pm.get_position(code)
                 watch = pm.get_watch(code)
         except ValidationError:
@@ -499,10 +539,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_trades(self):
         """交易日志接口。"""
+        from .utils import _lock
+
         try:
-            tl = self.server.portfolio.trade_log()
-            history = tl.query(limit=50)
-            stats = tl.stats()
+            with _lock:
+                tl = self.server.portfolio.trade_log()
+                history = tl.query(limit=50)
+                stats = tl.stats()
             payload = {
                 "ok": True,
                 "data": {
@@ -576,8 +619,8 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.host == "0.0.0.0" and not args.allow_public_bind:
-        print("ERROR: 绑定 0.0.0.0 需显式 --allow-public-bind 参数", file=sys.stderr)
+    if not _is_loopback_host(args.host) and not args.allow_public_bind:
+        print(f"ERROR: 绑定非回环地址 {args.host} 需显式 --allow-public-bind 参数", file=sys.stderr)
         sys.exit(1)
 
     try:
@@ -590,7 +633,7 @@ def main():
     bound_host, bound_port = cast("tuple[str, int]", server.server_address)
     token = _ensure_token()
     mode_label = "虚拟持仓（模拟盘）" if server.portfolio.is_virtual else "实盘持仓"
-    is_public = args.host == "0.0.0.0"
+    is_public = not _is_loopback_host(args.host)
     # 公网绑定时不在 stdout 打印完整 token（HTTP 明文可被同网段嗅探），
     # 仅提示访问方式与 token 文件位置；本机绑定可带 token 便于直接打开。
     if is_public:

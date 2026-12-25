@@ -185,10 +185,10 @@ def render_backtest_summary(report: dict) -> str:
 
     # 补充指标
     calmar = report.get("calmar_ratio", 0)
-    pl_ratio = report.get("profit_loss_ratio", 0)
+    pl_ratio = report.get("profit_loss_ratio")
     total_trades = report.get("total_trades", 0)
     lines.append(f"  🎯 卡玛比率: {calmar:.2f}")
-    lines.append(f"  💰 盈亏比: {pl_ratio:.2f}")
+    lines.append(f"  💰 盈亏比: {pl_ratio:.2f}" if isinstance(pl_ratio, (int, float)) else "  💰 盈亏比: N/A")
     lines.append(f"  🔄 总交易: {total_trades} 笔")
 
     # 收益曲线

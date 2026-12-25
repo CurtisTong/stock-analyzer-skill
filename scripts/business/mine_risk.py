@@ -320,8 +320,13 @@ def get_mine_risk(code: str, revenue_yoy: float | None = None) -> dict:
         out["degraded"].append("receivables")
     else:
         ar_yoy = rc.get("receivables_yoy_pct")
-        if ar_yoy is not None and revenue_yoy is not None and revenue_yoy > 0 and ar_yoy > 2 * revenue_yoy:
-            out["flags"].append(f"应收增速 {ar_yoy:.1f}% > 2×营收增速（{revenue_yoy:.1f}%），收入质量需核查")
+        if ar_yoy is not None and revenue_yoy is not None:
+            if revenue_yoy > 0 and ar_yoy > 2 * revenue_yoy:
+                out["flags"].append(f"应收增速 {ar_yoy:.1f}% > 2×营收增速（{revenue_yoy:.1f}%），收入质量需核查")
+            elif revenue_yoy <= 0 and ar_yoy > 20.0:
+                out["flags"].append(
+                    f"营收下滑/停滞（{revenue_yoy:.1f}%）但应收增速 {ar_yoy:.1f}% > 20%，赊销压货风险需核查"
+                )
 
     return out
 

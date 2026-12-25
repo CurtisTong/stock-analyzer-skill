@@ -29,7 +29,7 @@ _SCORE_MAX_DEFAULT: dict[str, float] = {
     "rsi": 15,  # _score_rsi: clamp 0-15
     "volume": 20,  # _score_volume: clamp 0-20
     "pattern": 25,  # _score_patterns: 累加多种形态，上限 ~25
-    "chan": 15,  # _score_chan: clamp 0-15
+    "chan": 15,  # _score_chan: clamp -10~15（卖点/顶背驰扣分）
     "local": 10,  # _score_local: clamp 0-10（允许负分，见 _SCORE_LOCAL_MIN/MAX）
     "limit": 15,  # _score_limit: 涨跌停/连板信号，clamp 0-15
     "chip": 10,  # chip 允许负分（下限 -5），归一化时特殊处理
@@ -48,6 +48,7 @@ _SCORE_NEGATIVE_MIN = {
     "local": 5,  # _SCORE_LOCAL_MIN = -5
     "limit": 3,  # limit 量程 [-3, 15]
     "chip": 5,  # chip 量程 [-5, 10]
+    "chan": 10,  # chan 量程 [-10, 15]（卖点/顶背驰扣分）
 }
 
 # H2: 可选子评分模块（chan/local/limit/chip）"无信号"（raw == 0）时，
@@ -249,11 +250,6 @@ def _score_kdj(kdj: dict, type_w: dict, adj: dict, vol_signal: int = 0) -> float
         kdj_base = kdj_weight * 0.3 * dunhua_penalty
     elif "金叉" in kdj_sig and "超卖" in kdj_sig:
         kdj_base = kdj_weight * trend_penalty * dunhua_penalty  # 下跌趋势中超卖金叉降权
-    elif "金叉" in kdj_sig and "超买" in kdj_sig:
-        # P1 修复：高位金叉（如"金叉+超买"）此前落入泛金叉分支按 0.8 正面计分，
-        # 比纯"超买"(0.3) 高出 5 分。超买区金叉按超买口径 0.3 计分，
-        # 避免"多两个字反而加分"。须置于泛金叉分支之前才能命中。
-        kdj_base = kdj_weight * 0.3 * dunhua_penalty
     elif "金叉" in kdj_sig:
         kdj_base = kdj_weight * 0.8
     elif "死叉" in kdj_sig and "超买" in kdj_sig:
@@ -443,7 +439,7 @@ def _score_patterns(patterns: list, type_w: dict, adj: dict) -> float:
 
 
 def _score_chan(chan_data: dict, type_w: dict, adj: dict) -> float:
-    """缠论加分项（上限 15）。
+    """缠论加减分项（量程 -10~15，卖点/顶背驰扣分）。
 
     问题 5 修复：补乘 type_w["chan"]，与其他子评分口径一致，
     让缠论评分的动态范围随股票类型权重缩放（周期股 chan=1.3 vs 题材股 chan=0.5）。
@@ -465,18 +461,30 @@ def _score_chan(chan_data: dict, type_w: dict, adj: dict) -> float:
                 chan_bonus += 5
             elif bpt == "三买":
                 chan_bonus += 8 * adj.get("buy_point_3", 1.0)
+        sell_points = maidain.get("sell_points", [])
+        for sp in sell_points:
+            spt = sp.get("type", "")
+            if spt == "一卖":
+                chan_bonus -= 10
+            elif spt == "二卖":
+                chan_bonus -= 5
+            elif spt == "三卖":
+                chan_bonus -= 8
         beichi = chan_data.get("beichi", {})
-        # 趋势底背驰：结构化字段精确判定
+        # 趋势背驰：结构化字段精确判定（底背驰加分，顶背驰扣分）
         if beichi.get("trend_beichi") == "底背驰(看涨)":
             chan_bonus += 8 * adj.get("divergence_bottom", 1.0)
-        # 盘整背驰：按**方向**分别计入——看涨加分，看跌不加分
+        elif beichi.get("trend_beichi") == "顶背驰(看跌)":
+            chan_bonus -= 8
+        # 盘整背驰：按方向分别计入——看涨加分，看跌扣分
         for rb in beichi.get("range_beichi", []):
             rbt = rb.get("type", "")
             if "看涨" in rbt:
                 chan_bonus += 8 * adj.get("divergence_bottom", 1.0)
-            # 看跌的盘整背驰不加分（评分项只表达看涨动能；看跌方向由信号层表达）
+            elif "看跌" in rbt:
+                chan_bonus -= 6
     chan_score = chan_bonus * type_w.get("chan", 1.0)
-    return clamp(chan_score, 0, 15)
+    return clamp(chan_score, -10, 15)
 
 
 def _score_limit(limit_data: dict, type_w: dict, adj: dict) -> float:
@@ -737,7 +745,7 @@ def composite_score(features, stock_type="普通股", market_state=None, market_
     normalized = {}
     for key, val in raw.items():
         max_val = _SCORE_MAX[key]
-        if key in ("local", "limit", "chip"):
+        if key in ("local", "limit", "chip", "chan"):
             # v1.27.0 修复：可正可负的子项用**以 raw=0 为中性锚点**的分段线性映射，
             # 消除"真实利好反而低于无信号"的倒挂。
             # 原实现：raw==0 走"无信号=中性 50"特例，raw>0 走连续映射
@@ -747,7 +755,7 @@ def composite_score(features, stock_type="普通股", market_state=None, market_
             # 即"明确利好"让综合分低于"完全没信号"的股票。
             # 现在：负半区 [min,0] → [0,50]，正半区 [0,max] → [50,100]，
             # raw=0 恒为 50（与无信号特例一致），且整条曲线单调。
-            neg_span = -_SCORE_NEGATIVE_MIN.get(key, 0)  # 负向下限的绝对值
+            neg_span = _SCORE_NEGATIVE_MIN.get(key, 0)  # 负向下限的绝对值
             if neg_span > 0:
                 if val <= 0:
                     normalized[key] = clamp(50.0 + val / neg_span * 50.0, 0, 100)

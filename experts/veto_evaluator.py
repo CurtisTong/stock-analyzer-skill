@@ -146,6 +146,43 @@ def _check_fraud(stock_data: dict) -> ConditionResult:
 # ═══════════════════════════════════════════════════════════════
 
 
+_FINANCIAL_INDUSTRY_KEYWORDS = ("银行", "保险", "证券", "金融", "信托")
+
+
+def _is_financial_industry(stock_data: dict) -> bool:
+    """判断是否为高杠杆特征的金融行业（银行/保险/证券等，豁免通用 70%/80% 负债率红线）。"""
+    industry = str(stock_data.get("industry") or (stock_data.get("quote") or {}).get("industry") or "")
+    return any(kw in industry for kw in _FINANCIAL_INDUSTRY_KEYWORDS)
+
+
+def _record_dict(record) -> dict:
+    """兼容 dict 与 FinanceRecord 等带 to_dict() 的记录对象。"""
+    if isinstance(record, dict):
+        return record
+    if hasattr(record, "to_dict"):
+        try:
+            data = record.to_dict()
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _select_annual_records(records: list) -> list:
+    """优先筛选年报记录（避免把连续 2 个季报误判为连续 2 年）；若记录无期次标识则原样返回。"""
+    normalized = [_record_dict(r) for r in records]
+    has_period_meta = any(r.get("period_type") or r.get("report_date") or r.get("REPORT_DATE") for r in normalized)
+    if not has_period_meta:
+        return [r for r in normalized if r]
+    annual = [
+        r
+        for r in normalized
+        if str(r.get("period_type") or "").lower() == "annual"
+        or str(r.get("report_date") or r.get("REPORT_DATE") or "")[:10].endswith("12-31")
+    ]
+    return annual
+
+
 def _check_roe_low(stock_data: dict) -> ConditionResult:
     """ROE < 10% 或负债率 > 70% -> 弹性风险系数。
 
@@ -153,34 +190,48 @@ def _check_roe_low(stock_data: dict) -> ConditionResult:
     但不一定归零（可能只是"不符合价值投资标准"）。
     - ROE < 5% 或负债率 > 80%：risk_coeff=0.3（严重风险）
     - ROE < 10% 或负债率 > 70%：risk_coeff=0.5（中等风险）
+    金融行业（银行/保险/证券）天然高负债，豁免负债率阈值。
     """
     fin = _get_fin(stock_data)
-    # （v1.26.0）缺失判定改用**键存在性**而非数值：原实现用
-    # "roe == 0 and debt == 50" 判定数据缺失，而 ROE=0 是合法的亏损信号
-    # （亏损公司）、负债率=50 也是合法值——两者同时成立时亏损公司被误判为
-    # "数据缺失"，风险折扣不触发（evaluable=False, coeff=1.0）。
-    has_roe = "ROEJQ" in fin or "roe" in fin
-    has_debt = "ZCFZL" in fin or "debt_ratio" in fin
+    roe_raw = fin.get("ROEJQ") if "ROEJQ" in fin else fin.get("roe")
+    debt_raw = fin.get("ZCFZL") if "ZCFZL" in fin else fin.get("debt_ratio")
+    has_roe = roe_raw is not None
+    has_debt = debt_raw is not None
     if not has_roe and not has_debt:
         return ConditionResult(evaluable=False, detail="ROE和负债率数据缺失")
-    roe = _safe_float(fin.get("ROEJQ") or fin.get("roe"))
-    debt = _safe_float(fin.get("ZCFZL") or fin.get("debt_ratio"), 50)
 
-    triggered = roe < 10 or debt > 70
-    if not triggered:
-        return ConditionResult(detail=f"ROE={roe:.1f}%, 负债率={debt:.1f}%")
+    is_fin_ind = _is_financial_industry(stock_data)
+    roe = _safe_float(roe_raw) if has_roe else None
+    debt = _safe_float(debt_raw) if has_debt else None
 
-    # 严重程度分级
-    if roe < 5 or debt > 80:
+    if not has_roe and is_fin_ind:
+        return ConditionResult(detail=f"金融行业豁免负债率阈值（负债率={debt:.1f}%）")
+
+    roe_severe = roe is not None and roe < 5
+    roe_mod = roe is not None and roe < 10
+    debt_severe = (not is_fin_ind) and (debt is not None and debt > 80)
+    debt_mod = (not is_fin_ind) and (debt is not None and debt > 70)
+
+    parts = []
+    if roe is not None:
+        parts.append(f"ROE={roe:.1f}%")
+    if debt is not None:
+        parts.append(f"负债率={debt:.1f}%")
+    summary = ", ".join(parts)
+
+    if not (roe_mod or debt_mod):
+        return ConditionResult(detail=summary)
+
+    if roe_severe or debt_severe:
         return ConditionResult(
             triggered=True,
             risk_coeff=0.3,
-            detail=f"ROE={roe:.1f}%<5% 或 负债率={debt:.1f}%>80%（严重）",
+            detail=f"{summary}（ROE<5% 或 负债率>80%，严重）",
         )
     return ConditionResult(
         triggered=True,
         risk_coeff=0.5,
-        detail=f"ROE={roe:.1f}%<10% 或 负债率={debt:.1f}%>70%（中等）",
+        detail=f"{summary}（ROE<10% 或 负债率>70%，中等）",
     )
 
 
@@ -217,21 +268,21 @@ def _check_fcf_negative(stock_data: dict) -> ConditionResult:
 
 
 def _consecutive_negative_fcf(stock_data: dict) -> int:
-    """统计连续为负的 FCF 年数（最多看最近若干期）。
-
-    数据源：stock_data["finance_records"]（多期财务记录列表，每项含
-    MGJYXJJE / ocf_per_share）。无多期数据时返回 1（只能确认当年为负）。
-    """
+    """统计连续为负的 FCF 年数（优先按年报记录统计，避免季报季节性误判）。"""
     records = stock_data.get("finance_records")
     if not isinstance(records, list) or len(records) < 2:
         return 1
+    target_records = _select_annual_records(records)
+    if len(target_records) < 2:
+        return 1
     count = 0
-    for record in records[:5]:  # 最多看最近 5 期
-        if not isinstance(record, dict):
+    for record in target_records[:5]:  # 最多看最近 5 年
+        row = _record_dict(record)
+        if not row:
             break
-        value = record.get("MGJYXJJE")
+        value = row.get("MGJYXJJE")
         if value is None:
-            value = record.get("ocf_per_share")
+            value = row.get("ocf_per_share")
         if value is None:
             break
         if _safe_float(value) < 0:
@@ -265,13 +316,31 @@ def _check_peg_high(stock_data: dict) -> ConditionResult:
 def _check_continuous_loss(stock_data: dict) -> ConditionResult:
     """连续2年亏损 -> 弹性风险系数（退市风险 + 价值陷阱）。
 
-    需多期财务数据。单期数据无法判定连续性。
+    需多期财务数据。优先按年报记录判定连续 2 年亏损；无期次标识时兼容检查最近 4 期。
     """
     fin_records = stock_data.get("finance_records")
-    if not fin_records or len(fin_records) < 4:
+    if not fin_records:
         return ConditionResult(evaluable=False, detail="多期财务数据缺失")
-    # 检查最近4期（约2年）的 EPS 是否连续为负
-    eps_values = [_safe_float(r.get("EPSJB") or r.get("eps")) for r in fin_records[:4]]
+    normalized = [_record_dict(r) for r in fin_records]
+    normalized = [r for r in normalized if r]
+
+    has_period_meta = any(r.get("period_type") or r.get("report_date") or r.get("REPORT_DATE") for r in normalized)
+    if has_period_meta:
+        annual = _select_annual_records(normalized)
+        if len(annual) < 2:
+            return ConditionResult(evaluable=False, detail="连续年报数据不足2年")
+        eps_values = [_safe_float(r.get("EPSJB") if r.get("EPSJB") is not None else r.get("eps")) for r in annual[:2]]
+        if all(e < 0 for e in eps_values):
+            return ConditionResult(
+                triggered=True,
+                risk_coeff=0.3,
+                detail="最近2年年报EPS均<0（连续2年亏损）",
+            )
+        return ConditionResult(detail="无连续2年亏损")
+
+    if len(normalized) < 4:
+        return ConditionResult(evaluable=False, detail="多期财务数据缺失")
+    eps_values = [_safe_float(r.get("EPSJB") if r.get("EPSJB") is not None else r.get("eps")) for r in normalized[:4]]
     if all(e < 0 for e in eps_values):
         return ConditionResult(
             triggered=True,

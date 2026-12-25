@@ -55,11 +55,13 @@ class ConfigLoader:
 
         now = time.monotonic()
 
-        # TTL 窗口内直接返回缓存，跳过 stat()（仅当缓存条目存在时）
-        if use_cache and filename in cls._cache:
-            last_check = cls._cache_time.get(filename, 0)
-            if now - last_check < _MTIME_TTL:
-                return cls._cache[filename][1]
+        # TTL 窗口内直接返回缓存，跳过 stat()（用 .get() 避免并发 reload() 触发 KeyError）
+        if use_cache:
+            entry = cls._cache.get(filename)
+            if entry is not None:
+                last_check = cls._cache_time.get(filename, 0)
+                if now - last_check < _MTIME_TTL:
+                    return entry[1]
 
         # 需要检查 mtime 或加载文件时加锁，避免多线程竞态
         with cls._lock:
@@ -111,13 +113,14 @@ class ConfigLoader:
 
     @classmethod
     def reload(cls, filename: str = None):
-        """重新加载配置。"""
-        if filename:
-            cls._cache.pop(filename, None)
-            cls._cache_time.pop(filename, None)
-        else:
-            cls._cache.clear()
-            cls._cache_time.clear()
+        """重新加载配置（线程安全）。"""
+        with cls._lock:
+            if filename:
+                cls._cache.pop(filename, None)
+                cls._cache_time.pop(filename, None)
+            else:
+                cls._cache.clear()
+                cls._cache_time.clear()
 
 
 def get_scoring_config(key: str = None, default: Any = None) -> Any:

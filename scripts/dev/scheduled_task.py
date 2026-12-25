@@ -271,11 +271,25 @@ def read_state(state_dir: Path, key: str) -> dict:
 
 
 def write_state(state_dir: Path, key: str, state: dict) -> None:
+    import tempfile
+
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_path(state_dir, key)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=state_dir, prefix=f".{key}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(json.dumps(state, ensure_ascii=False, indent=1))
+        tmp_path.replace(path)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def is_done(state: dict) -> bool:
@@ -679,6 +693,9 @@ def tick(
             continue
         if decision == "alert_not_started":
             _notify(f"{task.name} 到 {task.deadline} 仍未开始跑（数据可能未就绪）", task_push)
+            state["status"] = "deadline_missed"
+            state["alerted_at"] = now.isoformat(timespec="seconds")
+            write_state(state_dir, key, state)
             _merge_result(task.name, EXIT_DATA_NOT_READY)
             continue
         if decision == "alert_data_not_ready":

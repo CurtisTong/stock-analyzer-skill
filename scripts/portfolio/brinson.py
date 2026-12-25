@@ -99,8 +99,13 @@ def brinson_attribution(
     Returns:
         BrinsonResult 包含每个行业的三种效应及汇总
     """
-    # 全部行业并集
-    sectors = set(portfolio_sector_returns) | set(benchmark_sector_returns)
+    # 全部行业并集（涵盖权重与收益全部键，避免漏算仅有权重的行业）
+    sectors = (
+        set(portfolio_sector_returns)
+        | set(benchmark_sector_returns)
+        | set(portfolio_sector_weights)
+        | set(benchmark_sector_weights)
+    )
 
     results = []
     total_allocation = 0.0
@@ -193,33 +198,47 @@ def brinson_from_holdings(
         )
         return result
 
+    # 仅以存在当期收益的持仓市值作为分母，确保 sum(wp) == 1，维持 Brinson 归因恒等式
+    covered_positions = []
     for p in positions:
         code = p["code"]
         qty = p.get("quantity", 0)
         current = quotes.get(code, p.get("cost", 0))
-        if qty <= 0:
+        if qty <= 0 or current <= 0:
             continue
-        weight = current * qty / total_value
-        if weight <= 0:
-            continue
-        if code not in period_returns:
+        if period_returns.get(code) is None:
             missing.append(code)
             continue
+        covered_positions.append((p, current * qty))
+
+    covered_value = sum(v for _, v in covered_positions)
+    if covered_value <= 0:
+        result = BrinsonResult()
+        if missing:
+            result.note = f"全部持仓缺少当期收益（{', '.join(missing)}），无法计算 Brinson 归因"
+        return result
+
+    for p, pos_val in covered_positions:
+        code = p["code"]
+        weight = pos_val / covered_value
         sector = (p.get("tags") or ["未分类"])[0]
         portfolio_weights[sector] = portfolio_weights.get(sector, 0) + weight
         old_w = portfolio_weights[sector] - weight
         old_r = portfolio_returns.get(sector, 0)
         portfolio_returns[sector] = (old_w * old_r + weight * period_returns[code]) / portfolio_weights[sector]
 
+    # 复制基准字典，避免原地修改调用方传入对象
+    bench_weights = dict(benchmark_sector_weights)
+    bench_returns = dict(benchmark_sector_returns)
     for sector in portfolio_weights:
-        benchmark_sector_weights.setdefault(sector, 0)
-        benchmark_sector_returns.setdefault(sector, 0)
+        bench_weights.setdefault(sector, 0)
+        bench_returns.setdefault(sector, 0)
 
     result = brinson_attribution(
         portfolio_sector_returns=portfolio_returns,
-        benchmark_sector_returns=benchmark_sector_returns,
+        benchmark_sector_returns=bench_returns,
         portfolio_sector_weights=portfolio_weights,
-        benchmark_sector_weights=benchmark_sector_weights,
+        benchmark_sector_weights=bench_weights,
     )
     result.note = f"{period} 区间真实收益归因，行业收益按持仓标签聚合"
     if missing:

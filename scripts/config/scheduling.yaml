@@ -142,12 +142,12 @@ slots:
     content_owner: "runner（因子 IC）"
     runner_state: owner
     runner_note: "`factor_ic`（scheduled_job 落盘，不发群）"
-    runner_command: ["scripts/dev/scheduled_job.py", "--name", "factor_ic", "scripts/factor_ic.py", "--strategy", "balanced", "--days", "120", "-j"]
+    runner_command: ["scripts/dev/scheduled_job.py", "--name", "factor_ic", "scripts/factor_ic.py", "--strategy", "balanced", "--days", "120", "--save", "-j"]
     deadline: "18:00"
     timeout_seconds: 900
     require_data_date: true
     backfill_at: null
-    notes: "落 scripts/data/scheduled/factor_ic.json，不推送"
+    notes: "落 scripts/data/scheduled/factor_ic.json，并 --save 写入 scripts/data/factor_ic.json 供 overlay 消费，不推送"
   - name: post_review
     at: "18:30"
     title: "盘后复盘"
@@ -162,6 +162,20 @@ slots:
     require_data_date: false
     backfill_at: null
     notes: "复用同日 close_snapshot.json；快照缺失/过期返回 exit 2（data_not_ready），不重复取数"
+  - name: rsi_refresh
+    at: "18:35"
+    title: "RSI 证据刷新"
+    who: "策略"
+    slot_minutes: 25
+    content_owner: "runner（RSI 证据刷新）"
+    runner_state: owner
+    runner_note: "`rsi_refresh`（scheduled_job 落盘，不发群）"
+    runner_command: ["scripts/dev/scheduled_job.py", "--name", "rsi_refresh", "scripts/dev/rsi_refresh.py", "--pull", "--commit", "--push", "--auto-apply-config"]
+    deadline: "19:45"
+    timeout_seconds: 1800
+    require_data_date: false
+    backfill_at: null
+    notes: "抓 Baostock core/extended/expanded 快照→更新 rsi-decision.json/rsi.yaml→严格复核；先 pull 同步 GitHub Actions 刷新结果，需无 tracked 未提交改动"
   - name: calibration
     at: "18:45"
     title: "专家预测校准"
