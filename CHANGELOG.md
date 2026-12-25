@@ -61,6 +61,11 @@
 
 > 💡 完整变更向下滚动。语义说明：🟢 已发版 / 🟡 待发版 / 🔴 风险提示 / ⚫ 数据事实。
 
+## [Unreleased] - 2026-12-25
+
+### Fixed
+- **audit**: harden 2026-12-25 optimization batch and review regressions
+
 ## [1.40.1] - 2026-12-23（调度器收盘快照时钟修复）
 
 ### Fixed
