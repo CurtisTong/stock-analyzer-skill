@@ -1,6 +1,6 @@
 # 后续任务与待办（TODO）
 
-> 更新：2026-12-21｜适用版本：v1.40.0 已发版
+> 更新：2026-12-28｜适用版本：v1.40.1 已发版
 > 关联文档：[调度设计](scheduling.md) · [发布流程](release-process.md) · [开发者指南](developer-guide.md)
 
 ## 当前已完成基线
@@ -17,7 +17,7 @@
   - 16:30 `screener` / 17:00 `backtest` / 17:30 `factor_ic`（`scheduled_job.py` 落盘）
   - 18:30 `post_review`（复用 15:05 快照）
 - 快照消费：`data/close_snapshot.py` 结构/新鲜度校验；`market_anchor.py --from-close-snapshot` 与 `screener --from-close-snapshot` 复用同日快照；`TARGET_DATE=上一交易日` 支持历史口径回补（非交易日/未来日显式拒绝）。
-- 推送：`webhook.py` 告警/内容双通道，`--push` 只负责告警；内容通道 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 可选。
+- 推送：`webhook.py` 告警/内容双通道，`--push` 只负责告警；内容通道 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 可选。2026-12-28 完成渠道兼容加固：按渠道字节上限分段（企业微信 2048/钉钉 20000）、关键词环境变量、HTTP 200 `errcode != 0` 校验、URL 脱敏日志、`--check`/`--test --dry-run` CLI；待真实 webhook 做实测。
 - 2026-12-20 体检修复：K 线备用源通过质量校验时仅以 `fallback_domains` 披露、不再误杀技术面/综合评分；清理过期入库 `regime_state.json` 与死路提示；quote/kline 单源重试收敛降低冷启动延迟；18:45 `calibration` 槽位自动结算到期专家预测；外部 monitor 测试移出默认收集；明确调度脚本仅随仓库 runner 运行（npm 仅分发 skill 运行时入口）；文档版本与测试数字同步。
 
 ## P0 / 阻塞项（需用户数据或凭据）
@@ -39,10 +39,10 @@
 - [x] **上线前核对策略槽位默认参数（2026-12-21 用户确认）**
   - 策略槽位的时间与默认参数由用户自行决定（修改 `scripts/config/scheduling.yaml` 的 `at` / `runner_command`，无需改代码）；默认保持 `screener` 16:30 `--strategy balanced --top 10 --snapshot`、`backtest` 17:00 `--strategy balanced --walk-forward --train-weights`、`factor_ic` 17:30 `--strategy balanced --days 120`；不做按 regime 自动切策略（如需先在脚本层定义并补测试）。
   - 文档已补充自定义说明；可用 `python3 scripts/dev/scheduled_task.py --list` / `--dry-run` 核对配置。
-- [ ] **内容/告警推送绑定实际渠道（2026-12-21 用户确认：先记录待办）**
-  - 目前只实现环境变量 webhook：`STOCK_SCHEDULER_WEBHOOK_URL`（告警）与 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL`（盘前/外盘/收盘/盘后正文）；未配置时仅跳过。
-  - 步骤：按实际渠道（企业微信/钉钉）验证 text JSON、消息长度与关键词；确认探针不推送。
-  - 验收：一轮告警测试与一轮内容测试成功，日志标注发送结果。
+- [ ] **内容/告警推送绑定实际渠道（2026-12-21 用户确认：先记录待办；2026-12-28 代码侧完成，待真实 webhook 实测）**
+  - [x] 代码侧（2026-12-28）：`webhook.py` 支持企业微信 2048 字节 / 钉钉 20000 字节长消息分段（`[i/n]` 前缀）、`STOCK_SCHEDULER_WEBHOOK_KEYWORD` / `STOCK_SCHEDULER_CONTENT_WEBHOOK_KEYWORD` 关键词补行、企业微信/钉钉 HTTP 200 响应 `errcode != 0` 判失败、URL 脱敏；新增 `--check` 与 `--test alert|content [--message ...] [--dry-run]` 通道自检；`tests/unit/test_webhook.py` 覆盖分段/关键词/errcode/脱敏/CLI，探针不推送既有用例保持通过。
+  - [ ] 实测（需用户提供真实 webhook URL，可选关键词）：设置 `STOCK_SCHEDULER_WEBHOOK_URL` / `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 后各执行一轮 `python3 scripts/dev/webhook.py --test alert` 与 `--test content`，确认群内收到且日志标注「已发送」。
+  - 验收：一轮告警测试与一轮内容测试成功，日志标注发送结果（`--check` 脱敏显示渠道配置）。
 - [x] **调度 runner 运行观测（2026-12-21 改为 DSH 任务驱动）**
   - 本机 runner 在 DSH；已在 `~/.dsh/storages/schedule.json` 配置 18 个 `股票调度·*` 自动化任务（12 个槽位任务 + 6 个补跑任务，工作日、槽位时间 +1 分钟），统一投递到 `session-stock-analyzer-scheduler` 执行 `python3 scripts/dev/scheduled_task.py --tick`；另核验原有 4 个 `plan/PLAN.md` 会话值守任务（09:00/14:30/15:20/周日20:00）保持 active。
   - 已验证 DSH 任务投递成功（2026-12-21 10:50 测试任务 deliveredAt 准时、创建 runner 会话并自动结束），测试任务已清理；修改前备份在 `~/.dsh/storages/schedule.json.bak-20261221-104741`。
@@ -68,6 +68,7 @@
 
 | 日期 | 事项 |
 | --- | --- |
+| 2026-12-28 | 完成 webhook 渠道兼容代码侧（长消息分段/关键词/errcode 校验/脱敏/CLI 自检 + 单测），真实 webhook 实测待凭据；基线同步到 v1.40.1 |
 | 2026-12-21 | 发布 v1.40.0（调度 DSH 驱动与快照回补 + 项目图标）：修复时间耦合测试后经 `workflow_dispatch` 完成 npm/GitHub Release；发版后复跑检查全绿 |
 | 2026-12-21 | 配置 DSH 自动化任务驱动 `scheduled_task.py --tick`（12 个槽位任务，实测投递成功并清理测试任务） |
 | 2026-12-21 | 按用户确认同步待办：策略槽位时间/参数由用户配置（默认 balanced + 16:30/17:00/17:30）；消息渠道先记待办；核验本机 DSH runner 4 个 plan 值守任务；移除 GitHub nightly 评估工作流（评估仅本机） |

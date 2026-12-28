@@ -211,6 +211,13 @@ canary / data_date`，失败现场可回看。目录已进 `.gitignore`。
 - **告警推送（`--push`）**：仅 `--push` 且设置环境变量
   `STOCK_SCHEDULER_WEBHOOK_URL` 时发送兼容企业微信/钉钉的 text JSON webhook；
   未配置则只打印并跳过，失败只告警不覆盖任务状态。默认关闭，探针强制关闭。
+- **webhook 通道加固**：按渠道限制拆分长消息（企业微信 2048 字节 / 钉钉 20000 字节 /
+  其他默认 2048），多段带 `[i/n]` 前缀；钉钉/企业微信「自定义关键词」可由
+  `STOCK_SCHEDULER_WEBHOOK_KEYWORD`（告警）与 `STOCK_SCHEDULER_CONTENT_WEBHOOK_KEYWORD`
+  （内容）配置，正文不含时自动补一行；HTTP 200 响应解析 `errcode != 0` 视为发送失败；
+  日志与 `--check`/错误信息均脱敏 URL 密钥。可用
+  `python3 scripts/dev/webhook.py --check` 检查配置，用
+  `--test alert|content [--message ...] [--dry-run]` 做一轮通道测试。
 - **盘前策略卡落盘**：`premarket`（owner）运行 `scripts/dev/premarket_card.py`，
   落 `scripts/data/premarket_card.{json,md}`（运行时文件已 gitignore）；内容 webhook
   可选由 `STOCK_SCHEDULER_CONTENT_WEBHOOK_URL` 配置，未配置只跳过。07:20

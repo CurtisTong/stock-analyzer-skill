@@ -20,7 +20,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from webhook import push_content  # noqa: E402
 from dev.position_slot import (  # noqa: E402
     EXIT_DATA_NOT_READY,
     POSITION_HEADER,
@@ -107,7 +106,6 @@ def main(argv: list[str] | None = None) -> int:
         f"alerts={len(record['alerts'])} orders={record['conditional_orders_status']}",
         flush=True,
     )
-    push_content(record["markdown"])
     return 0
 
 

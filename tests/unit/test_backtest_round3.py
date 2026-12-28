@@ -424,6 +424,14 @@ class TestBacktestJsonDisclaimer:
         from common.cli_base import DISCLAIMER_TEXT
 
         _patch_engine(monkeypatch, {"sh600519": _series(140)}, _fin())
+        import backtest.engine as engine
+
+        class _FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 11, 28, 15, 0)
+
+        monkeypatch.setattr(engine, "datetime", _FrozenDateTime)
         payload = self._run_cli(
             monkeypatch,
             capsys,

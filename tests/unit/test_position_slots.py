@@ -189,6 +189,33 @@ def test_gap_check_main_data_not_ready_returns_2(monkeypatch, capsys):
     assert "DATA-NOT-READY gap_check: 无行情" in capsys.readouterr().out
 
 
+def test_position_slots_never_push_content(monkeypatch, tmp_path, capsys):
+    """持仓类槽位约定「不发群」：即使配置内容 webhook 也不得外发。"""
+    from dev import webhook
+
+    sent = []
+    monkeypatch.setenv(webhook.CONTENT_WEBHOOK_ENV, "https://example.invalid/content")
+    monkeypatch.setattr(webhook, "push_content", lambda *a, **k: sent.append((a, k)) or True)
+    monkeypatch.setattr(webhook, "send_text_webhook", lambda *a, **k: sent.append((a, k)) or True)
+
+    base = {
+        "target_date": "2026-12-20",
+        "positions": [],
+        "alerts": [],
+        "conditional_orders_status": "not_configured",
+        "markdown": "正文",
+        "summary": {"positions": 0, "stop_loss": 0, "cost_discipline": 0},
+    }
+    monkeypatch.setattr(gap_check, "capture", lambda *a, **k: dict(base))
+    monkeypatch.setattr(tail_decision, "capture", lambda *a, **k: dict(base))
+    monkeypatch.setattr(stop_review, "capture", lambda *a, **k: dict(base))
+
+    for module in (gap_check, tail_decision, stop_review):
+        assert module.main(["--output-json", str(tmp_path / "o.json"), "--output-md", str(tmp_path / "o.md")]) == 0
+    assert sent == []
+    assert capsys.readouterr().out.count("ok date=2026-12-20") == 3
+
+
 def test_tail_decision_and_stop_review_use_same_cost_lines(tmp_path: Path, freeze_time, fake_breadth):
     freeze_time("2026-12-20 14:30:00")
     manager = FakeManager([_position()])

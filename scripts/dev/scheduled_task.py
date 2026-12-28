@@ -29,7 +29,7 @@
     python3 scripts/dev/scheduled_task.py --tick --dry-run # 空跑：只打日志，不执行
 
 退出码：0 成功/跳过；2 数据未就绪；3 有任务失败。
-P0 阶段只打日志，不推送外部消息（`--push` 预留）。
+告警默认只打日志，仅 `--push` 且配置 `STOCK_SCHEDULER_WEBHOOK_URL` 时外发（探针永不外发）。
 
 ⚠️ 跑批正确性**禁止**复用 `technical/core.py:stale_trading_days()` 当门槛：
 它 >3 个交易日才告警，是为「提示用户」设的，1 天滞后它会放行——详见
@@ -59,7 +59,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from webhook import ALERT_WEBHOOK_ENV, WEBHOOK_ENV, send_text_webhook  # noqa: E402
+from webhook import ALERT_KEYWORD_ENV, ALERT_WEBHOOK_ENV, WEBHOOK_ENV, send_text_webhook  # noqa: E402
 
 from common.exceptions.silent_fallback import log_silent_fallback  # noqa: E402
 from data.config import (  # noqa: E402
@@ -472,6 +472,9 @@ def _run_command(command: list[str], env: dict[str, str], timeout_seconds: int) 
 
 def _send_webhook(message: str, url: str, timeout: float = 5.0) -> bool:
     """发送兼容企业微信/钉钉的 text webhook（委托 webhook.send_text_webhook）。"""
+    keyword = os.environ.get(ALERT_KEYWORD_ENV, "").strip()
+    if keyword:
+        return send_text_webhook(message, url, timeout=timeout, keyword=keyword)
     return send_text_webhook(message, url, timeout=timeout)
 
 

@@ -110,7 +110,13 @@ class TestPeUnknownIsNotLoss:
         _patch_engine(monkeypatch, {"sh600519": _series(140)}, fin)
 
         result = backtest.simulate_strategy(
-            backtest.SimContext(strategy_name="balanced", codes=["sh600519"], top_n=1, holding_days=5)
+            backtest.SimContext(
+                strategy_name="balanced",
+                codes=["sh600519"],
+                top_n=1,
+                holding_days=5,
+                eval_end_date="2026-11-27",
+            )
         )
         assert "error" not in result, result.get("error")
         valuations = [s["parts"]["valuation"] for s in result["selections"]]
@@ -126,7 +132,13 @@ class TestPeUnknownIsNotLoss:
         _patch_engine(monkeypatch, {"sh600519": _series(140)}, fin)
 
         result = backtest.simulate_strategy(
-            backtest.SimContext(strategy_name="balanced", codes=["sh600519"], top_n=1, holding_days=5)
+            backtest.SimContext(
+                strategy_name="balanced",
+                codes=["sh600519"],
+                top_n=1,
+                holding_days=5,
+                eval_end_date="2026-11-27",
+            )
         )
         assert "error" not in result, result.get("error")
         valuations = [s["parts"]["valuation"] for s in result["selections"]]
@@ -434,6 +446,7 @@ class TestTailDateMismatch:
                 codes=["sh600519", "sz000001", "sh601318"],
                 top_n=3,
                 holding_days=5,
+                eval_end_date="2026-11-28",
             )
         )
         assert "error" not in result, result.get("error")

@@ -63,7 +63,11 @@
 
 ## [Unreleased] - 2026-12-25
 
+### Changed
+- **scheduler**: 加固 webhook 推送——按渠道字节上限分段（每段补水印关键词）、关键词环境变量、`errcode` 响应校验、URL 脱敏与 `--check`/`--test` 自检命令
+
 ### Fixed
+- **scheduler**: 持仓类槽位（`gap_check`/`tail_decision`/`stop_review`）不再向内容 webhook 推送，遵循「不发群」约定
 - **audit**: harden 2026-12-25 optimization batch and review regressions
 
 ## [1.40.1] - 2026-12-23（调度器收盘快照时钟修复）
