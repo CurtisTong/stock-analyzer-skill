@@ -70,6 +70,9 @@
 - **scheduler**: 持仓类槽位（`gap_check`/`tail_decision`/`stop_review`）不再向内容 webhook 推送，遵循「不发群」约定
 - **audit**: harden 2026-12-25 optimization batch and review regressions
 
+### Added
+- **scheduler**: harden webhook channel delivery
+
 ## [1.40.1] - 2026-12-23（调度器收盘快照时钟修复）
 
 ### Fixed
