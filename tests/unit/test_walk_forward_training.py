@@ -305,10 +305,26 @@ def test_bad_test_adjust_does_not_affect_training(market):
     history, _, _ = market
     before = wf.run_walk_forward(CONFIG).windows[0]
     history[CODES[0]][-1].adjust = "none"
-    after = wf.run_walk_forward(CONFIG).windows[0]
-    assert after["status"] == "oos_error" and "复权" in after["reason"]
+    result = wf.run_walk_forward(CONFIG)
+    after = result.windows[0]
+    # 单票复权口径不可比只剔除该票并披露，不再让整个测试窗报错失败
+    assert after["status"] == "ok"
     assert after["selected_weights"] == before["selected_weights"]
     assert after["trial_scores"] == before["trial_scores"]
+    assert CODES[0] in after["quality_excluded"] and "复权" in after["quality_excluded"][CODES[0]]
+    assert any("复权" in err and CODES[0] in err for err in result.errors)
+    assert result.weight_selection["status"] == "partial"
+
+
+def test_all_bad_adjust_still_fails_closed(market):
+    history, _, _ = market
+    for code in CODES:
+        history[code][-1].adjust = "none"
+    result = wf.run_walk_forward(CONFIG)
+    assert result.n_valid_windows == 0
+    window = result.windows[0]
+    assert window["status"] == "oos_error" and "无法获取足够的 K 线数据" in window["reason"]
+    assert set(window["quality_excluded"]) == set(CODES)
 
 
 def test_missing_finance_prevents_full_validation(market):

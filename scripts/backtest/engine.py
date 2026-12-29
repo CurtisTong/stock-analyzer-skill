@@ -729,6 +729,7 @@ def simulate_strategy(ctx: SimContext):
             data_warnings.append(warning)
     axis_days = {bar.day for bar in history_bars}
     missing_days = Counter(code for members in membership.values() for code in members)
+    quality_excluded: dict[str, str] = {}
     for code, bars in raw_kline.items():
         if history:
             # 保留轴起点之前的预热行情。持有期内只能按共同交易日盯市。
@@ -740,7 +741,15 @@ def simulate_strategy(ctx: SimContext):
             if bars:
                 quality = check_daily_kline(bars, max_stale_days=None)
                 if quality["degraded"]:
-                    return {"error": f"{code} 的历史日线不可比，{quality['reason']}"}
+                    # 单票复权/日期口径不可比 → 剔除该票并披露；不能让一只票
+                    # 拖垮整个训练窗（此前 return error 使 walk-forward 全窗口失败）。
+                    quality_excluded[code] = quality["reason"]
+                    logger.warning(
+                        "冻结权重回测剔除日线口径不可比标的 %s: %s",
+                        code,
+                        quality["reason"],
+                    )
+                    continue
         valid = [bar for bar in bars or [] if bar.close and bar.close > 0]
         if ctx.eval_end_date and not ctx.frozen_weights:
             valid = valid[: bisect_right(valid, ctx.eval_end_date, key=lambda bar: bar.day)]
@@ -751,11 +760,18 @@ def simulate_strategy(ctx: SimContext):
         if len(valid) > min_history and (history or valid[-1].day >= stale_cutoff):
             kline_data[code] = valid
 
+    if quality_excluded:
+        detail = "；".join(f"{code}({reason})" for code, reason in sorted(quality_excluded.items()))
+        data_warnings.append(f"冻结权重回测剔除复权/日期口径不可比日线 {len(quality_excluded)} 只: {detail}")
+
     survivorship_bias_disclosure = {
         "stale_days": stale_days,
         "requested_count": len(codes),
         "effective_count": len(kline_data),
         "excluded_count": len(codes) - len(kline_data),
+        # 冻结权重回测：单票日线复权/日期口径不可比被剔除的明细
+        "quality_excluded_count": len(quality_excluded),
+        "quality_excluded": dict(sorted(quality_excluded.items())),
         # §15.5-2：收盘后日 K 未就绪（数据源未刷新到当日收盘）的剔除明细
         "after_close_require_date": {
             "enabled": after_close_date is not None,
@@ -1161,7 +1177,7 @@ def simulate_strategy(ctx: SimContext):
         "holding_days": holding_days,
         "top_n": top_n,
         "data_sources": (sorted(finance_sources) if finance_sources else ["K线(多源聚合)"]),
-        "is_degraded": finance_degraded or bool(history and data_warnings),
+        "is_degraded": finance_degraded or bool(quality_excluded) or bool(history and data_warnings),
         **({"missing_finance_codes": sorted(missing_finance_codes)} if ctx.frozen_weights else {}),
         # P1-14：缺市值/换手时的因子降维说明（空列表表示全场可推导）
         "factor_degradation": sorted(degraded_factors),

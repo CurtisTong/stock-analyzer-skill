@@ -560,13 +560,21 @@ def _select_weights(train: SimContext, candidates: dict, window: dict) -> dict:
 
 
 def _record_history(result: WalkForwardResult, window: dict, report: dict, stage: str) -> None:
-    if not result.config.universe_history:
-        return
-    detail = report.get("survivorship_bias_disclosure", {}).get("universe_history")
-    if detail:
-        window[f"{stage}_universe_history"] = detail
-    for warning in report.get("data_warnings", []):
-        result.errors.append(f"window {window['window']} {stage}: {warning}")
+    qe = (report.get("survivorship_bias_disclosure") or {}).get("quality_excluded")
+    if qe:
+        merged = {**(window.get("quality_excluded") or {}), **qe}
+        window["quality_excluded"] = dict(sorted(merged.items()))
+    if result.config.universe_history:
+        detail = report.get("survivorship_bias_disclosure", {}).get("universe_history")
+        if detail:
+            window[f"{stage}_universe_history"] = detail
+        for warning in report.get("data_warnings", []):
+            result.errors.append(f"window {window['window']} {stage}: {warning}")
+    elif result.config.train_weights:
+        for warning in report.get("data_warnings", []):
+            msg = str(warning)
+            if msg not in result.errors:
+                result.errors.append(msg)
 
 
 def run_walk_forward(config: WalkForwardConfig) -> WalkForwardResult:
