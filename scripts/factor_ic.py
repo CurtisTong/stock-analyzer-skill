@@ -97,6 +97,16 @@ def cmd_evaluate(args):
                 out.append(f"{f}: 样本 {n_samples} < 门槛 {args.min_samples}，IC 无统计意义")
         return out
 
+    # --save 必须在 -j 分支之前执行：JSON 模式原先先 return 0，导致定时任务
+    #（带 --save -j）永远不会把 IC 写入 scripts/data/factor_ic.json。
+    saved_info = None
+    if args.save:
+        save_ic(ic_by_regime)
+        from strategies.factor.ic import IC_FILE
+
+        load_ic()  # 保存后重新评估，供下游看到 ic_stale 的真实值
+        saved_info = (IC_FILE, ic_status())
+
     if args.json_output:
         print(
             json.dumps(
@@ -146,14 +156,13 @@ def cmd_evaluate(args):
             verdict += " ⚠️截面天数少，参考性弱"
         print(f"{factor:<14} {ic:>8.3f} {stats.get('icir', 0):>7.2f} " f"{n_days:>4} {n_samples:>6}  {verdict}")
 
-    if args.save:
-        save_ic(ic_by_regime)
-        from strategies.factor.ic import IC_FILE
-
-        load_ic()  # 保存后重新评估，供下游看到 ic_stale 的真实值
-        _st = ic_status()
-        print(f"\n✅ IC 已保存到 {IC_FILE}")
-        print(f"ic_stale={str(bool(_st['stale'])).lower()} · reason={_st['reason']} · " f"updated={_st['updated']}")
+    if saved_info is not None:
+        ic_file, saved_status = saved_info
+        print(f"\n✅ IC 已保存到 {ic_file}")
+        print(
+            f"ic_stale={str(bool(saved_status['stale'])).lower()} · reason={saved_status['reason']} · "
+            f"updated={saved_status['updated']}"
+        )
     return 0
 
 

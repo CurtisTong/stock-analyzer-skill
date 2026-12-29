@@ -510,3 +510,52 @@ class TestIcConsumerWired:
         weights = {"quality": 0.3, "valuation": 0.2, "momentum": 0.2, "liquidity": 0.1, "volatility": 0.1}
         base = compute_overlay_weights(weights, RegimeState.RANGE, use_persisted_ic=False)
         assert compute_overlay_weights(weights, RegimeState.RANGE) == base
+
+
+class TestFactorIcSaveWithJsonMode:
+    """定时槽位用 --save -j：保存必须在 JSON 分支提前返回之前执行。"""
+
+    def test_json_mode_with_save_persists_live_ic(self, monkeypatch, tmp_path, capsys):
+        from types import SimpleNamespace
+
+        import factor_ic
+        from strategies.factor import ic as ic_mod
+
+        ic_file = tmp_path / "factor_ic.json"
+        monkeypatch.setattr(ic_mod, "IC_FILE", ic_file)
+        monkeypatch.setattr(
+            ic_mod, "IC_STATUS", {"stale": True, "reason": "missing", "updated": None, "age_days": None}
+        )
+        selections = [
+            {
+                "date": "2026-12-28",
+                "regime": "range_choppy",
+                "parts": {"momentum": float(i), "quality": float(5 - i)},
+                "return_pct": float(i),
+            }
+            for i in range(6)
+        ]
+        import backtest.metrics as bm
+
+        monkeypatch.setattr(bm, "run_backtest", lambda *a, **k: {"selections": selections})
+        args = SimpleNamespace(
+            strategy="balanced",
+            codes="sh600519",
+            universe=20,
+            top=5,
+            rounds=1,
+            days=20,
+            benchmark="",
+            json_output=True,
+            min_samples=0,
+            save=True,
+        )
+        rc = factor_ic.cmd_evaluate(args)
+
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["samples"] == 6
+        assert ic_file.exists(), "--save -j 必须写入持久化 IC 文件"
+        saved = json.loads(ic_file.read_text(encoding="utf-8"))
+        assert saved["updated"]
+        assert "range_choppy" in saved["ic"]
