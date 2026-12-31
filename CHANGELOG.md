@@ -74,6 +74,7 @@
 
 ### Added
 - **scheduler**: harden webhook channel delivery
+- land 2027Q1 review batch across data, strategy, scheduler and MCP
 
 ## [1.40.1] - 2026-12-23（调度器收盘快照时钟修复）
 
