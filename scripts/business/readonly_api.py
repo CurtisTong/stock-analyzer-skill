@@ -49,6 +49,12 @@ TOOL_DEFINITIONS: list[dict] = [
                     "description": "股票代码或已收录中文名，如 sh600989 / 600519 / hk:0700",
                 },
                 "use_cache": {"type": "boolean", "default": True},
+                "max_age_sec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400,
+                    "description": "最大允许缓存年龄（秒）；超龄自动穿透重拉",
+                },
             },
             "required": ["codes"],
             "additionalProperties": False,
@@ -145,6 +151,71 @@ TOOL_DEFINITIONS: list[dict] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "get_portfolio_health",
+        "description": "只读获取实盘或模拟盘组合体检报告（集中度/回撤/风险提示），绝不修改持仓。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "virtual": {"type": "boolean", "default": False, "description": "是否读取模拟盘（默认实盘）"},
+                "fetch_quotes": {"type": "boolean", "default": True, "description": "是否联网拉取持仓最新报价"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_market_anchor",
+        "description": "只读获取大盘环境锚定（市场状态/宽度/板块强弱/可选历史日回放）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "stock_code": {"type": "string", "description": "可选个股代码，输出个股-板块-大盘对比"},
+                "index_code": {"type": "string", "default": "sh000300", "description": "基准指数代码"},
+                "target_date": {"type": "string", "description": "可选历史交易日 YYYY-MM-DD"},
+                "fetch_sector": {"type": "boolean", "default": True},
+                "fetch_portfolio": {"type": "boolean", "default": False},
+                "fetch_rotation": {"type": "boolean", "default": False},
+                "fetch_northbound": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_sector_strength",
+        "description": "只读获取板块多周期主题强度（1/5/10/20日涨幅、相对沪深300超额与启动/主升/退潮判定）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sectors": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "description": "板块列表（省略用内置核心行业）",
+                },
+                "days": {"type": "integer", "minimum": 30, "maximum": 180, "default": 45},
+                "benchmark_code": {"type": "string", "default": "sh000300"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_plan_performance",
+        "description": "只读离线计算交易计划绩效报告（已实现盈亏/胜率/盈亏比/最大回撤/剩余交易日进度）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "object",
+                    "description": "账户状态对象（含 initial_capital/trades/nav_history/positions）",
+                },
+                "target_return": {"type": "number", "description": "目标收益率小数，如 0.15 表示 +15%"},
+                "as_of": {"type": "string", "description": "可选评估基准日 YYYY-MM-DD"},
+            },
+            "required": ["state"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -234,7 +305,7 @@ def _number_arg(args: dict, key: str, *, required: bool = False) -> float | None
 
 
 def _tool_get_quote(args: dict) -> dict:
-    _check_keys(args, {"codes", "use_cache"})
+    _check_keys(args, {"codes", "use_cache", "max_age_sec"})
     raw_codes = args.get("codes")
     if not isinstance(raw_codes, list) or not (1 <= len(raw_codes) <= _MAX_CODES):
         raise BusinessError(f"codes 必须是 1-{_MAX_CODES} 个代码的数组")
@@ -249,14 +320,21 @@ def _tool_get_quote(args: dict) -> dict:
         if code not in codes:
             codes.append(code)
     use_cache = _bool_arg(args, "use_cache", True)
-    quotes = get_quotes(codes, use_cache=use_cache)
+    max_age_sec = args.get("max_age_sec")
+    if max_age_sec is not None:
+        max_age_sec = _int_arg(args, "max_age_sec", 0, 0, 86400)
+        quotes = get_quotes(codes, use_cache=use_cache, max_age_sec=max_age_sec)
+        staleness_ttl = min(get_quote_cache_ttl(), max_age_sec) if max_age_sec > 0 else 1
+    else:
+        quotes = get_quotes(codes, use_cache=use_cache)
+        staleness_ttl = get_quote_cache_ttl()
     rows = [quote.to_dict() for quote in quotes]
     batch = QuoteBatch(rows, quotes.failures) if isinstance(quotes, QuoteBatch) else rows
     return dq.envelope_rows(
         batch,
         codes=codes,
         requested_count=len(codes),
-        staleness_ttl=get_quote_cache_ttl(),
+        staleness_ttl=staleness_ttl,
     )
 
 
@@ -421,6 +499,93 @@ def _tool_get_research_run(args: dict) -> dict:
     return result
 
 
+def _tool_get_portfolio_health(args: dict) -> dict:
+    _check_keys(args, {"virtual", "fetch_quotes"})
+    virtual = _bool_arg(args, "virtual", False)
+    fetch_quotes = _bool_arg(args, "fetch_quotes", True)
+    from portfolio.manager import PortfolioManager
+
+    mgr = PortfolioManager(virtual=virtual)
+    return mgr.health_report() if fetch_quotes else mgr.health_report(quotes=None)
+
+
+def _tool_get_market_anchor(args: dict) -> dict:
+    _check_keys(
+        args,
+        {
+            "stock_code",
+            "index_code",
+            "target_date",
+            "fetch_sector",
+            "fetch_portfolio",
+            "fetch_rotation",
+            "fetch_northbound",
+        },
+    )
+    stock_code = None
+    if args.get("stock_code") is not None:
+        stock_code = normalize_quote_code(_code_arg(args, "stock_code"))
+    index_code = str(args.get("index_code") or "sh000300").strip()
+    if not index_code:
+        raise BusinessError("index_code 不能为空")
+    target_date = args.get("target_date")
+    if target_date is not None:
+        if not isinstance(target_date, str) or not validate_date(target_date):
+            raise BusinessError("target_date 必须是 YYYY-MM-DD 格式有效日期")
+    import market_anchor
+
+    return market_anchor.analyze(
+        stock_code=stock_code,
+        index_code=index_code,
+        fetch_sector=_bool_arg(args, "fetch_sector", True),
+        fetch_portfolio=_bool_arg(args, "fetch_portfolio", False),
+        fetch_rotation=_bool_arg(args, "fetch_rotation", False),
+        fetch_northbound=_bool_arg(args, "fetch_northbound", False),
+        target_date=target_date,
+    )
+
+
+def _tool_get_sector_strength(args: dict) -> dict:
+    _check_keys(args, {"sectors", "days", "benchmark_code"})
+    raw_sectors = args.get("sectors")
+    sectors: list[str] | None = None
+    if raw_sectors is not None:
+        if not isinstance(raw_sectors, list) or not (1 <= len(raw_sectors) <= 30):
+            raise BusinessError("sectors 必须是 1-30 个板块名的数组")
+        sectors = []
+        for s in raw_sectors:
+            if not isinstance(s, str) or not s.strip():
+                raise BusinessError("sectors 每项必须是非空字符串")
+            sectors.append(s.strip())
+    days = _int_arg(args, "days", 45, 30, 180)
+    benchmark_code = str(args.get("benchmark_code") or "sh000300").strip()
+    if not benchmark_code:
+        raise BusinessError("benchmark_code 不能为空")
+    from business.theme_strength import analyze_theme_strength
+
+    return analyze_theme_strength(sectors, days=days, benchmark_code=benchmark_code)
+
+
+def _tool_get_plan_performance(args: dict) -> dict:
+    _check_keys(args, {"state", "target_return", "as_of"})
+    state = args.get("state")
+    if not isinstance(state, dict):
+        raise BusinessError("state 必须是 JSON 对象")
+    ensure_json_finite(state, "state")
+    target_return = _number_arg(args, "target_return")
+    as_of_raw = args.get("as_of")
+    as_of_date = None
+    if as_of_raw is not None:
+        if not isinstance(as_of_raw, str) or not validate_date(as_of_raw):
+            raise BusinessError("as_of 必须是 YYYY-MM-DD 格式有效日期")
+        from datetime import date
+
+        as_of_date = date.fromisoformat(as_of_raw)
+    from portfolio.plan_tools import build_plan_performance_report
+
+    return build_plan_performance_report(state, target_return=target_return, as_of=as_of_date)
+
+
 TOOL_HANDLERS = {
     "get_quote": _tool_get_quote,
     "get_kline": _tool_get_kline,
@@ -428,6 +593,10 @@ TOOL_HANDLERS = {
     "calculate_valuation": _tool_calculate_valuation,
     "list_research_runs": _tool_list_research_runs,
     "get_research_run": _tool_get_research_run,
+    "get_portfolio_health": _tool_get_portfolio_health,
+    "get_market_anchor": _tool_get_market_anchor,
+    "get_sector_strength": _tool_get_sector_strength,
+    "get_plan_performance": _tool_get_plan_performance,
 }
 
 

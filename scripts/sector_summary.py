@@ -241,11 +241,40 @@ def main():
         default="",
         help="按板块名过滤（模糊匹配；启用时拉取全榜再过滤，不受 --top 截断影响）",
     )
+    parser.add_argument(
+        "--multi-horizon",
+        action="store_true",
+        help="输出板块多周期强度（1/5/10/20 日涨幅、相对沪深 300 超额与启动/主升/退潮判定）",
+    )
+    parser.add_argument(
+        "--sectors",
+        default="",
+        help="配合 --multi-horizon 使用的板块列表，逗号分隔（留空用内置核心行业）",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=45,
+        help="配合 --multi-horizon 使用的回溯自然日（默认 45）",
+    )
     args = parser.parse_args()
 
     # [review P3] main 未接 handle_errors：抓取/渲染异常时直接抛 traceback，
     # 统一走基座错误三明治 + 非 0 退出码。
     with handle_errors():
+        if args.multi_horizon:
+            from business.theme_strength import analyze_theme_strength, render_theme_strength_markdown
+
+            sector_list = [s.strip() for s in args.sectors.split(",") if s.strip()] if args.sectors else None
+            if not sector_list and args.sector:
+                sector_list = [args.sector.strip()]
+            report = analyze_theme_strength(sector_list, days=args.days)
+            if args.json_output:
+                print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+            else:
+                print(render_theme_strength_markdown(report))
+            return
+
         # --sector 必须在截断前过滤：目标板块可能不在 Top N 内，
         # 先 head(top) 再过滤会静默返回空列表（2026-11-02 skill 审查 P1）
         fetch_top = max(args.top, 500) if args.sector else args.top

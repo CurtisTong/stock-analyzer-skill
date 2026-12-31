@@ -30,9 +30,12 @@ from data import get_quotes
 from data.types import QuoteBatch
 
 
-def fetch_batch(codes: list, use_cache: bool = True) -> list:
+def fetch_batch(codes: list, use_cache: bool = True, max_age_sec: int | None = None) -> list:
     """批量获取行情，返回 dict 列表（兼容旧接口）。"""
-    quotes = get_quotes(codes, use_cache=use_cache)
+    kwargs: dict = {"use_cache": use_cache}
+    if max_age_sec is not None:
+        kwargs["max_age_sec"] = max_age_sec
+    quotes = get_quotes(codes, **kwargs)
     rows = [q.to_dict() for q in quotes]
     return QuoteBatch(rows, quotes.failures) if isinstance(quotes, QuoteBatch) else rows
 
@@ -48,6 +51,17 @@ def main():
         "--json-envelope",
         action="store_true",
         help="JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）",
+    )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="绕过磁盘缓存直连数据源（盘中/盘前实时核价，等价 --no-cache）",
+    )
+    parser.add_argument(
+        "--max-age-sec",
+        type=int,
+        default=None,
+        help="最大允许缓存年龄（秒）；超过自动穿透重拉并同步收紧 data_quality 新鲜度门槛",
     )
     args = parser.parse_args()
     if args.debug:
@@ -75,9 +89,16 @@ def main():
 
     from data.config import get_quote_cache_ttl
 
+    if args.max_age_sec is not None and args.max_age_sec < 0:
+        emit_error("--max-age-sec 不能为负数", args.json_output, code="invalid_argument")
+
     codes = list(dict.fromkeys(codes))
-    records = fetch_batch(codes, use_cache=not args.no_cache)
-    payload = dq.envelope_rows(records, codes=codes, requested_count=len(codes), staleness_ttl=get_quote_cache_ttl())
+    use_cache = (not args.no_cache) and (not args.fresh)
+    records = fetch_batch(codes, use_cache=use_cache, max_age_sec=args.max_age_sec)
+    staleness_ttl = get_quote_cache_ttl()
+    if args.max_age_sec is not None:
+        staleness_ttl = min(staleness_ttl, args.max_age_sec) if args.max_age_sec > 0 else 1
+    payload = dq.envelope_rows(records, codes=codes, requested_count=len(codes), staleness_ttl=staleness_ttl)
     all_records = payload["rows"]
     if not all_records:
         message = f"未获取到任何行情数据（{', '.join(codes[:5])}{'…' if len(codes) > 5 else ''}）"

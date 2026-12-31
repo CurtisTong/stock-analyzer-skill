@@ -58,6 +58,7 @@ allowed-tools: Bash(python3 scripts/quote.py *) Bash(python3 scripts/sector.py *
 > 免责：AI 辅助生成，仅供参考，不构成投资建议。
 
 **板块涨跌幅排行榜**：`python3 scripts/sector_summary.py -j --top 30 [--sector 医疗服务]`（数据源 akshare 同花顺 → 东财 push2 → 降级 `source: "none"`；覆盖度高于 sector_etf.csv 的 22 个 ETF）。
+**多周期主题强度**：`python3 scripts/sector_summary.py --multi-horizon -j [--sectors 半导体,消费,银行]`（1/5/10/20 日涨幅、20 日相对沪深 300 超额与启动/主升/退潮判定，同花顺失败自动降级行业代理 ETF）。任一板块走 ETF 代理降级时 `data_quality.status="degraded"`、`conclusions_allowed=false`，只报告事实与缺口，不给出方向性阶段结论。
 
 ### Step 2: 板块分析框架
 

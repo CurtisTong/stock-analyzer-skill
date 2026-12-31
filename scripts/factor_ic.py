@@ -35,16 +35,27 @@ def _progress(args, *parts, **kwargs):
 
 
 def _load_universe(count: int = 20):
-    """默认股票池（与回测 CLI 保持一致）。"""
+    """默认股票池（跨代码确定性等距抽样，避免按字母序扎堆单一板块/老代码）。"""
     from backtest.cli import load_test_universe
 
-    return load_test_universe()[:count]
+    codes = load_test_universe()
+    if count <= 0 or len(codes) <= count:
+        return codes
+    step = len(codes) / count
+    return [codes[int(i * step)] for i in range(count)]
 
 
 def cmd_evaluate(args):
     """跑回测并计算因子 IC。"""
     from backtest.metrics import run_backtest
-    from strategies.factor.ic import compute_all_factor_ic, compute_ic_by_regime, ic_status, load_ic, save_ic
+    from strategies.factor.ic import (
+        compute_all_factor_ic,
+        compute_ic_by_regime,
+        filter_informative_ic,
+        ic_status,
+        load_ic,
+        save_ic,
+    )
 
     load_ic()  # 刷新 IC 健康状态（缺失/全 0/过期 → stale）
     _st = ic_status()
@@ -93,15 +104,22 @@ def cmd_evaluate(args):
                 # 因子分逐日全为同一常数（数据缺失回退中性分等），IC=0 不是预测力结论
                 out.append(f"{f}: 因子分无区分度（各截面全为常数），IC=0 不代表因子无效")
                 continue
+            if stats.get("constant_days", 0) > 0:
+                out.append(
+                    f"{f}: {stats['constant_days']}/{stats['days']} 天截面全为常数，已剔除常数日，"
+                    f"仅按 {stats.get('valid_days', 0)} 个有效分化日计算 IC"
+                )
             if n_samples < args.min_samples:
                 out.append(f"{f}: 样本 {n_samples} < 门槛 {args.min_samples}，IC 无统计意义")
         return out
 
     # --save 必须在 -j 分支之前执行：JSON 模式原先先 return 0，导致定时任务
-    #（带 --save -j）永远不会把 IC 写入 scripts/data/factor_ic.json。
+    # （带 --save -j）永远不会把 IC 写入 scripts/data/factor_ic.json。
+    # B1 修复：持久化前剔除全常数退化因子，不把假 0.0 写入 factor_ic.json。
     saved_info = None
     if args.save:
-        save_ic(ic_by_regime)
+        informative_ic = filter_informative_ic(ic_by_regime, selections)
+        save_ic(informative_ic)
         from strategies.factor.ic import IC_FILE
 
         load_ic()  # 保存后重新评估，供下游看到 ic_stale 的真实值

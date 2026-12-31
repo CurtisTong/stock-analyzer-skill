@@ -722,26 +722,32 @@ def _normalize_probabilities(probabilities: dict | None) -> dict[str, float] | N
 
 
 def _direction_probabilities(direction: str, confidence: float | None) -> dict[str, float] | None:
-    """由方向+信心指数生成可记分的三分类概率（review P0-3）。
+    """由方向+信心指数生成单调、方向一致的三分类概率（review P0-3 / B3 修复）。
 
-    系统信心指数尚未证明是校准概率，这里只做透明的初始映射并落库，供后续
-    Brier/LogLoss 检验；没有 confidence 时返回 None，不伪造概率。
+    B3 修复：旧实现直接令 ``p = confidence / 100``，当低信心（如 5.1 或 0.7）时，
+    所预测方向的概率（0.01）远低于另外两个反方向（各 0.495），导致「强烈看空」
+    落库为 ``down=0.01, up=0.495, flat=0.495`` 的概率倒挂。
+    现改为保序映射到 ``[1/3, 0.99]``：
+    - ``confidence = 0`` → 均匀分布 ``(1/3, 1/3, 1/3)``（无把握但不反向押注）；
+    - ``confidence = 100`` → 目标方向 ``0.99``、其余两类各 ``0.005``；
+    - 目标方向概率恒 ≥ 其余两类，且三类之和恒为 1.0。
     """
     if confidence is None or isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
         return None
     if not math.isfinite(float(confidence)):
         return None
-    p = max(0.01, min(0.99, float(confidence) / 100.0))
-    rest = (1.0 - p) / 2.0
+    c = max(0.0, min(100.0, float(confidence))) / 100.0
+    base = 1.0 / 3.0
+    p = base + c * (0.99 - base)
+    rest = round((1.0 - p) / 2.0, 6)
+    main_p = round(1.0 - 2.0 * rest, 6)
     if direction in BULLISH_DIRECTIONS:
-        raw = {"up": p, "flat": rest, "down": rest}
-    elif direction in BEARISH_DIRECTIONS:
-        raw = {"down": p, "flat": rest, "up": rest}
-    elif direction == NEUTRAL_DIRECTION:
-        raw = {"flat": p, "up": rest, "down": rest}
-    else:
-        return None
-    return {key: round(raw[key], 6) for key in _OUTCOME_KEYS}
+        return {"up": main_p, "flat": rest, "down": rest}
+    if direction in BEARISH_DIRECTIONS:
+        return {"down": main_p, "flat": rest, "up": rest}
+    if direction == NEUTRAL_DIRECTION:
+        return {"flat": main_p, "up": rest, "down": rest}
+    return None
 
 
 def _validate_prediction_payload(direction: str, expert_scores: Dict[str, float]) -> Dict[str, float]:

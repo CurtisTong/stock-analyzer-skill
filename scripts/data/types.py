@@ -64,6 +64,8 @@ class Quote:
     circulating_cap: float = 0.0
     source: str = ""
     fetch_time: str = ""  # 数据获取时间 ISO 格式
+    quote_time: str = ""  # 行情源自身成交/快照时间 ISO 格式（如腾讯 f[30]/新浪 f[30..31]）
+    volume_ratio: Optional[float] = None  # 量比（可选，数据源未提供时为 None）
     # T23: 停牌/涨跌停标识（fetcher 可选填充，默认 False/0 表示未知或未停牌）
     is_suspended: bool = False  # 是否停牌
     limit_up: float = 0.0  # 涨停价（0 表示未知）

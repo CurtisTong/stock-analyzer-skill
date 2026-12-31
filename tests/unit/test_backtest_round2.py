@@ -470,6 +470,12 @@ class TestTailDateMismatch:
     def test_cli_json_still_succeeds_on_mismatched_tails(self, monkeypatch, capsys):
         """CLI 层：3 票不同末根时 -j 必须 rc=0 且 stdout 纯 JSON（旧实现 rc=1）。"""
         import backtest.cli as cli
+        import dev.clock as clock_mod
+
+        # 冻结评估时点在 2026-11-29（非交易日），避免 _three_codes() 固定历史末根随真实时钟超过 30 天过期
+        frozen = datetime(2026, 11, 29, 10, 0)
+        monkeypatch.setattr(clock_mod, "now", lambda: frozen)
+        monkeypatch.setattr(clock_mod, "market_now", lambda: frozen)
 
         _patch_engine(
             monkeypatch,

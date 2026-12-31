@@ -6,7 +6,7 @@
 
 > 版本：v1.40.1 | 更新日期：2026-12-23（架构事实核对）
 >
-> **历史注记（v1.16.0 重构）**：finance 域 完成（删除 7 个死字段 + 全量 Optional[float]=None + 多字段零值检测 + get_finance() 返 (records, FinanceMeta) 元组 + 全局 RateLimiter + 429 退避 + 主板/科创板/北交所披露 board_overrides）；tests 框架重构（分 5 层：unit / contracts / integration / e2e / fixtures）；止损破位 breakdown 信号新增；skill schema 清理（删除 `.agents/skills/` 陈旧副本、`.claude/.codex` git 跟踪遗留、sector/market 失效路径修正）；近 40 个 [Unreleased] 区块合并。详见 [CHANGELOG.md](../CHANGELOG.md)。当前版本能力见 [§6.1](#61-当前版本v13802026-12-15)。
+> **历史注记（v1.16.0 重构）**：finance 域 完成（删除 7 个死字段 + 全量 Optional[float]=None + 多字段零值检测 + get_finance() 返 (records, FinanceMeta) 元组 + 全局 RateLimiter + 429 退避 + 主板/科创板/北交所披露 board_overrides）；tests 框架重构（分 5 层：unit / contracts / integration / e2e / fixtures）；止损破位 breakdown 信号新增；skill schema 清理（删除 `.agents/skills/` 陈旧副本、`.claude/.codex` git 跟踪遗留、sector/market 失效路径修正）；近 40 个 [Unreleased] 区块合并。详见 [CHANGELOG.md](../CHANGELOG.md)。当前版本能力见 [§6.1](#61-当前版本v14012026-12-23)。
 
 ---
 
@@ -182,7 +182,7 @@
 | 因子       | 文件位置                           | 评分逻辑                                                    |
 | ---------- | ---------------------------------- | ----------------------------------------------------------- |
 | **质量**   | `strategies/factors/quality.py`    | ROE趋势、净利增速、营收增速、毛利率、负债率、经营现金流/EPS |
-| **估值**   | `strategies/factors/valuation.py`  | PE、PB、PEG（市销��），支持亏损股评估                       |
+| **估值**   | `strategies/factors/valuation.py`  | PE、PB、PEG（市销率），支持亏损股评估                       |
 | **动量**   | `strategies/factors/momentum.py`   | 20日收益、趋势、量能比、MACD金叉/死叉、RSI                  |
 | **流动性** | `strategies/factors/liquidity.py`  | 成交额、总市值、换手率（板块差异化）                        |
 | **波动率** | `strategies/factors/volatility.py` | 历史收益率标准差，低波动得高分（A股低波动异象）             |
@@ -332,7 +332,7 @@
                             │ ...                     │
                             └────────────────────────┘
 
-/screener             →    ┌────────────────────────┐
+monitor.py            →    ┌────────────────────────┐
                             │ 数据源: 全部正常        │
                             │ 缓存: 928 个文件        │
                             │ 告警: 无                │
@@ -373,27 +373,29 @@ flowchart LR
 
 ## 六、产品路线图
 
-### 6.1 当前版本（v1.38.0，2026-12-15）
+### 6.1 当前版本（v1.40.1，2026-12-23）
 
-| 能力域              | v1.38.0 已交付                                                                                                  |
+| 能力域              | v1.40.1 已交付                                                                                                  |
 | ------------------- | --------------------------------------------------------------------------------------------------------------- |
 | 数据源              | 40 个实测 fetcher 类（对外口径 38）× 12 数据域；雪球/同花顺；yfinance 美股；pytdx 局域网；板块 akshare→东财→ETF 降级 |
 | 分析引擎            | 五层分析（基本面/估值/技术/板块/风险收益）；缠论 9 模块；技术面 MACD/KDJ/BOLL/RSI/MA                            |
 | 专家系统            | 16 份人设（8 active + 8 legacy），8 位活跃专家投票；投票引擎；自校准；胜率卡片                                  |
 | 选股                | 6 策略（5 主 + 1 模式）× 9 因子（5 主 + 4 辅）；市场状态自适应；快照；1800s watchdog 真终止（非软降级）         |
 | 持仓                | 风险摘要（VaR/CVaR）；真实区间贡献归因；指数/行业/相关性压力测试；oplog + undo；web 录入；自然语言 CRUD       |
-| 监控                | 数据源健康检查与缓存状态（`scripts/monitor.py`）；消息推送能力已移除                                            |
+| 监控与调度          | 数据源健康检查与缓存状态（`scripts/monitor.py`）；`scheduling.yaml` + DSH 槽位驱动 + `webhook.py` 告警/内容双通道 |
 | 回测                | 成交净值、回撤与基准对照，权重优化和滚动验证。多池按实际入池名单检查重合度，跨池达标仍保持 `in_sample` |
 | 风控                | ST/退市/商誉/质押/涨跌停过滤；集中度 15% 单股 30% 单行业；时间止损；极端预案                                    |
 | 文档/质量           | 12 skill；mdBook 文档站；CI 防漂移门禁（版本/元数据/契约）；测试 5700+（2026-12-20 收集 5775 项，全量 5762 passed / 0 skipped，13 项 network 未运行）；零外部依赖（核心脚本 stdlib + PyYAML） |
 
-### 6.2 规划中（v1.38.0+）
+### 6.2 规划中（2027 Q1 演进重点，详见 [next-tasks.md](next-tasks.md)）
 
-| 功能          | 优先级 | 预计    | 状态                      |
-| ------------- | ------ | ------- | ------------------------- |
-| 回测模拟实盘  | P2     | Q4 2026 | 待启动                    |
-| 港股全功能    | P2     | Q4 2026 | 部分支持（yfinance K 线） |
-| 多语言支持    | P3     | 2027    | 待启动                    |
+| 功能 | 优先级 | 目标窗口 | 状态 |
+| --- | --- | --- | --- |
+| 日常实战闭环回流（盘中实时报价新鲜度、多周期主题强度、可执行计划/审计抽象） | P1 | Q1 2027 | 已确认主线 |
+| 策略与因子实证破冰（修复定时 `factor_ic` 截面常数化、冲刺 `time_oos_verified`） | P1 | Q1 2027 | 配套推进 |
+| 架构边界治理（`scripts/dev/` 拆出调度与核心运行时、治理超千行大文件） | P2 | Q1–Q2 2027 | 渐进推进 |
+| 只读 MCP 工具集扩展与 CLI JSON 错误契约统一 | P2 | Q2 2027 | 渐进推进 |
+| 港股全功能 / 回测模拟实盘 | P3 | 2027 | 远期规划 |
 
 <details>
 <summary>📦 v1.3.1 历史已完成项（折叠）</summary>

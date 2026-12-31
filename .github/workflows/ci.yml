@@ -108,6 +108,7 @@ jobs:
             scripts/backtest/ \
             scripts/config/ \
             scripts/dev/ \
+            scripts/scheduler/ \
             scripts/chan/
 
       - name: mypy CLI 层类型检查
@@ -125,6 +126,7 @@ jobs:
             scripts/monitor.py \
             scripts/sector_summary.py \
             scripts/portfolio_web.py \
+            scripts/portfolio_plan.py \
             scripts/hot_rank.py \
             scripts/market_breadth.py \
             scripts/perf_bench.py \

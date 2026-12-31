@@ -19,7 +19,7 @@ from data import get_finance
 from data import get_kline as get_kline  # noqa: F401 - 显式 re-export（walk_forward 经 engine 调用，测试 patch 此属性）
 from strategies import get_strategy
 from strategies.factors.volatility import volatility_score as _volatility_score
-from strategies.factors.chip import chip_score_static as _chip_score
+from strategies.factors.chip import chip_score_static_optional as _chip_score
 from strategies.factors.quality import quality_score
 from strategies.factors.valuation import valuation_score
 from strategies.factors.liquidity import liquidity_score
@@ -701,8 +701,10 @@ def simulate_strategy(ctx: SimContext):
 
     kline_data = {}
     # 末根陈旧过滤会排除退市或长期停牌股，报告中披露幸存者偏差。
+    from dev.clock import market_now
+
     stale_days = 30
-    as_of = datetime.fromisoformat(ctx.eval_end_date) if ctx.eval_end_date else datetime.now()
+    as_of = datetime.fromisoformat(ctx.eval_end_date) if ctx.eval_end_date else market_now().replace(tzinfo=None)
     stale_cutoff = (as_of - timedelta(days=stale_days)).strftime("%Y-%m-%d")
 
     request = KlineRequest(get_kline, datalen, require_date=after_close_date)

@@ -102,7 +102,7 @@ repos:
         # 全部纳入白名单防回归（白名单命令与 ci.yml 保持一字不差）
         # 注：顶层 scripts/chan.py 兼容层与 chan/ 包同名（mypy 双身份限制）无法同列白名单，
         #    由 chan/ 目录扫描覆盖其逻辑
-        entry: python3 -m mypy --follow-imports=silent --no-incremental scripts/market_anchor.py scripts/sector_etf_strength.py scripts/industry_beta.py scripts/portfolio_correlation.py scripts/macro_indicators.py scripts/common/ scripts/fetchers/ scripts/business/ scripts/technical/ scripts/strategies/ scripts/data/ scripts/portfolio/ scripts/backtest/ scripts/config/ scripts/dev/ scripts/chan/
+        entry: python3 -m mypy --follow-imports=silent --no-incremental scripts/market_anchor.py scripts/sector_etf_strength.py scripts/industry_beta.py scripts/portfolio_correlation.py scripts/macro_indicators.py scripts/common/ scripts/fetchers/ scripts/business/ scripts/technical/ scripts/strategies/ scripts/data/ scripts/portfolio/ scripts/backtest/ scripts/config/ scripts/dev/ scripts/scheduler/ scripts/chan/
         language: system
         pass_filenames: false
         types: [python]
@@ -116,7 +116,7 @@ repos:
       # "Duplicate module named" 双身份冲突，故目录与文件分层两条命令检查。
       - id: mypy-cli-layer
         name: mypy CLI 层类型检查（22 个顶层脚本）
-        entry: python3 -m mypy --follow-imports=silent --no-incremental scripts/quote.py scripts/kline.py scripts/finance.py scripts/technical.py scripts/screener.py scripts/stock.py scripts/chip.py scripts/chip_dist.py scripts/sector.py scripts/monitor.py scripts/sector_summary.py scripts/portfolio_web.py scripts/hot_rank.py scripts/market_breadth.py scripts/perf_bench.py scripts/snapshots.py scripts/multi_stock_backtest.py scripts/strategy_performance.py scripts/calibration.py scripts/calibration_backfill.py scripts/calibration_sync.py scripts/backtest.py scripts/chan.py
+        entry: python3 -m mypy --follow-imports=silent --no-incremental scripts/quote.py scripts/kline.py scripts/finance.py scripts/technical.py scripts/screener.py scripts/stock.py scripts/chip.py scripts/chip_dist.py scripts/sector.py scripts/monitor.py scripts/sector_summary.py scripts/portfolio_web.py scripts/portfolio_plan.py scripts/hot_rank.py scripts/market_breadth.py scripts/perf_bench.py scripts/snapshots.py scripts/multi_stock_backtest.py scripts/strategy_performance.py scripts/calibration.py scripts/calibration_backfill.py scripts/calibration_sync.py scripts/backtest.py scripts/chan.py
         language: system
         pass_filenames: false
         types: [python]

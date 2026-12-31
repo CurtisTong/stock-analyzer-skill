@@ -257,10 +257,21 @@ def _is_holiday(d: "date") -> bool:
     return d.isoformat() in _load_holidays()
 
 
+def is_call_auction_hours() -> bool:
+    """判断当前是否处于 A 股早盘集合竞价时段（交易日 09:15–09:30，北京时间）。"""
+    from dev.clock import market_now
+
+    now = market_now()
+    if now.weekday() >= 5 or _is_holiday(now.date()):
+        return False
+    current_minutes = now.hour * 60 + now.minute
+    return 9 * 60 + 15 <= current_minutes < 9 * 60 + 30
+
+
 def get_quote_cache_ttl() -> int:
-    """获取行情缓存 TTL（盘中短，盘后长）。"""
+    """获取行情缓存 TTL（盘中与早盘集合竞价短 TTL，盘后长 TTL）。"""
     cfg = get_config()
-    if is_trading_hours():
+    if is_trading_hours() or is_call_auction_hours():
         return cfg.intraday_quote_cache_ttl
     return cfg.quote_cache_ttl
 

@@ -1,7 +1,7 @@
 # 后续任务与待办（TODO）
 
-> 更新：2026-12-28｜适用版本：v1.40.1 已发版
-> 关联文档：[调度设计](scheduling.md) · [发布流程](release-process.md) · [开发者指南](developer-guide.md)
+> 更新：2026-12-31｜适用版本：v1.40.1 已发版
+> 关联文档：[调度设计](scheduling.md) · [产品架构](product-architecture.md) · [策略验证](strategy-validation.md) · [发布流程](release-process.md)
 
 ## 当前已完成基线
 
@@ -53,6 +53,46 @@
 - [x] **`close_snapshot` 下游消费扩展（2026-12-21 screener 快照入口）**
   - `screener` 新增 `--from-close-snapshot`（可选 `--close-snapshot PATH`）：消费同日快照 regime 并映射到 overlay 口径，文本输出口径行、JSON 信封带 `regime_source`；快照缺失/过期/日期不符/regime 未知 exit 2 `data_not_ready`，不静默回退实时检测；因子/K 线与宏观闸门仍独立计算。
 
+- [x] **跨年 P0 止血与仓库小债清理（2026-12-31 全面审查后落地）**
+  - 补齐 `data/a_share_holidays.json` 2027 年上交所/深交所 18 个工作日法定休市日，并补充 `tests/unit/test_data_p2_round2.py` 跨年回归测试。
+  - 清零 `lint_silent_excepts.py` 2 处新增告警（`scripts/dev/scheduled_job.py`、`experts/veto_evaluator.py`）；修正 `docs/product-architecture.md` 错漏与过期版本表述；移除根目录 11 个无引用 `hkex_*.json` 临时文件。
+
+## 2027 Q1 演进路线图（2026-12-31 项目审查确认）
+
+> 核心判断：工程与门禁基座已高度成熟（5,856 项测试），下一阶段主线转向**吸收 `plan/` 实战痛点完成日常闭环回流（方向 A）**，配套推进**因子/策略实证破冰（方向 B 关键项）**与**边界/接口渐进治理（方向 C/D）**。
+
+### Phase 1（优先主线）：实战闭环回流与仓库边界解耦（方向 A）
+
+- [x] **A1. 盘中实时报价新鲜度门禁与直连模式（2026-12-31 完成）**
+  - `common/parsers.py` 与 `data/types.py` 透传腾讯/新浪原始行情时间戳 `quote_time` 与量比 `volume_ratio`；`data/config.py` 新增早盘集合竞价窗口 `is_call_auction_hours()`（09:15–09:30 使用短 TTL）；`data/__init__.py` 新增同日跨时段缓存穿透（盘前→竞价→开盘→收盘）与 `max_age_sec` 校验；`scripts/quote.py` 新增 `--fresh` 与 `--max-age-sec`。
+  - 验收：`tests/unit/test_quote_freshness.py` 覆盖时钟冻结、竞价/开盘/收盘穿透与 CLI 参数。
+- [x] **A2. 板块多周期主题强度（启动 / 主升 / 退潮）回流 `/sector`（2026-12-31 完成）**
+  - 新增 `scripts/business/theme_strength.py`（1/5/10/20 日涨幅、相对沪深 300 超额与 5 类生命周期阶段判定，同花顺失败自动降级行业代理 ETF 多源日 K），接入 `scripts/sector_summary.py --multi-horizon` 与 `skills/sector/SKILL.md`。
+  - 验收：`tests/unit/test_theme_strength.py` 覆盖全部阶段、降级与 CLI JSON 信封。
+- [x] **A3. 日常作战闭环通用化 + `plan/` 个人数据解耦工具（2026-12-31 代码侧完成）**
+  - 新增 `scripts/portfolio/plan_tools.py` 与 `scripts/portfolio_plan.py`（`report` 绩效报告复用 2027 交易日历、`audit` 6 维账户-文档一致性审计、`migrate --dry-run` SHA256 安全迁移预览/复制，不删源目录）；`tests/unit/test_portfolio_plan_tools.py` 覆盖全部场景。
+  - 注：按「保留用户已有改动」原则，未改动工作区现有 `plan/` 个人实战记录；待用户确认后可随时运行 `python3 scripts/portfolio_plan.py migrate --source plan --target .local-research/plan` 完成目录迁出。
+
+### Phase 2（配套破冰）：因子与策略实证有效性（方向 B 关键项）
+
+- [x] **B1. 根因修复定时 `factor_ic` 截面常数化（2026-12-31 完成）**
+  - 定位并修复三层根因：`chip_score_static_optional` 缺历史户数时返回 `None` 而非伪中性 50；`strategies/factor/ic.py` 剔除全截面常数日不再稀释有效分化日 IC，新增 `valid_days` 与 `filter_informative_ic`（持久化 `factor_ic.json` 前剔除全常数退化因子）；`factor_ic.py` 改用跨代码等距抽样并输出部分常数日告警。
+  - 验收：`tests/unit/test_factor_ic_constancy_fix.py` 验证常数日不稀释与持久化过滤。
+- [x] **B2. RSI 自动提交降噪与 `turning_point` 漏斗诊断（2026-12-31 代码侧完成）**
+  - `.github/workflows/rsi-refresh.yml` 从工作日每日降频为每周五收盘后一次（`30 10 * * 5` + `workflow_dispatch`）；`strategies/filters/turning_point.py` 参数化四层阈值并新增 `diagnose_turning_point_funnel` 漏斗诊断工具。
+  - 待真实联网收盘后复跑 `scripts/dev/oos_time_refresh.py` 检验主策略 `time_oos_verified` 门槛。
+- [x] **B3. 专家校准概率倒挂 Bug 修复与体检（2026-12-31 完成）**
+  - 修复 `experts/calibration.py::_direction_probabilities` 在低信心时（如 `confidence=0.7/5.1`）将「强烈看空」错误映射为 `down=0.01 / up=0.495 / flat=0.495` 的概率倒挂缺陷，改为保序映射到 `[1/3, 0.99]`，保证主方向概率恒 ≥ 反方向且三类之和精确为 1.0；`tests/unit/test_b2_b3_strategy_and_calibration.py` 回归覆盖。
+
+### Phase 3（渐进治理）：架构瘦身与 Agent 接入升级（方向 C / D）
+
+- [x] **C1. 生产调度命名空间分层 `scripts/scheduler/`（2026-12-31 完成）**
+  - 建立 `scripts/scheduler/` 承载 `webhook.py`、`scheduled_job.py`、`position_slot.py` 主实现；原 `scripts/dev/` 同名入口保留同模块对象别名 shim（`sys.modules[__name__] = _impl`），100% 兼容既有 DSH 任务与测试；同步纳入 CI / pre-commit mypy 双向白名单。
+- [x] **C2. 超千行巨石拆解与 `mypy` 严格度推进（2026-12-31 完成第一批）**
+  - 将 `scripts/data/__init__.py`（1,435 → ~1,040 行）的记录转换与归一化抽离至 `scripts/data/converters.py`；将 `scripts/dev/oos_refresh.py`（2,808 → ~2,320 行）的摘要构造与 Markdown 渲染抽离至 `scripts/dev/_oos_refresh_render.py`；`mypy.ini` 对 `scheduler.*`、`business.theme_strength`、`portfolio.plan_tools` 开启更严格检查，全仓 CI mypy 0 错误。
+- [x] **D1. 扩展只读 MCP 工具集（6 → 10 个工具，2026-12-31 完成）**
+  - `scripts/business/readonly_api.py` 新增 `get_portfolio_health`、`get_market_anchor`、`get_sector_strength`、`get_plan_performance`，并为 `get_quote` 透传 `max_age_sec`；`tests/unit/test_mcp_extended_tools.py` 与 `tests/integration/test_mcp_server_cli.py` 离线全覆盖。
+
 ## P2 / 发布收尾
 
 - [x] **版本发布（v1.39.0，2026-12-20）**
@@ -68,6 +108,7 @@
 
 | 日期 | 事项 |
 | --- | --- |
+| 2026-12-31 | 完成项目全面审查与 2027 Q1 演进全批落地：P0 止血包（2027 休市日历 + 静默异常清零 + 架构文档同步 + 清理 hkex 临时文件）+ A1（报价新鲜度/竞价 TTL/`--fresh`）+ A2（多周期主题强度回流 `/sector`）+ A3（通用计划绩效/审计/迁移 CLI）+ B1（因子 IC 常数日稀释与 chip 伪 50 根因修复）+ B2/B3（RSI 降频至每周五、`turning_point` 漏斗诊断、修复专家校准低信心概率倒挂）+ C1/C2（`scripts/scheduler/` 分层、拆分 `data/converters.py` 与 `_oos_refresh_render.py`）+ D1（只读 MCP 扩展至 10 工具） |
 | 2026-12-28 | 完成 webhook 渠道兼容代码侧（长消息分段/关键词/errcode 校验/脱敏/CLI 自检 + 单测），真实 webhook 实测待凭据；基线同步到 v1.40.1 |
 | 2026-12-21 | 发布 v1.40.0（调度 DSH 驱动与快照回补 + 项目图标）：修复时间耦合测试后经 `workflow_dispatch` 完成 npm/GitHub Release；发版后复跑检查全绿 |
 | 2026-12-21 | 配置 DSH 自动化任务驱动 `scheduled_task.py --tick`（12 个槽位任务，实测投递成功并清理测试任务） |

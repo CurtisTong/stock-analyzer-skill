@@ -165,12 +165,72 @@ def get_last_success_provider(domain: str = "quote", code: str | None = None) ->
     return None
 
 
-def get_quote(code: str, use_cache: bool = True) -> Optional[Quote]:
-    """获取单只股票行情。"""
-    return _get_quote_with_failures(code, use_cache)[0]
+def _should_refetch_cached_quote(cached: Any, max_age_sec: int | None = None) -> bool:
+    """判断已命中的行情缓存是否因跨交易时段或超 max_age_sec 而必须穿透重拉。
+
+    解决痛点（A1）：
+    1. 显式 ``max_age_sec`` 时，超过即穿透（支持 ``max_age_sec=0`` 等价直连）；
+    2. 交易日盘前集合竞价（09:15+）不复用竞价前（<09:15）缓存；
+    3. 交易日开盘后（09:30+）不复用盘前/前日（<09:30）缓存；
+    4. 交易日收盘后（15:00+）不复用当日盘中（<15:00）缓存。
+    """
+    if not isinstance(cached, dict):
+        return True
+    try:
+        from dev.clock import market_now
+
+        now_dt = market_now().replace(tzinfo=None)
+    except ImportError:
+        now_dt = datetime.now()
+
+    fetch_dt = _parse_market_wall_time(cached.get("fetch_time"))
+    if max_age_sec is not None:
+        if fetch_dt is None:
+            return True
+        if (now_dt - fetch_dt).total_seconds() > max_age_sec:
+            return True
+
+    if fetch_dt is None:
+        return False
+
+    from .config import is_trading_day
+
+    if not is_trading_day(now_dt.date()):
+        return False
+
+    if fetch_dt.date() != now_dt.date():
+        return False
+
+    now_min = now_dt.hour * 60 + now_dt.minute
+    fetch_min = fetch_dt.hour * 60 + fetch_dt.minute
+    # 1. 收盘后（>= 15:00）不复用当日盘中价（< 15:00）
+    if now_min >= 15 * 60 and fetch_min < 15 * 60:
+        return True
+    # 2. 开盘后（>= 09:30）不复用当日盘前价（< 09:30）
+    if now_min >= 9 * 60 + 30 and fetch_min < 9 * 60 + 30:
+        return True
+    # 3. 早盘集合竞价（09:15–09:30）不复用当日竞价前价（< 09:15）
+    if 9 * 60 + 15 <= now_min < 9 * 60 + 30 and fetch_min < 9 * 60 + 15:
+        return True
+    return False
 
 
-def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, list[dict]]:
+def get_quote(code: str, use_cache: bool = True, max_age_sec: int | None = None) -> Optional[Quote]:
+    """获取单只股票行情。
+
+    Args:
+        code: 证券代码
+        use_cache: 是否允许读取磁盘缓存；False 等价直连
+        max_age_sec: 允许的最大缓存年龄（秒）；超时自动穿透重拉
+    """
+    return _get_quote_with_failures(code, use_cache, max_age_sec=max_age_sec)[0]
+
+
+def _get_quote_with_failures(
+    code: str,
+    use_cache: bool,
+    max_age_sec: int | None = None,
+) -> tuple[Quote | None, list[dict]]:
     """批量请求即使没有可返回的 Quote 也能保留失败链。"""
     _load_fetchers()
     assert _quote_manager is not None
@@ -183,15 +243,13 @@ def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, 
     if use_cache:
         from .config import get_quote_cache_ttl
 
-        cached = cache.get_json(key, get_quote_cache_ttl())
+        ttl = get_quote_cache_ttl()
+        if max_age_sec is not None:
+            ttl = min(ttl, max(int(max_age_sec), 0))
+        cached = cache.get_json(key, ttl) if ttl > 0 else None
         # P1-2：同财务主 key，用 is not None 区分未命中与缓存空内容。
-        if cached is not None:
-            # 缓存的是 fetcher 原始 dict（未归一化），走 _dict_to_quote 统一归一化。
-            # 若缓存 to_dict()（已归一化）再读回会双重归一化：total_cap 1696.94 亿
-            # -> /1e8 -> 1.7e-5 亿，amount 1.72e9 元 -> ×10000 -> 1.72e13 元。
-            # 见 get_finance() 同款模式（缓存 result 而非 to_dict()）。
-            # P1-3：请求侧代码是权威身份，缓存命中也必须透传（否则 sh000001
-            # 会被缓存里的裸代码归一化成 sz000001）。
+        # A1：跨交易时段（盘前→开盘 / 盘中→收盘 / 竞价前→竞价）或超 max_age_sec 穿透重拉。
+        if cached is not None and not _should_refetch_cached_quote(cached, max_age_sec=max_age_sec):
             quote = _dict_to_quote(cached, code)
             quote.fetch_time = cached.get("fetch_time") or ""
             cached_chain = cached.get("_fallback_chain")
@@ -232,7 +290,7 @@ def _get_quote_with_failures(code: str, use_cache: bool) -> tuple[Quote | None, 
 _TENCENT_BATCH_THRESHOLD = 200
 
 
-def _get_quotes_tencent_batch(codes: list, use_cache: bool = True) -> dict:
+def _get_quotes_tencent_batch(codes: list, use_cache: bool = True, max_age_sec: int | None = None) -> dict:
     """腾讯批量取行情，返回 {**请求侧归一化 code**: Quote}；失败返回已有缓存/空 dict。
 
     批量路径与逐只路径共享同一套保护：
@@ -260,11 +318,17 @@ def _get_quotes_tencent_batch(codes: list, use_cache: bool = True) -> dict:
                 ttl = get_quote_cache_ttl()
             except Exception as exc:
                 log_silent_fallback("data._get_quotes_tencent_batch.cache_ttl", exc)
+            if max_age_sec is not None:
+                ttl = min(ttl, max(int(max_age_sec), 0))
             for requested in normalized:
                 key = cache.cache_key_for_stock("quote", requested)
-                cached = cache.get_json(key, ttl)
+                cached = cache.get_json(key, ttl) if ttl > 0 else None
                 # 旧缓存无 fetch_time 时不可信（不能把读取时刻当取数时刻），批量重新取数
-                if isinstance(cached, dict) and cached.get("fetch_time"):
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("fetch_time")
+                    and not _should_refetch_cached_quote(cached, max_age_sec=max_age_sec)
+                ):
                     try:
                         stamped_cached = {**cached, "source": cached.get("source") or "tencent"}
                         quote = _dict_to_quote(stamped_cached, requested)
@@ -332,8 +396,12 @@ def _get_quotes_tencent_batch(codes: list, use_cache: bool = True) -> dict:
     return out
 
 
-def _get_quotes_tencent_batch_compat(normalized: list, use_cache: bool) -> dict:
-    """兼容测试/外部 monkeypatch 的 ``_get_quotes_tencent_batch(codes)`` 单参签名。"""
+def _get_quotes_tencent_batch_compat(
+    normalized: list,
+    use_cache: bool,
+    max_age_sec: int | None = None,
+) -> dict:
+    """兼容测试/外部 monkeypatch 的 ``_get_quotes_tencent_batch(codes)`` 签名。"""
     import inspect
 
     fn = _get_quotes_tencent_batch
@@ -341,12 +409,16 @@ def _get_quotes_tencent_batch_compat(normalized: list, use_cache: bool) -> dict:
         params: dict = dict(inspect.signature(fn).parameters)
     except (TypeError, ValueError):
         params = {}
-    if "use_cache" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return fn(normalized, use_cache=use_cache)
-    return fn(normalized)
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict[str, Any] = {}
+    if "use_cache" in params or has_var_kw:
+        kwargs["use_cache"] = use_cache
+    if max_age_sec is not None and ("max_age_sec" in params or has_var_kw):
+        kwargs["max_age_sec"] = max_age_sec
+    return fn(normalized, **kwargs)
 
 
-def get_quotes(codes: list, use_cache: bool = True) -> list:
+def get_quotes(codes: list, use_cache: bool = True, max_age_sec: int | None = None) -> list:
     """批量获取行情。
 
     T17: 超时按 codes 数量动态调整，避免全市场 5000+ 只时部分结果丢失。
@@ -358,12 +430,20 @@ def get_quotes(codes: list, use_cache: bool = True) -> list:
     from common import parallel_map, normalize_quote_code
 
     normalized = [normalize_quote_code(c) for c in codes]
-    batch = _get_quotes_tencent_batch_compat(normalized, use_cache) if len(codes) >= _TENCENT_BATCH_THRESHOLD else {}
+    batch = (
+        _get_quotes_tencent_batch_compat(normalized, use_cache, max_age_sec=max_age_sec)
+        if len(codes) >= _TENCENT_BATCH_THRESHOLD
+        else {}
+    )
     missing = [c for c in normalized if c not in batch]
     failures = {}
     if missing:
         timeout = min(30 + (len(missing) // 500) * 10, 120)
-        results = parallel_map(lambda c: _get_quote_with_failures(c, use_cache), missing, timeout=timeout)
+        results = parallel_map(
+            lambda c: _get_quote_with_failures(c, use_cache, max_age_sec=max_age_sec),
+            missing,
+            timeout=timeout,
+        )
         for code, result in results.items():
             quote, chain = result or (None, [])
             if quote is None:
@@ -877,402 +957,26 @@ def _resolve_industry(d: dict, quote_code: str) -> str:
         return ""
 
 
-def _log_quote_code_mismatch(requested_code: str, returned_code: str) -> None:
-    """fetcher 回包 code 与请求不一致时留痕（身份仍以请求侧为准，P1-3）。"""
-    try:
-        requested = _normalize_quote_code(requested_code)
-        returned = _normalize_quote_code(returned_code)
-    except Exception as e:  # noqa: BLE001 - 仅日志辅助，归一化失败不应影响主流程
-        from common.exceptions import log_silent_fallback
-
-        log_silent_fallback("data._log_quote_code_mismatch", e)
-        return
-    if requested and returned and requested != returned:
-        logger.debug("行情 code 与请求不一致（以请求为准）: 请求=%s 返回=%s", requested, returned)
-
-
-def _is_missing_quote_value(raw: Any) -> bool:
-    """估值/换手字段是否"缺失"（P2-1 残余，§15.5-1 第四轮）。
-
-    与 ``_is_missing_amount`` 同口径：None / 空串 / "-" 视为缺失；显式 0
-    **不**算缺失——真实 0（如亏损股 PE=0 由上游显式给出）不能被改写成"未知"，
-    否则会掩盖数据源真实返回。最小源的 0 占位由 ``_quote_missing_fields``
-    按 is_minimal 规则另行判缺失。
-    """
-    if raw is None:
-        return True
-    if isinstance(raw, str):
-        return raw.strip() in ("", "-")
-    return False
-
-
-def _is_zero_placeholder(raw: Any) -> bool:
-    """是否 0 占位（None/""/"0"/0）；无法解析为数字时按缺失处理。"""
-    if raw is None or raw == "":
-        return True
-    try:
-        return float(str(raw).replace(",", "")) == 0.0
-    except (TypeError, ValueError):
-        return True
-
-
-def _quote_missing_fields(d: dict, is_minimal: bool) -> tuple[str, ...]:
-    """计算 Quote.missing_fields（§15.5-1 第四轮）。
-
-    规则（与 ``data_quality.neutralize_minimal_quotes`` 的信封层口径对齐）：
-      1. 键缺席 / None / 空串 / "-" → 缺失；
-      2. 最小源（is_minimal=True，如 THS K 线端点、新浪行情）的 0 是占位 →
-         缺失（不得当真实估值 0）；
-      3. 非最小源的显式 0 视为真实值（保持既有 ``test_non_minimal_quote_zero_valuation_preserved``
-         契约），不标缺失。
-    """
-    missing: list[str] = []
-    for name in QUOTE_VALUATION_FIELDS:
-        if name not in d:
-            missing.append(name)
-            continue
-        raw = d.get(name)
-        if _is_missing_quote_value(raw):
-            missing.append(name)
-            continue
-        if is_minimal and _is_zero_placeholder(raw):
-            missing.append(name)
-    return tuple(missing)
-
-
-def _dict_to_quote(d: dict, requested_code: str | None = None) -> Quote:
-    """将 fetcher 返回的原始 dict 转为 Quote。
-
-    volume/amount 归一化在此统一进行（单一真相源）：各 quote fetcher 保留
-    数据源原始单位（手/万元/元等），不自行归一化，避免与此处重复相乘。
-
-    name 字段统一调用 repair_tencent_name() 容错编码错位（GBK→UTF-8
-    静默替换导致的乱码）。此层为最后兜底，任何 fetcher 返回的乱码均会被修正。
-
-    Args:
-        d: fetcher 原始 dict。
-        requested_code: 请求侧代码（P1-3，2026-11-30 review §13.5-2）。非空时以它
-            为 Quote 身份：fetcher 回包的 ``code`` 只作校验/日志。修复前用回包裸
-            代码再归一化，``sh000001`` 会被数字段猜成 ``sz000001``（与平安银行
-            同键）、``sz399001`` 直接丢前缀成 ``399001``。
-    """
-    from common.parsers import repair_tencent_name  # 延迟导入避免循环依赖
-
-    to_float, to_int = _get_common_helpers()
-    source = d.get("source", "")
-    raw_code = str(d.get("code") or "")
-    if requested_code:
-        _log_quote_code_mismatch(str(requested_code), raw_code)
-        quote_code = _normalize_quote_code(str(requested_code))
-    else:
-        quote_code = _normalize_quote_code(raw_code)
-    # P1-7：最小数据源标记必须透传，否则 THS 的 0 占位估值会被当真实值。
-    # 最小源未显式给 is_realtime 时按非实时处理（K 线端点天然非实时）。
-    is_minimal = bool(d.get("is_minimal", False))
-    # P2-1 残余（§15.5-1 第四轮）：Quote 对象内的估值/换手缺失语义。
-    # 注意必须在同一处只算一次，信封层（data_quality）的 neutralize 规则与此
-    # 保持一致，避免"对象内 0、信封层 None"两套口径。
-    missing_fields = _quote_missing_fields(d, is_minimal)
-    return Quote(
-        code=quote_code,
-        name=repair_tencent_name(d.get("name", "")),
-        price=to_float(d.get("price")),
-        prev_close=to_float(d.get("prev_close")),
-        open=to_float(d.get("open")),
-        high=to_float(d.get("high")),
-        low=to_float(d.get("low")),
-        change_pct=to_float(d.get("change_pct")),
-        change_amt=to_float(d.get("change_amt")),
-        volume=_normalize_volume(to_int(d.get("volume")), source, quote_code),
-        amount=_normalize_amount(to_float(d.get("amount")), source),
-        turnover=to_float(d.get("turnover")),
-        pe=to_float(d.get("pe")),
-        pe_type=d.get("pe_type", ""),
-        pb=to_float(d.get("pb")),
-        total_cap=_normalize_cap(to_float(d.get("total_cap")), source, quote_code),
-        circulating_cap=_normalize_cap(to_float(d.get("circulating_cap")), source, quote_code),
-        source=source,
-        # P1（2026-11-27 review §4.3）：fetch_time 由上层 _stamp_fetch_time() 固化；
-        # 此处的 `or _now_iso()` 只兜底"未经 data 层取数"的直接构造方（如手工 dict）。
-        fetch_time=d.get("fetch_time") or _now_iso(),
-        is_suspended=bool(d.get("is_suspended", False)),
-        limit_up=to_float(d.get("limit_up")),
-        limit_down=to_float(d.get("limit_down")),
-        # 纯映射：行业由上层 _attach_industry（取数时）补全并缓存，转换阶段不触网
-        industry=str(d.get("industry", "") or ""),
-        is_minimal=is_minimal,  # P1-7
-        is_realtime=bool(d.get("is_realtime", not is_minimal)),  # P1-7
-        missing_fields=missing_fields,  # P2-1 残余：缺失语义（float 字段仍 0.0 占位）
-    )
-
-
-def _normalize_volume(raw_volume: int, source: str, code: str = "") -> int:
-    """将 volume 统一归一化为"股"。
-
-    委托给 common.normalize_volume，保持单一真相源。
-    code 用于腾讯科创板(688/689)的单位特判。
-    """
-    from common import normalize_volume
-
-    return normalize_volume(raw_volume, source, code)
-
-
-def _normalize_amount(raw_amount: float, source: str) -> float:
-    """将 amount 统一归一化为"元"。
-
-    委托给 common.normalize_amount，保持单一真相源。
-    """
-    from common import normalize_amount
-
-    return normalize_amount(raw_amount, source)
-
-
-def _normalize_cap(raw_cap: float, source: str, code: str = "") -> float:
-    """将 total_cap/circulating_cap 归一化为"亿"（人民币）。
-
-    所有 A 股 fetcher 返回原始元值，统一在此归一化（除以 1e8）。
-    yfinance（美股/港股）的 marketCap 单位是计价货币元（USD/HKD），非人民币元，
-    直接 /1e8 会导致货币口径错位。跨市场代码保持原值并标注 source。
-
-    Args:
-        raw_cap: 原始市值
-        source: 数据源标识
-        code: 股票代码（用于判断是否跨市场）
-    """
-    if not raw_cap:
-        return 0.0
-    # yfinance 跨市场市值不做归一化（货币口径不同），保持原值
-    if source == "yfinance":
-        return raw_cap
-    return raw_cap / 1e8
-
-
-def _normalize_quote_code(code: str) -> str:
-    """将 quote 中的 code 归一化为 sh/sz/bj 前缀格式。"""
-    from common import normalize_quote_code
-
-    try:
-        return normalize_quote_code(code)
-    except Exception as e:
-        # v1.16.0 MEDIUM: 显式记录静默降级，便于 grep
-        from common.exceptions import log_silent_fallback
-
-        log_silent_fallback(
-            location="scripts.data.__init__.normalize_code",
-            exception=e,
-            fallback_reason="股票代码标准化失败 → 返回原始输入",
-        )
-        return code
-
-
-def _infer_kline_adjust(d: dict) -> str:
-    """推断 K 线复权口径（P0-2，2026-11-21 review §2）。
-
-    优先用 fetcher 显式写入的 ``adjust``；否则按 source 推断：
-    sina=不复权；eastmoney/tencent=前复权；akshare/baostock 的请求显式带前复权参数
-    （akshare ``adjust="qfq"``、baostock ``adjustflag="2"``）=前复权；其余=未知（空串）。
-
-    2026-11-30 review §5 P0-4：修复前 akshare/baostock 也返回空串，导致"实际是前复权
-    但无法自证"，缓存命中判定与降级提示都失灵。
-    """
-    explicit = str(d.get("adjust") or "").strip().lower()
-    if explicit in ("qfq", "hfq", "none"):
-        return explicit
-    source = str(d.get("source") or "").strip().lower()
-    if source == "sina":
-        return "none"
-    if source in ("eastmoney", "tencent", "akshare", "baostock"):
-        return "qfq"
-    return ""
-
-
-def _is_missing_amount(raw: Any) -> bool:
-    """成交额是否缺失（P2-1，2026-11-30 review §14.5-1）。
-
-    None / 空串 / "-" 视为缺失；显式 0（含 "0"）**不**算缺失——停牌日成交额
-    确实可能为 0，把它改写成"缺失"会掩盖真实值。键完全缺席（新浪/akshare 等
-    不返回 amount 的源）也按缺失处理。
-    """
-    if raw is None:
-        return True
-    if isinstance(raw, str):
-        return raw.strip() in ("", "-")
-    return False
-
-
-def _dict_to_kline_bar(d: dict, code: str = "") -> KlineBar:
-    to_float, to_int = _get_common_helpers()
-    source = d.get("source", "")
-    raw_volume = to_int(d.get("volume"))
-    # P2-1：amount 缺失（源不返回 / 显式 None / 旧缓存无该键）→ 落 0.0 占位 +
-    # amount_missing=True；下游不得把该 0 当真实成交额（见 types.KlineBar）。
-    raw_amount = d.get("amount")
-    amount_missing = _is_missing_amount(raw_amount)
-    # #11: 部分数据源返回 "date" 而非 "day"，兼容两种键名
-    day = d.get("day", "") or d.get("date", "") or d.get("day_str", "")
-    return KlineBar(
-        day=day,
-        open=to_float(d.get("open")),
-        high=to_float(d.get("high")),
-        low=to_float(d.get("low")),
-        close=to_float(d.get("close")),
-        volume=_normalize_volume(raw_volume, source, code),
-        amount=_normalize_amount(0.0 if amount_missing else to_float(raw_amount), source),
-        pct_chg=to_float(d.get("pct_chg")),
-        source=source,
-        # P1（§4.3）：同 _dict_to_quote，取数时刻由 get_kline() 里的
-        # _stamp_fetch_time() 固化，此处仅兜底未经 data 层的直接构造。
-        fetch_time=d.get("fetch_time") or _now_iso(),
-        adjust=_infer_kline_adjust(d),  # P0-2：复权口径随 bar 落盘，下游可识别
-        amount_missing=amount_missing,  # P2-1：显式缺失语义
-    )
-
-
-# 财务字段映射表（迁入 data/mappers.py，此处 re-export 保持向后兼容）
-from data.mappers import FINANCE_FIELD_MAP as _FINANCE_FIELD_MAP  # noqa: F401
-
-# 东财 REPORT_TYPE 中文值 -> 标准化英文枚举（2026-07-23 宝丰能源 PE 口径修正）
-# 一季报 = 单季 Q1；中报/三季报 = 累计 H1/Q3；年报 = 全年
-# 不可用 report_date 末尾日期推断：-06-30 无法区分"累计中报"与"单季 Q2"
-_PERIOD_TYPE_MAP = {
-    "一季报": "quarterly",
-    "中报": "cumulative",
-    "三季报": "cumulative",
-    "年报": "annual",
-}
-
-
-def _normalize_period_type(raw: str) -> str:
-    """东财 REPORT_TYPE 中文值 -> 标准化英文枚举。
-
-    - 一季报 -> quarterly（单季）
-    - 中报/三季报 -> cumulative（累计）
-    - 年报 -> annual（全年）
-    - 空/未知 -> ""（akshare 不返回 REPORT_TYPE，下游用 "" 兜底）
-    """
-    return _PERIOD_TYPE_MAP.get(raw.strip(), "")
-
-
-def _dict_to_finance(d: dict, *, invalid_fields: set[str] | None = None) -> FinanceRecord:
-    """将 fetcher 返回的 dict 转为 FinanceRecord，支持东财原始字段名映射。
-
-    (2026-07-21): 数值字段在 fetcher 缺数据时返回 None（不再 0.0），
-    区分"未披露/字段映射失败"和"真为 0"。
-    业务层须 None-aware：见 business/、strategies/factors/ 等消费方。
-    """
-    from common.data_quality import finite_number
-
-    FIELD_MAP = _FINANCE_FIELD_MAP
-
-    def _find(candidates, default=""):
-        for k in candidates:
-            if k in d and d[k] not in (None, "", "-"):
-                return d[k]
-        return default
-
-    def _maybe_float(field: str) -> float | None:
-        """None 透传：缺数据/字段映射失败时返回 None，不再 0.0。
-
-        与 to_float(default=0.0) 的关键区别：None 不会被静默还原为 0.0。
-        """
-        v = _find(FIELD_MAP[field])
-        if v in (None, "", "-"):
-            return None
-        number = finite_number(v.replace(",", "") if isinstance(v, str) else v)
-        if number is None and invalid_fields is not None:
-            invalid_fields.add(field)
-        return float(number) if number is not None else None
-
-    # 绝对值字段：东财返回"元"，/1e8 转亿元（保留 2 位）；缺数据 → None
-    _YI = 1e8
-
-    def _yi(field: str) -> float | None:
-        raw = _maybe_float(field)
-        return None if raw is None else round(raw / _YI, 2)
-
-    total_revenue = _yi("total_revenue")
-    accounts_receivable = _yi("accounts_receivable")
-    cash_and_equivalents = _yi("cash_and_equivalents")
-    short_term_borrowing = _yi("short_term_borrowing")
-    related_party_revenue = _yi("related_party_revenue")
-    parent_net_profit = _yi("parent_net_profit")
-    deducted_net_profit = _yi("deducted_net_profit")
-    total_liability = _yi("total_liability")
-    inventory = _yi("inventory")  # 存货（元->亿）
-    debt_ratio = _maybe_float("debt_ratio")
-
-    # 计算字段：会计恒等式 资产=负债+权益，无需总股本
-    # 边界保护：debt_ratio 缺失/<=0/>100 时不推导，避免除零或负净资产
-    total_assets: float | None = None
-    net_assets: float | None = None
-    if total_liability is not None and total_liability > 0 and debt_ratio is not None and 0 < debt_ratio <= 100:
-        total_assets = round(total_liability / (debt_ratio / 100.0), 2)
-        net_assets = round(total_assets - total_liability, 2)
-
-    # 同一行可能有多个披露日期，按较晚日期保守处理。无效日期不回落到更早的法定截止日。
-    disclosures = []
-    for key in FIELD_MAP["disclosure_date"]:
-        raw = d.get(key)
-        if raw in (None, "", "-"):
-            continue
-        try:
-            disclosures.append(datetime.fromisoformat(str(raw)).date().isoformat())
-        except ValueError:
-            if invalid_fields is not None:
-                invalid_fields.add("disclosure_date")
-            disclosures = ["invalid"]
-            break
-
-    return FinanceRecord(
-        report_date=str(_find(FIELD_MAP["report_date"]))[:10],
-        disclosure_date=max(disclosures, default=""),
-        period_type=_normalize_period_type(str(_find(FIELD_MAP["period_type"]))),
-        eps=_maybe_float("eps"),
-        roe=_maybe_float("roe"),
-        revenue_yoy=_maybe_float("revenue_yoy"),
-        net_profit_yoy=_maybe_float("net_profit_yoy"),
-        gross_margin=_maybe_float("gross_margin"),
-        net_margin=_maybe_float("net_margin"),
-        debt_ratio=debt_ratio,
-        bps=_maybe_float("bps"),
-        ocf_per_share=_maybe_float("ocf_per_share"),
-        goodwill=_yi("goodwill"),
-        pledge_ratio=_maybe_float("pledge_ratio"),
-        goodwill_ratio=_maybe_float("goodwill_ratio"),
-        consecutive_dividend_years=(int(v) if (v := _maybe_float("consecutive_dividend_years")) is not None else None),
-        dividend_yield=_maybe_float("dividend_yield"),
-        dps=_maybe_float("dps"),
-        major_shareholder_reduction=_maybe_float("major_shareholder_reduction"),
-        violation_penalty=_maybe_float("violation_penalty"),
-        audit_opinion=str(_find(FIELD_MAP["audit_opinion"])),
-        source=d.get("source", ""),
-        # P1（§4.3）：财务同样由 get_finance() 的 _stamp_fetch_time() 固化取数时刻，
-        # 此处仅兜底未经 data 层的直接构造。
-        fetch_time=d.get("fetch_time") or _now_iso(),
-        # 绝对值 + 计算字段
-        total_revenue=total_revenue,
-        accounts_receivable=accounts_receivable,
-        cash_and_equivalents=cash_and_equivalents,
-        short_term_borrowing=short_term_borrowing,
-        related_party_revenue=related_party_revenue,
-        parent_net_profit=parent_net_profit,
-        deducted_net_profit=deducted_net_profit,
-        total_liability=total_liability,
-        total_assets=total_assets,
-        net_assets=net_assets,
-        # 偿债能力 + 季度环比（保留 2 位小数，与绝对值精度一致）
-        quick_ratio=(None if (v := _maybe_float("quick_ratio")) is None else round(v, 2)),
-        current_ratio=(None if (v := _maybe_float("current_ratio")) is None else round(v, 2)),
-        deducted_np_yoy=(None if (v := _maybe_float("deducted_np_yoy")) is None else round(v, 2)),
-        deducted_np_q_yoy=(None if (v := _maybe_float("deducted_np_q_yoy")) is None else round(v, 2)),
-        revenue_qoq=(None if (v := _maybe_float("revenue_qoq")) is None else round(v, 2)),
-        profit_qoq=(None if (v := _maybe_float("profit_qoq")) is None else round(v, 2)),
-        # 存货/营运能力
-        inventory_turnover=(None if (v := _maybe_float("inventory_turnover")) is None else round(v, 4)),
-        inventory_days=(None if (v := _maybe_float("inventory_days")) is None else round(v, 1)),
-        inventory=inventory,
-    )
-
+# ---------- 记录转换与归一化（C2 抽离至 data/converters.py，此处 re-export 保持向后兼容） ----------
+from data.mappers import FINANCE_FIELD_MAP as _FINANCE_FIELD_MAP  # noqa: E402, F401
+from data.converters import (  # noqa: E402, F401
+    _PERIOD_TYPE_MAP,
+    _dict_to_finance,
+    _dict_to_kline_bar,
+    _dict_to_quote,
+    _infer_kline_adjust,
+    _is_missing_amount,
+    _is_missing_quote_value,
+    _is_zero_placeholder,
+    _log_quote_code_mismatch,
+    _normalize_amount,
+    _normalize_cap,
+    _normalize_period_type,
+    _normalize_quote_code,
+    _normalize_volume,
+    _parse_optional_float,
+    _quote_missing_fields,
+)
 
 # ---------- chip / event / flow / lhb 域统一入口 re-export ----------
 # 这 4 个域的 fetcher 返回不同子类型数据，不走 DataFetcherManager 故障转移，

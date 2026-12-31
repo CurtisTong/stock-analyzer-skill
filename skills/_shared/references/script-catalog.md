@@ -39,7 +39,7 @@ done
 ## 脚本清单
 
 <!-- BEGIN GENERATED: python3 scripts/dev/gen_script_catalog.py -->
-> 54 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
+> 55 个脚本，自动生成（`scripts/dev/gen_script_catalog.py`）。
 
 | 脚本 | 用途 | 常用参数 |
 |------|------|----------|
@@ -73,9 +73,10 @@ done
 | `python3 scripts/multi_stock_backtest.py` | 多股票回测与基准对比。跨股票池复核不包含时间样本外验证 | --codes、--top、--holding-days、--total-days、--strategies |
 | `python3 scripts/perf_bench.py` | 性能压测脚本：测量 screener / backtest 端到端耗时 | --codes、--rounds、--sources、--no-cache、--debug |
 | `python3 scripts/portfolio_correlation.py` | 组合相关性矩阵（v2.6.0 新增） | --stock、--window、--list、--risk-weights、--risk-weights-cap |
+| `python3 scripts/portfolio_plan.py` | 日常交易计划只读绩效报告、一致性审计与个人台账解耦 CLI（A3） | --state、--target-return、--plan-dir、--source、--target |
 | `python3 scripts/portfolio_review.py` | 组合日报、净值回放、风险预算、收益归因与压力测试 | --risk-days、--with-risk-budget、--include-current、--virtual、--days |
 | `python3 scripts/portfolio_web.py` | 持仓录入 Web 服务（零依赖 stdlib http.server） | — |
-| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | --json-envelope、--sources、--no-cache、--debug |
+| `python3 scripts/quote.py` | 实时行情查询（多数据源自动切换） | --json-envelope、--fresh、--max-age-sec、--sources、--no-cache |
 | `python3 scripts/refresh_pool.py` | 股票池自动刷新脚本 — 从东财 push2 API 拉取板块成分股 | --sector、--top、--sort、--dry-run、--diff |
 | `python3 scripts/rsi_event_study.py` | RSI P1 T+1 事件研究：t 日收盘确认 → t+1 开盘入场（无前瞻） | --bars-json、--sha256、--datalen、--pool、--pool-file |
 | `python3 scripts/rsi_evidence.py` | RSI 证据快照：加载 / 哈希 / 清单 / 打包 / 校验 | --snapshot、--manifest、--sha256、--source、--out |
@@ -89,7 +90,7 @@ done
 | `python3 scripts/sector.py` | 板块查询——根据股票代码查找所属板块及板块内标的行情 | --list、--sources、--no-cache、--debug |
 | `python3 scripts/sector_etf_strength.py` | 板块 ETF 横向强度对比 + 个股相对位置（RPS） | --no-index、--sources、--no-cache、--debug |
 | `python3 scripts/sector_momentum.py` | 板块动量工具（v1.21.0 ）：基于行业 ETF 动量判断板块退潮 | — |
-| `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | --source、--top、--sector、--sources、--no-cache |
+| `python3 scripts/sector_summary.py` | 板块涨跌幅汇总 CLI（v1.20.1 新增） | --source、--top、--sector、--multi-horizon、--sectors |
 | `python3 scripts/sentiment_panel.py` | 情绪面板 CLI（v1.26 阶段 1） | --date、--top、--sources、--no-cache、--debug |
 | `python3 scripts/snapshots.py` | 选股快照系统（review#16） | --strategy、--limit、--sources、--no-cache、--debug |
 | `python3 scripts/source_scores.py` | 数据源评分：按五维给各数据源打分（只读，不改变 failover 顺序） | --domain、--details、--min-grade |

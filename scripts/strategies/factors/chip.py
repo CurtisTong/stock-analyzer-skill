@@ -46,58 +46,45 @@ _STALE_FLOOR = 0.5  # 衰减下限
 _TRADING_DAYS_PER_CALENDAR = 0.68  # 日历日 -> 交易日近似系数（252/365）
 
 
+def chip_score_static_optional(code: str, trade_day: str | None = None) -> float | None:
+    """Phase 1 静态筹码评分（缺失返回 None，不用 50 伪造有效观测）。
+
+    供回测引擎与因子 IC 评估使用：避免无历史户数数据时整截面落为常数 50，
+    进而把假 IC=0 写入 ``factor_ic.json``（B1 根因修复）。
+    """
+    holders = _get_cached_holders(code, periods=12 if trade_day else 4)
+    if not holders or len(holders) < 2:
+        return None
+
+    if trade_day:
+        eligible = [h for h in holders if h.end_date and h.end_date <= trade_day]
+        if len(eligible) < 2:
+            return None
+        holders = eligible[:4]
+
+    recent = holders[:4]
+    changes = [to_float(h.holder_num_change) for h in recent if to_float(h.holder_num_change) != 0]
+    if not changes:
+        return None
+    smoothed_change = statistics.median(changes)
+
+    decay = _compute_staleness_decay(holders[0].end_date, as_of=trade_day)
+    base_score = _score_concentration(smoothed_change)
+    cross_bonus = _cross_verify_holders(holders)
+
+    signal = (base_score - 50) * decay
+    final = 50 + signal + cross_bonus * decay
+    return clamp(final)
+
+
 def chip_score_static(code: str, trade_day: str | None = None) -> float:
     """Phase 1 静态评分：仅用本地缓存数据（股东户数变化率）。满分 100。
 
     筛选上下文（``chip_cache_only()``）内只读磁盘缓存，缓存缺失返回中性 50；
     不在筛选阶段触发任何网络请求。单票/回测调用可回退到 ``data.chip.get_holders``。
-
-    v2.x (#5) 评分维度：
-    - 股东户数变化率（多期平滑，100分）：筹码集中度趋势
-    - 滞后衰减：数据陈旧时信号打折
-    - 户均持股交叉验证：户数↓+户均↑ -> 强吸筹信号加分
-
-    Args:
-        code: 股票代码（如 sh600989）
-        trade_day: 回测时点（YYYY-MM-DD）。传值时仅使用 end_date <= trade_day
-            的已披露户数记录，消除回测前瞻偏差；None 时用最新数据（实盘筛选）。
-
-    Returns:
-        0-100 筹码因子得分
     """
-    holders = _get_cached_holders(code, periods=12 if trade_day else 4)
-    if not holders or len(holders) < 2:
-        return 50  # 无数据给中性分
-
-    if trade_day:
-        # 回测时点过滤：只用 trade_day 之前（含）已披露的户数记录。
-        # get_holders 按时间倒序返回，eligible[:4] 取最近 4 期。
-        eligible = [h for h in holders if h.end_date and h.end_date <= trade_day]
-        if len(eligible) < 2:
-            return 50  # 该时点已披露记录不足，给中性分（等效因子不参与选股）
-        holders = eligible[:4]
-
-    # (#5) 多期平滑：取最近 4 期变化率中位数
-    recent = holders[:4]
-    changes = [to_float(h.holder_num_change) for h in recent if to_float(h.holder_num_change) != 0]
-    if not changes:
-        return 50  # 无有效变化率
-    smoothed_change = statistics.median(changes)
-
-    # (#5) 滞后衰减：最新一期 end_date 距今（或回测时点）的交易日数
-    decay = _compute_staleness_decay(holders[0].end_date, as_of=trade_day)
-
-    # 基础评分
-    base_score = _score_concentration(smoothed_change)
-
-    # (#5) 户均持股交叉验证：户数↓ + 户均↑ -> 强吸筹，额外加分
-    cross_bonus = _cross_verify_holders(holders)
-
-    # 衰减只作用于变化信号（base_score - 50），中性基准 50 不衰减
-    signal = (base_score - 50) * decay
-    final = 50 + signal + cross_bonus * decay
-
-    return clamp(final)
+    val = chip_score_static_optional(code, trade_day=trade_day)
+    return 50.0 if val is None else val
 
 
 def chip_score_dynamic(code: str) -> float:

@@ -77,7 +77,7 @@ class _FakeMeta:
 
 def test_tool_definitions_are_valid_and_unique():
     names = [tool["name"] for tool in api.TOOL_DEFINITIONS]
-    assert len(names) == len(set(names)) == len(api.TOOL_HANDLERS) == 6
+    assert len(names) == len(set(names)) == len(api.TOOL_HANDLERS) == 10
     assert set(names) == set(api.TOOL_HANDLERS)
     for tool in api.TOOL_DEFINITIONS:
         schema = tool["inputSchema"]
@@ -297,7 +297,7 @@ def test_serve_stdio_handles_lines_and_parse_errors():
     assert len(responses) == 3
     assert responses[0]["id"] == 1 and "result" in responses[0]
     assert responses[1]["error"]["code"] == -32700
-    assert responses[2]["id"] == 2 and len(responses[2]["result"]["tools"]) == 6
+    assert responses[2]["id"] == 2 and len(responses[2]["result"]["tools"]) == 10
 
 
 class TestStepThreeReviewRegressions:

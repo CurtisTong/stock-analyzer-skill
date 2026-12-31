@@ -163,7 +163,8 @@ def _record_dict(record) -> dict:
         try:
             data = record.to_dict()
             return data if isinstance(data, dict) else {}
-        except Exception:
+        except Exception as exc:
+            logger.warning("veto_evaluator._record_dict 转换失败 (%s): %s", type(record).__name__, exc)
             return {}
     return {}
 

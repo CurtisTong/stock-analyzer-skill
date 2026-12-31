@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "generated_at": "2026-12-25T08:22:32Z",
+    "generated_at": "2026-12-31T06:18:21Z",
     "tool": "gen_script_catalog.py --emit-json",
-    "count": 54,
+    "count": 55,
     "version": "2",
     "catalog_marker": "BEGIN/END 受管区域一致",
     "param_source": "ast-static-analysis"
@@ -2566,6 +2566,77 @@
       ]
     },
     {
+      "name": "portfolio_plan",
+      "path": "scripts/portfolio_plan.py",
+      "description": "日常交易计划只读绩效报告、一致性审计与个人台账解耦 CLI（A3）",
+      "cli": true,
+      "flags": [
+        "--state",
+        "--target-return",
+        "-j",
+        "--json",
+        "--plan-dir",
+        "--source",
+        "--target",
+        "--dry-run"
+      ],
+      "params": [
+        {
+          "flags": [
+            "--state"
+          ],
+          "required": true,
+          "help": "state.json 路径"
+        },
+        {
+          "flags": [
+            "--target-return"
+          ],
+          "required": false,
+          "type": "float",
+          "help": "目标收益率小数（默认 0.15）"
+        },
+        {
+          "flags": [
+            "-j",
+            "--json"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "JSON 输出"
+        },
+        {
+          "flags": [
+            "--plan-dir"
+          ],
+          "required": true,
+          "help": "交易计划目录路径"
+        },
+        {
+          "flags": [
+            "--source"
+          ],
+          "required": true,
+          "help": "源目录路径（如 plan）"
+        },
+        {
+          "flags": [
+            "--target"
+          ],
+          "required": true,
+          "help": "目标目录路径（如 .local-research/plan）"
+        },
+        {
+          "flags": [
+            "--dry-run"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "仅预览复制清单，不写文件"
+        }
+      ]
+    },
+    {
       "name": "portfolio_review",
       "path": "scripts/portfolio_review.py",
       "description": "组合日报、净值回放、风险预算、收益归因与压力测试",
@@ -2772,6 +2843,8 @@
       "cli": true,
       "flags": [
         "--json-envelope",
+        "--fresh",
+        "--max-age-sec",
         "-j",
         "--json",
         "--sources",
@@ -2786,6 +2859,22 @@
           "required": false,
           "action": "store_true",
           "help": "JSON 输出加 {data_quality, rows} 信封（默认裸数组，向后兼容）"
+        },
+        {
+          "flags": [
+            "--fresh"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "绕过磁盘缓存直连数据源（盘中/盘前实时核价，等价 --no-cache）"
+        },
+        {
+          "flags": [
+            "--max-age-sec"
+          ],
+          "required": false,
+          "type": "int",
+          "help": "最大允许缓存年龄（秒）；超过自动穿透重拉并同步收紧 data_quality 新鲜度门槛"
         },
         {
           "flags": [
@@ -4231,6 +4320,9 @@
         "--source",
         "--top",
         "--sector",
+        "--multi-horizon",
+        "--sectors",
+        "--days",
         "-j",
         "--json",
         "--sources",
@@ -4267,6 +4359,31 @@
           "required": false,
           "default": "",
           "help": "按板块名过滤（模糊匹配；启用时拉取全榜再过滤，不受 --top 截断影响）"
+        },
+        {
+          "flags": [
+            "--multi-horizon"
+          ],
+          "required": false,
+          "action": "store_true",
+          "help": "输出板块多周期强度（1/5/10/20 日涨幅、相对沪深 300 超额与启动/主升/退潮判定）"
+        },
+        {
+          "flags": [
+            "--sectors"
+          ],
+          "required": false,
+          "default": "",
+          "help": "配合 --multi-horizon 使用的板块列表，逗号分隔（留空用内置核心行业）"
+        },
+        {
+          "flags": [
+            "--days"
+          ],
+          "required": false,
+          "default": 45,
+          "type": "int",
+          "help": "配合 --multi-horizon 使用的回溯自然日（默认 45）"
         },
         {
           "flags": [

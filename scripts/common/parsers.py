@@ -83,6 +83,7 @@ TENCENT_FIELDS = {
     "price": 3,  # 当前价
     "prev_close": 4,  # 昨收
     "open": 5,  # 今开
+    "quote_time": 30,  # 行情时间戳 YYYYMMDDHHMMSS
     "change_amt": 31,  # 涨跌额
     "change_pct": 32,  # 涨跌幅%
     "high": 33,  # 最高
@@ -102,7 +103,16 @@ TENCENT_FIELDS = {
     "pb": 46,  # PB
     "limit_up": 47,  # 涨停价
     "limit_down": 48,  # 跌停价
+    "volume_ratio": 49,  # 量比
 }
+
+
+def _format_tencent_time(raw: str) -> str:
+    """将腾讯 14 位行情时间 20261209113456 转为 ISO 形式 2026-12-09T11:34:56。"""
+    text = str(raw or "").strip()
+    if len(text) == 14 and text.isdigit():
+        return f"{text[0:4]}-{text[4:6]}-{text[6:8]}T{text[8:10]}:{text[10:12]}:{text[12:14]}"
+    return text
 
 
 def _yi_to_yuan(raw: str) -> str:
@@ -152,6 +162,8 @@ def parse_tencent_line(line: str) -> dict[str, str]:
         # 但原实现未输出，导致 technical/astock.py 的“真实涨跌停封板”分支永不可达。
         "limit_up": parts[TENCENT_FIELDS["limit_up"]],
         "limit_down": parts[TENCENT_FIELDS["limit_down"]],
+        "quote_time": _format_tencent_time(parts[TENCENT_FIELDS["quote_time"]]),
+        "volume_ratio": parts[TENCENT_FIELDS["volume_ratio"]],
     }
 
 
@@ -197,6 +209,11 @@ def parse_sina_quote_line(line: str) -> dict[str, Any]:
         "low": fields[5],
         "volume": fields[8],  # 成交量(股)
         "amount": fields[9],  # 成交额
+        "quote_time": (
+            f"{fields[30].strip()}T{fields[31].strip()}"
+            if len(fields) > 31 and fields[30].strip() and fields[31].strip()
+            else ""
+        ),
         "change_pct": change_pct,
         "change_amt": change_amt,
         # P2-1：缺失字段一律 None（不得用空串/0 伪装"真实估值 0"）。

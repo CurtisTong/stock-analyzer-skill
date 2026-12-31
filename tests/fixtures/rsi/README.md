@@ -100,7 +100,7 @@ python3 scripts/rsi_iteration.py \
 
 ### 定时自动刷新
 
-`.github/workflows/rsi-refresh.yml` 交易日收盘后（北京时间 18:30）调用
+`.github/workflows/rsi-refresh.yml` 每周五收盘后（北京时间 18:30，另支持手动 `workflow_dispatch`）调用
 `scripts/dev/rsi_refresh.py --commit --push --auto-apply-config`，自动抓取
 core/extended/expanded 快照、重跑 `rsi_iteration --update-record --require-clean`、
 严格复核，并在满足门禁时自动应用 `rsi.yaml` 开关（规则见

@@ -93,6 +93,10 @@ def compute_factor_ic(selections: List[dict], factor: str) -> float:
         if len(pairs) < 5:  # 单日截面样本不足，不纳入
             continue
         scores = [p[0] for p in pairs]
+        # B1 修复：单日截面因子分全为常数（如财务/筹码缺失统一回退中性分）时
+        # 无区分度，不得将假 0.0 纳入跨日均值稀释真实有效日的 IC。
+        if len(set(scores)) <= 1:
+            continue
         returns = [p[1] for p in pairs]
         ic_values.append(_pearson(_rank(scores), _rank(returns)))
     if not ic_values:
@@ -101,11 +105,12 @@ def compute_factor_ic(selections: List[dict], factor: str) -> float:
 
 
 def compute_factor_ic_stats(selections: List[dict], factor: str) -> Dict[str, float]:
-    """逐日截面 IC 统计：均值 + ICIR + 覆盖天数 + 样本数。
+    """逐日截面 IC 统计：均值 + ICIR + 覆盖天数 + 有效分化天数 + 样本数。
 
     Returns:
-        {ic: 均值, icir: 均值/标准差（>=2 日时）, days: 有效截面天数,
-         samples: 总样本数}；无有效截面时 ic 为 0.0
+        {ic: 有效分化日均值, icir: 均值/标准差（>=2 有效日时）,
+         days: 满足样本门槛的截面总天数, valid_days: 非全常数分化天数,
+         samples: 总样本数, constant_days: 全截面常数天数}
     """
     daily: Dict[str, list] = {}
     for s in selections:
@@ -119,34 +124,66 @@ def compute_factor_ic_stats(selections: List[dict], factor: str) -> Dict[str, fl
             continue
         daily.setdefault(date, []).append((float(score), float(ret)))
 
-    ic_values = []
+    valid_ic_values = []
+    total_days = 0
     samples = 0
     constant_days = 0
     for pairs in daily.values():
         if len(pairs) < 5:
             continue
+        total_days += 1
+        samples += len(pairs)
         scores = [p[0] for p in pairs]
         returns = [p[1] for p in pairs]
         if len(set(scores)) <= 1:
             constant_days += 1
-        ic_values.append(_pearson(_rank(scores), _rank(returns)))
-        samples += len(pairs)
-    if not ic_values:
-        return {"ic": 0.0, "icir": 0.0, "days": 0, "samples": samples, "constant_days": 0}
+            continue
+        valid_ic_values.append(_pearson(_rank(scores), _rank(returns)))
+    if total_days == 0 or not valid_ic_values:
+        return {
+            "ic": 0.0,
+            "icir": 0.0,
+            "days": total_days,
+            "valid_days": 0,
+            "samples": samples,
+            "constant_days": constant_days,
+        }
 
-    mean = sum(ic_values) / len(ic_values)
-    if len(ic_values) >= 2:
-        stdev = statistics.stdev(ic_values) or 1e-9
+    mean = sum(valid_ic_values) / len(valid_ic_values)
+    if len(valid_ic_values) >= 2:
+        stdev = statistics.stdev(valid_ic_values) or 1e-9
         icir = mean / stdev
     else:
         icir = 0.0
     return {
         "ic": round(mean, 6),
         "icir": round(icir, 4),
-        "days": len(ic_values),
+        "days": total_days,
+        "valid_days": len(valid_ic_values),
         "samples": samples,
         "constant_days": constant_days,
     }
+
+
+def filter_informative_ic(
+    ic_by_regime: Dict[str, Dict[str, float]],
+    selections: List[dict],
+) -> Dict[str, Dict[str, float]]:
+    """过滤持久化 IC：剔除在对应 regime 下无有效分化日（全常数或零样本）的因子。
+
+    避免因数据缺失回退常数分产生的假 ``0.0`` 写入 ``factor_ic.json``。
+    """
+    filtered: Dict[str, Dict[str, float]] = {}
+    for regime_val, factor_map in ic_by_regime.items():
+        regime_sels = [s for s in selections if s.get("regime") == regime_val]
+        kept: Dict[str, float] = {}
+        for factor, ic_val in factor_map.items():
+            stats = compute_factor_ic_stats(regime_sels, factor)
+            if stats.get("valid_days", 0) > 0:
+                kept[factor] = ic_val
+        if kept:
+            filtered[regime_val] = kept
+    return filtered
 
 
 def compute_all_factor_ic(selections: List[dict]) -> Dict[str, float]:

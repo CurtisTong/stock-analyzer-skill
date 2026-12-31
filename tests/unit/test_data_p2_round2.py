@@ -316,6 +316,33 @@ class TestTradingDayTimezone:
         _inject_beijing_wall_clock(monkeypatch, datetime(2026, 11, 21, 9, 0))  # 周六
         assert is_trading_day() is False
 
+    def test_2027_a_share_holidays_loaded(self):
+        """2027 年上交所/深交所法定休市日与节后开市日判定正确。"""
+        from datetime import date
+        from data.config import is_trading_day
+
+        for closed in (
+            date(2027, 1, 1),  # 元旦
+            date(2027, 2, 5),  # 春节（除夕）
+            date(2027, 2, 12),  # 春节末工作日
+            date(2027, 4, 5),  # 清明
+            date(2027, 5, 3),  # 劳动节
+            date(2027, 6, 9),  # 端午
+            date(2027, 9, 15),  # 中秋
+            date(2027, 10, 1),  # 国庆
+            date(2027, 10, 7),  # 国庆末工作日
+        ):
+            assert is_trading_day(closed) is False, f"{closed} 应为非交易日"
+
+        for opened in (
+            date(2027, 1, 4),  # 元旦后开市
+            date(2027, 2, 15),  # 春节后开市
+            date(2027, 4, 6),  # 清明后开市
+            date(2027, 5, 6),  # 劳动节后开市
+            date(2027, 10, 8),  # 国庆后开市
+        ):
+            assert is_trading_day(opened) is True, f"{opened} 应为交易日"
+
     def test_zt_pool_uses_beijing_today(self, monkeypatch):
         """涨停池默认 date：UTC 周五 16:30 必须请求北京周六（20261121）。"""
         import technical.sentiment

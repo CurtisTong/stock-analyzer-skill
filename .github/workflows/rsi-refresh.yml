@@ -5,8 +5,8 @@ name: RSI Evidence Refresh
 # 自动应用 rsi.yaml 开关（--auto-apply-config），其余建议保持待办不自动改。
 on:
   schedule:
-    # 北京时间 18:30（10:30 UTC），交易日收盘后；节假日抓取到未变快照会 no-op
-    - cron: "30 10 * * 1-5"
+    # 北京时间每周五 18:30（10:30 UTC）收盘后刷新一次，降低主干无效 [skip ci] 提交噪音；随时可手动 workflow_dispatch
+    - cron: "30 10 * * 5"
   workflow_dispatch:
 
 permissions:

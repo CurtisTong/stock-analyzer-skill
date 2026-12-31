@@ -35,6 +35,10 @@ def test_tools_and_call_json_cli(tmp_path, cli_runner):
         "calculate_valuation",
         "list_research_runs",
         "get_research_run",
+        "get_portfolio_health",
+        "get_market_anchor",
+        "get_sector_strength",
+        "get_plan_performance",
     }
 
     args = {
@@ -125,7 +129,7 @@ def test_stdio_mcp_protocol_subprocess_offline():
     responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert [item["id"] for item in responses] == [1, 2, 3, 4]
     assert responses[0]["result"]["serverInfo"]["name"] == "stock-analyzer-readonly"
-    assert len(responses[1]["result"]["tools"]) == 6
+    assert len(responses[1]["result"]["tools"]) == 10
     tool_payload = json.loads(responses[2]["result"]["content"][0]["text"])
     assert responses[2]["result"]["isError"] is False
     assert tool_payload["validation"]["ok"] is True

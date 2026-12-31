@@ -301,21 +301,31 @@ def test_probe_uses_no_cache(monkeypatch):
     assert seen == [False], "canary 探针必须 use_cache=False"
 
 
-# ---------- 节假日表覆盖（2027 缺失必须能发现） ----------
+# ---------- 节假日表覆盖（2026/2027 已覆盖，未录入年份必须能发现告警） ----------
 
 
-def test_holiday_table_covers_2026_not_2027():
+def test_holiday_table_covers_current_years_and_flags_next_uncovered():
     from data.config import holiday_table_years, is_holiday_table_covering
 
-    assert 2026 in holiday_table_years()
+    years = holiday_table_years()
+    assert 2026 in years
+    assert 2027 in years
     assert is_holiday_table_covering(date(2026, 11, 20)) is True
-    # 2027 尚未录入：整年会静默把休市日当交易日，必须有告警路径
-    assert is_holiday_table_covering(date(2027, 1, 4)) is False
+    assert is_holiday_table_covering(date(2027, 1, 4)) is True
+    # 尚未录入的次年：整年会静默把休市日当交易日，必须有告警路径
+    uncovered_year = max(years) + 1
+    assert is_holiday_table_covering(date(uncovered_year, 1, 4)) is False
 
 
 def test_tick_alerts_when_holiday_table_missing_year(tmp_path: Path, capsys):
-    st.tick(_at("2027-01-04", 15, 10), (), tmp_path)
-    assert "节假日表未覆盖 2027" in capsys.readouterr().out
+    from data.config import holiday_table_years
+
+    uncovered_year = max(holiday_table_years()) + 1
+    probe_day = date(uncovered_year, 1, 4)
+    while probe_day.weekday() >= 5:
+        probe_day = date(probe_day.year, probe_day.month, probe_day.day + 1)
+    st.tick(_at(probe_day.isoformat(), 15, 10), (), tmp_path)
+    assert f"节假日表未覆盖 {uncovered_year}" in capsys.readouterr().out
 
 
 # ---------- --no-cache 不再是空开关 ----------
